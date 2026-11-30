@@ -1,17 +1,23 @@
-//! Custom HUD Studio (Boost Meter & Scoreboard).
+//! Custom Boost Meter HUD Studio.
 
 use crate::*;
 
 impl RLSwapperGui {
-    // ── 5B. Custom HUD Studio (Boost Meter & Scoreboard) ────────────────────
+    // ── 5B. Custom Boost Meter Studio ────────────────────────────────────────
     pub(crate) fn render_custom_hud_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let hud_active = HUD_PACKAGES.iter().any(|p| self.is_pkg_swapped(p));
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("HUD").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
+            ui.label(RichText::new("BOOST METER").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("RADIAL BOOST HUD  |  GFX_HUD_SF")
+                    .font(FontId::monospace(9.6))
+                    .color(TEXT_MUTED),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                let can_apply = !self.is_busy && (self.hud_cfg.enable_boost || self.hud_cfg.enable_score);
-                if white_cta_button(rui, can_apply, if self.is_busy { "Applying..." } else { "Apply HUD" }, 108.0) {
+                let can_apply = !self.is_busy;
+                if white_cta_button(rui, can_apply, if self.is_busy { "Applying..." } else { "Apply Boost" }, 114.0) {
                     self.is_busy = true;
                     let cdir = PathBuf::from(&self.cooked_dir);
                     let cfg_cl = self.hud_cfg.clone();
@@ -22,14 +28,13 @@ impl RLSwapperGui {
                                 .map(|hp| {
                                     let friendly = match hp.to_lowercase().as_str() {
                                         "gfx_hud_sf.upk" => "Boost Meter HUD",
-                                        "gfx_replayhud_sf.upk" => "Replay HUD",
-                                        "gfx_spectatorhud_sf.upk" => "Spectator HUD",
-                                        "gfx_hudmatchinfo_sf.upk" => "Scoreboard HUD",
-                                        _ => "Custom HUD",
+                                        "gfx_replayhud_sf.upk" => "Replay Boost HUD",
+                                        "gfx_spectatorhud_sf.upk" => "Spectator Boost HUD",
+                                        _ => "Boost Meter HUD",
                                     };
                                     ActiveSwapRecord {
                                         target_pkg: hp,
-                                        donor_desc: format!("HUD ({})", cfg_cl.preset_name),
+                                        donor_desc: format!("Boost Meter ({})", cfg_cl.preset_name),
                                         target_desc: friendly.into(),
                                         kind: "HUD".into(),
                                         slot: String::new(),
@@ -39,6 +44,7 @@ impl RLSwapperGui {
                                         paint_hex: None,
                                         paint_name: None,
                                         strip_paint: false,
+                                        ..Default::default()
                                     }
                                 })
                                 .collect();
@@ -48,7 +54,10 @@ impl RLSwapperGui {
                                 success: true,
                                 message: msg,
                                 swapped_pkgs: recs,
-                                cleared_pkgs: vec![],
+                                cleared_pkgs: vec![
+                                    "GFX_HudMatchInfo_SF.upk".into(),
+                                    "Startup.upk".into(),
+                                ],
                                 studio_delta: Some(sd),
                             });
                         }
@@ -100,7 +109,7 @@ impl RLSwapperGui {
                 let mut picked_preset: Option<&'static str> = None;
                 egui::ComboBox::from_id_salt("hud_theme_preset_dd")
                     .selected_text(RichText::new(&self.hud_cfg.preset_name).color(TEXT_PRIMARY))
-                    .width(142.0)
+                    .width(156.0)
                     .show_ui(ui, |ui| {
                         for &p in &HudStudioConfig::PRESETS {
                             if ui.selectable_label(self.hud_cfg.preset_name == p, p).clicked() {
@@ -110,14 +119,6 @@ impl RLSwapperGui {
                     });
                 if let Some(p) = picked_preset {
                     self.hud_cfg = HudStudioConfig::preset(p);
-                    self.hud_preview_dirty = true;
-                }
-                ui.add_space(8.0);
-                if minimal_switch(ui, &mut self.hud_cfg.enable_boost, "Boost Meter") {
-                    self.hud_preview_dirty = true;
-                }
-                ui.add_space(6.0);
-                if minimal_switch(ui, &mut self.hud_cfg.enable_score, "Scoreboard") {
                     self.hud_preview_dirty = true;
                 }
             });
@@ -133,7 +134,7 @@ impl RLSwapperGui {
                     });
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("Live HUD Preview")
+                        RichText::new("Live Boost Meter Preview")
                             .font(FontId::monospace(10.4))
                             .color(TEXT_MUTED),
                     );
@@ -144,7 +145,7 @@ impl RLSwapperGui {
                     well_frame().show(ui, |bui| {
                         bui.set_min_width(bui.available_width());
                         bui.label(RichText::new("Boost Meter").font(FontId::monospace(11.7)).color(TEXT_PRIMARY).strong());
-                        bui.add_space(6.0);
+                        bui.add_space(8.0);
                         bui.horizontal_wrapped(|hui| {
                             hui.label(RichText::new("Start").font(FontId::monospace(10.2)).color(TEXT_MUTED));
                             changed |= hui.color_edit_button_srgb(&mut self.hud_cfg.boost.start_rgb).changed();
@@ -155,35 +156,16 @@ impl RLSwapperGui {
                             hui.label(RichText::new("Back").font(FontId::monospace(10.2)).color(TEXT_MUTED));
                             changed |= hui.color_edit_button_srgb(&mut self.hud_cfg.boost.disc_rgb).changed();
                         });
-                        bui.add_space(6.0);
+                        bui.add_space(8.0);
                         bui.horizontal(|hui| {
                             hui.label(RichText::new("Opacity").font(FontId::monospace(10.2)).color(TEXT_MUTED));
                             changed |= hui.add(egui::Slider::new(&mut self.hud_cfg.boost.disc_opacity, 0.15..=1.0).show_value(true)).changed();
                         });
+                        bui.add_space(6.0);
                         bui.horizontal_wrapped(|hui| {
                             changed |= minimal_switch(hui, &mut self.hud_cfg.boost.stripes, "Stripes");
                             changed |= minimal_switch(hui, &mut self.hud_cfg.boost.shadow, "Glow");
                             changed |= minimal_switch(hui, &mut self.hud_cfg.boost.snow, "Sparkle");
-                        });
-                    });
-
-                    ui.add_space(8.0);
-                    well_frame().show(ui, |sui| {
-                        sui.set_min_width(sui.available_width());
-                        sui.label(RichText::new("Scoreboard").font(FontId::monospace(11.7)).color(TEXT_PRIMARY).strong());
-                        sui.add_space(6.0);
-                        sui.horizontal_wrapped(|hui| {
-                            hui.label(RichText::new("Panel").font(FontId::monospace(10.2)).color(TEXT_MUTED));
-                            changed |= hui.color_edit_button_srgb(&mut self.hud_cfg.score.panel_rgb).changed();
-                            hui.label(RichText::new("Accent").font(FontId::monospace(10.2)).color(TEXT_MUTED));
-                            changed |= hui.color_edit_button_srgb(&mut self.hud_cfg.score.accent_rgb).changed();
-                            hui.label(RichText::new("Opacity").font(FontId::monospace(10.2)).color(TEXT_MUTED));
-                            changed |= hui.add(egui::Slider::new(&mut self.hud_cfg.score.panel_opacity, 0.20..=1.0).show_value(true)).changed();
-                        });
-                        sui.add_space(4.0);
-                        sui.horizontal_wrapped(|hui| {
-                            changed |= minimal_switch(hui, &mut self.hud_cfg.score.stripes, "Stripes");
-                            changed |= minimal_switch(hui, &mut self.hud_cfg.score.snow, "Sparkle");
                         });
                     });
 
@@ -195,5 +177,4 @@ impl RLSwapperGui {
             });
         });
     }
-
 }

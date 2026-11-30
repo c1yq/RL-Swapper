@@ -21,13 +21,13 @@ pub const ORDERED_SLOTS: &[&str] = &[
 pub(crate) enum ActiveTab {
     Cosmetics,
     Workshop,
-    Overlay,
     Graphics,
     Decals,
     AvatarPfp,
     Banner,
     MatchBall,
     HudStudio,
+    Audio,
     FlagsAndLoading,
     Presets,
     Health,
@@ -44,7 +44,8 @@ pub(crate) enum CropTarget {
 impl CropTarget {
     pub(crate) fn aspect(self) -> f32 {
         match self {
-            Self::Pfp | Self::Flag => 1.0,
+            Self::Pfp => 1.0,
+            Self::Flag => 1464.0 / 1024.0,
             Self::Banner => 4.2,
             Self::LoadingScreen => 16.0 / 9.0,
         }
@@ -56,7 +57,7 @@ impl CropTarget {
                 let d = rw.clamp(128, 512);
                 (d, d)
             }
-            Self::Flag => (512, 512),
+            Self::Flag => (732, 512),
             Self::Banner => (840, 200),
             Self::LoadingScreen => (1280, 720),
         }
@@ -90,7 +91,7 @@ pub(crate) struct WorkshopDownloadProgress {
     pub phase: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct ActiveSwapRecord {
     pub target_pkg: String,
     pub donor_desc: String,
@@ -110,6 +111,16 @@ pub(crate) struct ActiveSwapRecord {
     pub paint_name: Option<String>,
     #[serde(default)]
     pub strip_paint: bool,
+    #[serde(default)]
+    pub second_param: Option<String>,
+    #[serde(default)]
+    pub second_label: Option<String>,
+    #[serde(default)]
+    pub second_paint_hex: Option<String>,
+    #[serde(default)]
+    pub second_paint_name: Option<String>,
+    #[serde(default)]
+    pub glow_scale: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -193,11 +204,11 @@ pub(crate) struct AppPersistentState {
     #[serde(default)]
     pub active_preset_name: Option<String>,
     #[serde(default)]
-    pub overlay_settings: OverlaySettings,
-    #[serde(default)]
     pub steam_no_eac: bool,
     #[serde(default)]
     pub skipped_update_tag: Option<String>,
+    #[serde(default)]
+    pub active_graphics_preset: Option<String>,
     #[serde(default)]
     pub last_slot_idx: usize,
 }
@@ -271,6 +282,8 @@ pub(crate) struct LoadoutPreset {
     pub custom_hud: Option<HudStudioConfig>,
     #[serde(default)]
     pub workshop_map_id: Option<String>,
+    #[serde(default)]
+    pub graphics_cfg: Option<GraphicsIniSettings>,
 }
 
 #[derive(Default)]
@@ -281,10 +294,17 @@ pub(crate) struct StudioStateDelta {
     pub(crate) ball: Option<ActiveCustomBallRef>,
     pub(crate) hud: Option<HudStudioConfig>,
     pub(crate) workshop_map_id: Option<String>,
+    pub(crate) graphics_synced: bool,
+    pub(crate) clean_reset: bool,
 }
 
 pub(crate) enum WorkerEvent {
     HealthReady(CookedHealthReport),
+    ColorProfileReady {
+        gen: u64,
+        pkg_key: String,
+        profile: Option<ItemColorProfile>,
+    },
     IconReady {
         cache_key: String,
         rgba: RgbaImage,
@@ -318,7 +338,6 @@ pub(crate) enum WorkerEvent {
         total: Option<u64>,
     },
     UpdateDownloadDone(Result<PathBuf, String>),
-    OverlayLookupDone(PlayerRankProfile),
     OperationDone {
         success: bool,
         message: String,
@@ -514,6 +533,49 @@ pub(crate) fn sanitize_folder_label(raw: &str) -> String {
     } else {
         trimmed
     }
+}
+
+/// Exports a complete `LoadoutPreset` (swaps, decals, avatar, banner, ball, boost HUD, workshop, graphics)
+/// into a single compressed `.rlpack` file ready to share on Discord.
+pub(crate) fn export_rlpack_file(pr: &LoadoutPreset, dest: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let json = serde_json::to_vec_pretty(pr).map_err(|e| format!("Serialize error: {e}"))?;
+    let file = fs::File::create(dest).map_err(|e| format!("Create .rlpack failed: {e}"))?;
+    let mut zw = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zw.start_file("loadout.json", opts)
+        .map_err(|e| format!("Zip write error: {e}"))?;
+    zw.write_all(&json).map_err(|e| e.to_string())?;
+    zw.finish().map_err(|e| format!("Finalize .rlpack failed: {e}"))?;
+    Ok(())
+}
+
+/// Imports a `LoadoutPreset` from either a compressed `.rlpack` bundle or a raw `.json` file.
+pub(crate) fn import_rlpack_or_json_file(src: &Path) -> Result<LoadoutPreset, String> {
+    use std::io::Read;
+    let raw = fs::read(src).map_err(|e| format!("Read failed: {e}"))?;
+    // Check ZIP magic `PK\x03\x04` (`.rlpack`)
+    if raw.starts_with(b"PK\x03\x04") {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw))
+            .map_err(|e| format!("Invalid .rlpack archive: {e}"))?;
+        let entry_name = if archive.index_for_name("loadout.json").is_some() {
+            "loadout.json"
+        } else if archive.index_for_name("preset.json").is_some() {
+            "preset.json"
+        } else {
+            return Err("Archive does not contain loadout.json".to_string());
+        };
+        let mut entry = archive
+            .by_name(entry_name)
+            .map_err(|_| "Archive does not contain loadout.json".to_string())?;
+        let mut txt = String::new();
+        entry.read_to_string(&mut txt).map_err(|e| e.to_string())?;
+        return serde_json::from_str::<LoadoutPreset>(&txt)
+            .map_err(|e| format!("Invalid .rlpack loadout.json: {e}"));
+    }
+    let txt = String::from_utf8(raw).map_err(|_| "File is not valid UTF-8 JSON or .rlpack".to_string())?;
+    serde_json::from_str::<LoadoutPreset>(&txt).map_err(|e| format!("Invalid preset JSON: {e}"))
 }
 
 pub(crate) fn preset_folder_for_name(name: &str) -> PathBuf {
@@ -817,6 +879,7 @@ pub(crate) fn classify_dropped_file(path: &Path) -> DroppedFileKind {
         "udk" | "upk" => DroppedFileKind::WorkshopMap,
         "png" | "jpg" | "jpeg" | "webp" => DroppedFileKind::ImageAsset,
         "rldecal" => DroppedFileKind::DecalOrBallPack,
+        "rlpack" => DroppedFileKind::PresetJson,
         "json" => {
             if let Ok(txt) = fs::read_to_string(path) {
                 if serde_json::from_str::<LoadoutPreset>(&txt).is_ok() {

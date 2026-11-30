@@ -156,27 +156,58 @@ pub fn aes_ctr_crypt(key: &[u8; 32], nonce_12: &[u8], data: &[u8]) -> Vec<u8> {
 pub struct KeyDatabase {
     pub keys_list: Vec<[u8; 32]>,
     pub pkg_to_key: HashMap<String, [u8; 32]>,
+    pub external_keys_loaded: usize,
 }
 
 static GLOBAL_KEY_DB: OnceLock<KeyDatabase> = OnceLock::new();
+
+/// Parses a single AES-256 key line from `keys.txt` in either Base64 (32 decoded bytes)
+/// or Hex (64 hex chars, optional `0x` prefix). Supports trailing `#` or `//` comments.
+pub fn parse_aes256_key_line(line: &str) -> Option<[u8; 32]> {
+    let no_comment = line
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .split("//")
+        .next()
+        .unwrap_or("")
+        .trim();
+    if no_comment.is_empty() {
+        return None;
+    }
+    // Try 64-char hex (with optional 0x prefix)
+    let hex_cand = no_comment
+        .strip_prefix("0x")
+        .or_else(|| no_comment.strip_prefix("0X"))
+        .unwrap_or(no_comment);
+    if hex_cand.len() == 64 && hex_cand.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut arr = [0u8; 32];
+        for i in 0..32 {
+            arr[i] = u8::from_str_radix(&hex_cand[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        return Some(arr);
+    }
+    // Try standard Base64 (32 bytes)
+    if let Ok(decoded) = BASE64.decode(no_comment) {
+        if decoded.len() == 32 {
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&decoded);
+            return Some(arr);
+        }
+    }
+    None
+}
 
 pub fn get_key_db() -> &'static KeyDatabase {
     GLOBAL_KEY_DB.get_or_init(|| {
         let mut keys_list = Vec::new();
         keys_list.push(DEFAULT_KEY);
         for line in EMBEDDED_KEYS_TXT.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Ok(decoded) = BASE64.decode(trimmed) {
-                if decoded.len() == 32 {
-                    let mut arr = [0u8; 32];
-                    arr.copy_from_slice(&decoded);
-                    keys_list.push(arr);
-                }
+            if let Some(arr) = parse_aes256_key_line(line) {
+                keys_list.push(arr);
             }
         }
+        let embedded_len = keys_list.len();
 
         let mut pkg_to_key = HashMap::new();
         if let Ok(raw_map) = serde_json::from_str::<HashMap<String, serde_json::Value>>(EMBEDDED_KEYS_MAP_JSON) {
@@ -184,23 +215,46 @@ pub fn get_key_db() -> &'static KeyDatabase {
                 let low = k.to_lowercase();
                 if let Some(idx) = v.as_u64() {
                     let i = idx as usize;
-                    // keys_map.json indices are 0-based into keys.txt lines (which is keys_list[i + 1])
-                    if i + 1 < keys_list.len() {
+                    // keys_map.json indices are 0-based into EMBEDDED_KEYS_TXT lines (keys_list[i + 1])
+                    if i + 1 < embedded_len {
                         pkg_to_key.insert(low, keys_list[i + 1]);
                     }
                 } else if let Some(b64) = v.as_str() {
-                    if let Ok(dec) = BASE64.decode(b64.trim()) {
-                        if dec.len() == 32 {
-                            let mut arr = [0u8; 32];
-                            arr.copy_from_slice(&dec);
-                            pkg_to_key.insert(low, arr);
+                    if let Some(arr) = parse_aes256_key_line(b64) {
+                        pkg_to_key.insert(low, arr);
+                    }
+                }
+            }
+        }
+
+        // Also append any user-supplied extra AES keys from `Downloads\RL Swapper\keys.txt`
+        // or `<exe_dir>\keys.txt` so newly dumped community keys work immediately without rebuilding.
+        let mut seen: std::collections::HashSet<[u8; 32]> = keys_list.iter().copied().collect();
+        let mut external_keys_loaded = 0usize;
+        let mut ext_candidates = vec![get_swapper_hub_dir().join("keys.txt")];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                ext_candidates.push(dir.join("keys.txt"));
+            }
+        }
+        for path in ext_candidates {
+            if let Ok(txt) = fs::read_to_string(&path) {
+                for line in txt.lines() {
+                    if let Some(arr) = parse_aes256_key_line(line) {
+                        if seen.insert(arr) {
+                            keys_list.push(arr);
+                            external_keys_loaded += 1;
                         }
                     }
                 }
             }
         }
 
-        KeyDatabase { keys_list, pkg_to_key }
+        KeyDatabase {
+            keys_list,
+            pkg_to_key,
+            external_keys_loaded,
+        }
     })
 }
 
@@ -252,6 +306,17 @@ mod tests {
         assert!(lookup_package_key(Path::new("Body_Octane_SF.upk.bak")).is_some());
         assert!(lookup_package_key(Path::new("Body_Octane_T_SF.upk")).is_some());
         assert!(lookup_package_key(Path::new("Labs_Underpass_P.udk")).is_some());
+    }
+
+    #[test]
+    fn parse_aes256_key_line_supports_base64_hex_and_comments() {
+        let b64 = BASE64.encode(DEFAULT_KEY);
+        assert_eq!(parse_aes256_key_line(&format!("  {} # default key", b64)), Some(DEFAULT_KEY));
+        let hex: String = DEFAULT_KEY.iter().map(|b| format!("{:02x}", b)).collect();
+        assert_eq!(parse_aes256_key_line(&format!("0x{} // hex key", hex)), Some(DEFAULT_KEY));
+        assert_eq!(parse_aes256_key_line(&hex), Some(DEFAULT_KEY));
+        assert_eq!(parse_aes256_key_line("# comment only"), None);
+        assert_eq!(parse_aes256_key_line("short"), None);
     }
 
     #[test]

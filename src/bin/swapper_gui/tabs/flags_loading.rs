@@ -54,6 +54,7 @@ impl RLSwapperGui {
                                         paint_hex: None,
                                         paint_name: None,
                                         strip_paint: false,
+                                        ..Default::default()
                                     };
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,
@@ -116,6 +117,7 @@ impl RLSwapperGui {
                                                 paint_hex: None,
                                                 paint_name: None,
                                                 strip_paint: false,
+                                                ..Default::default()
                                             }
                                         })
                                         .collect();

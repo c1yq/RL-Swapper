@@ -36,12 +36,14 @@ mod hud;
 mod sky;
 mod flags_loading;
 mod ball_presets;
+mod audio;
 
 pub use decal_project::*;
 pub use hud::*;
 pub use sky::*;
 pub use flags_loading::*;
 pub use ball_presets::*;
+pub use audio::*;
 
 fn ensure_name(upk: &UnpackedUpk, added_names: &mut Vec<String>, nm: &str) -> i32 {
     if let Some(id) = upk.find_name_index(nm) {

@@ -17,18 +17,7 @@ impl RLSwapperGui {
                     }
                 }
                 if underpass_active && rui.add_enabled(!self.is_busy, pill_button("Restore Underpass", CORAL)).clicked() {
-                    if restore_workshop_underpass(Path::new(&self.cooked_dir)) {
-                        let k = WORKSHOP_SAFE_SLOT.to_lowercase();
-                        self.state.active_swaps.remove(&k);
-                        self.state.swap_history.retain(|x| x != &k);
-                        self.state.active_studio.workshop_map_id = None;
-                        self.workshop_missing_deps.clear();
-                        self.bump_swaps_revision();
-                        self.save_state();
-                        self.refresh_health_report();
-                        self.status_is_error = false;
-                        self.status_text = "Restored Underpass".into();
-                    }
+                    self.restore_target_pkg(WORKSHOP_SAFE_SLOT, "Underpass");
                 }
             });
         });
@@ -65,8 +54,9 @@ impl RLSwapperGui {
             ui.add_space(8.0);
         }
 
-        if self.workshop_online_items.is_empty() && !self.workshop_online_loading && !self.status_is_error {
+        if self.workshop_online_items.is_empty() && !self.workshop_online_loading && !self.workshop_online_attempted {
             self.workshop_online_loading = true;
+            self.workshop_online_attempted = true;
             self.spawn_op_with_repaint(|tx| {
                 let _ = tx.send(WorkerEvent::WorkshopCatalogDone(fetch_all_online_workshop_maps(false)));
             });
@@ -416,7 +406,7 @@ impl RLSwapperGui {
                                                     start_dl = Some(item.clone());
                                                 }
                                             } else if bui.add(pill_button("Steam", TEXT_SECONDARY)).clicked() {
-                                                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &item.download_url]).spawn();
+                                                let _ = open_url_safely(&item.download_url);
                                             }
                                         });
                                     }
@@ -443,7 +433,7 @@ impl RLSwapperGui {
                         });
                         hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                             if rui.add(pill_button("Browser", TEXT_MUTED)).clicked() {
-                                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &oidx.download_url]).spawn();
+                                let _ = open_url_safely(&oidx.download_url);
                             }
                         });
                     });

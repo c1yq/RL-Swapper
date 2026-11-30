@@ -977,6 +977,12 @@ pub fn strip_paint_settings_in_upk(
                     write_i32_le(buf, abs, no_paint_idx);
                     write_i32_le(buf, abs + 4, 0);
                     edits += 1;
+                } else if p.tag_type == "BoolProperty"
+                    && abs < buf.len()
+                    && matches!(p.name.as_str(), "bPaintBody" | "bPaintParticles")
+                {
+                    buf[abs] = 0;
+                    edits += 1;
                 }
             }
         } else if cls.starts_with("ProductOverride_") {
@@ -1126,14 +1132,18 @@ pub fn swap_item_packages_with_options(
     ))
 }
 
-/// Swaps `donor_item` into `target_item` inside `cooked_dir` using surgical ExportTable rewiring,
-/// header expansion, and optional binary Paint Color Shader injection.
-pub fn swap_item_packages(
+/// Swaps `donor_item` into `target_item` with optional multi-channel (two-tone + glow) paint options
+/// or owned-paint stripping.
+pub fn swap_item_packages_with_paint_options(
     cooked_dir: &Path,
     donor_item: &CatalogItem,
     target_item: &CatalogItem,
-    paint_color: Option<&PaintColorSpec>,
+    paint_opts: &MultiTonePaintOptions,
+    strip_owned_paint: bool,
 ) -> Result<String, String> {
+    if strip_owned_paint && !paint_opts.is_active() {
+        return swap_item_packages_with_options(cooked_dir, donor_item, target_item, None, true);
+    }
     ensure_rl_closed_for_write(cooked_dir)?;
     let target_path = cooked_dir.join(&target_item.asset_package);
     let donor_raw_path = cooked_dir.join(&donor_item.asset_package);
@@ -1144,7 +1154,6 @@ pub fn swap_item_packages(
         return Err(format!("Donor package not found: {}", donor_raw_path.display()));
     }
 
-    // 1. Ensure pristine target backup in both .bak and Vault
     ensure_pristine_before_swap(&target_path)?;
     let target_pristine = {
         let b = bak_path_for(&target_path);
@@ -1154,7 +1163,6 @@ pub fn swap_item_packages(
     let target_pfx = parse_upk_prefix(&target_raw)?;
     let (_, target_key, _) = decrypt_upk_header(&target_pristine, &target_raw, &target_pfx)?;
 
-    // 2. Read pristine donor (prefer .bak -> Vault -> live file)
     let donor_bak = bak_path_for(&donor_raw_path);
     let donor_vault = vault_backup_path(&donor_raw_path);
     let donor_path_buf = if donor_bak.exists() {
@@ -1168,39 +1176,58 @@ pub fn swap_item_packages(
 
     let mut color_edits = 0usize;
     let mut tex_tints = 0usize;
-    let (donor_data, donor_key) = if let Some(col) = paint_color {
+    let (donor_data, donor_key) = if paint_opts.is_active() {
         let (donor_upk, donor_orig_raw) = unpack_upk_from_disk(donor_path)?;
         let mut mod_bytes = donor_upk.file_bytes.clone();
-        color_edits = inject_paint_color_into_upk(&donor_upk, &mut mod_bytes, col);
-        let (body_reps, added_names, body_edits) =
-            build_body_trim_resized_replacements(&donor_upk, &mod_bytes, col);
-        color_edits += body_edits;
-        let built = if !body_reps.is_empty() || !added_names.is_empty() {
+        let ref_color = paint_opts
+            .primary
+            .as_ref()
+            .or_else(|| paint_opts.secondary.as_ref().map(|s| &s.color))
+            .unwrap();
+        let paint_plan = UpkPaintPlan::analyze(&donor_upk, &mod_bytes, ref_color);
+        color_edits = inject_paint_color_with_options(&donor_upk, &mut mod_bytes, paint_opts, &paint_plan);
+        let (paint_reps, added_names, resized_edits) = if let Some(ref prim) = paint_opts.primary {
+            build_paint_resized_replacements_with_glow(
+                &donor_upk,
+                &mod_bytes,
+                prim,
+                &paint_plan,
+                paint_opts.glow_scale,
+            )
+        } else {
+            (Vec::new(), Vec::new(), 0)
+        };
+        color_edits += resized_edits;
+        let built = if !paint_reps.is_empty() || !added_names.is_empty() {
             rebuild_upk_with_mod_resized_added_and_names_to_vec(
                 &donor_orig_raw,
                 &donor_upk,
                 &mod_bytes,
-                &body_reps,
+                &paint_reps,
                 &[],
                 &added_names,
                 &donor_upk.key,
             )?
         } else if color_edits == 0 {
-            let (tex_reps, tex_added_names) =
-                crate::custom_studio::build_tinted_texture_replacements_with_names(&donor_upk, cooked_dir, col);
-            tex_tints = tex_reps.len();
-            if tex_reps.is_empty() {
-                rebuild_upk_selective_chunks_to_vec(&donor_orig_raw, &donor_upk, &mod_bytes, &donor_upk.key)?
+            if let Some(ref prim) = paint_opts.primary {
+                let (tex_reps, tex_added_names) =
+                    crate::custom_studio::build_tinted_texture_replacements_with_names(&donor_upk, cooked_dir, prim);
+                tex_tints = tex_reps.len();
+                if tex_reps.is_empty() {
+                    rebuild_upk_selective_chunks_to_vec(&donor_orig_raw, &donor_upk, &mod_bytes, &donor_upk.key)?
+                } else {
+                    rebuild_upk_with_mod_resized_added_and_names_to_vec(
+                        &donor_orig_raw,
+                        &donor_upk,
+                        &mod_bytes,
+                        &tex_reps,
+                        &[],
+                        &tex_added_names,
+                        &donor_upk.key,
+                    )?
+                }
             } else {
-                rebuild_upk_with_mod_resized_added_and_names_to_vec(
-                    &donor_orig_raw,
-                    &donor_upk,
-                    &mod_bytes,
-                    &tex_reps,
-                    &[],
-                    &tex_added_names,
-                    &donor_upk.key,
-                )?
+                rebuild_upk_selective_chunks_to_vec(&donor_orig_raw, &donor_upk, &mod_bytes, &donor_upk.key)?
             }
         } else {
             rebuild_upk_selective_chunks_to_vec(&donor_orig_raw, &donor_upk, &mod_bytes, &donor_upk.key)?
@@ -1213,27 +1240,15 @@ pub fn swap_item_packages(
         (raw, k)
     };
 
-    // 3. Extract target exact ExportTable FName chain & apply surgical rewiring
-    let target_stem = target_path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-    let donor_stem = donor_raw_path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
+    let target_stem = target_path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let donor_stem = donor_raw_path.file_stem().unwrap_or_default().to_string_lossy().to_string();
     let (target_chain, target_sf_fname) = extract_target_fnames_from_upk(
         &target_pristine,
         &target_key,
         &target_item.asset_path,
         &target_stem,
     );
-
-    let target_guid = fs::read(&target_pristine)
-        .ok()
-        .and_then(|b| extract_package_guid(&b));
+    let target_guid = fs::read(&target_pristine).ok().and_then(|b| extract_package_guid(&b));
     let final_bytes = build_surgically_rewired_upk_with_guid(
         &donor_data,
         &donor_key,
@@ -1249,12 +1264,13 @@ pub fn swap_item_packages(
     fs::write(&target_path, &final_bytes).map_err(|e| e.to_string())?;
     clear_rl_texture_cache();
 
-    let color_note = paint_color
-        .map(|c| {
+    let color_note = paint_opts
+        .summary_label()
+        .map(|lbl| {
             if tex_tints > 0 {
-                format!(" [{} · {} tinted textures]", c.name, tex_tints)
+                format!(" [{} · {} tinted textures]", lbl, tex_tints)
             } else {
-                format!(" [{} · {} shader edits]", c.name, color_edits)
+                format!(" [{} · {} shader edits]", lbl, color_edits)
             }
         })
         .unwrap_or_default();
@@ -1262,6 +1278,22 @@ pub fn swap_item_packages(
         "Swapped {}{} -> {} ({})",
         donor_item.product, color_note, target_item.product, target_item.asset_package
     ))
+}
+
+/// Swaps `donor_item` into `target_item` inside `cooked_dir` using surgical ExportTable rewiring,
+/// header expansion, and optional binary Paint Color Shader injection.
+pub fn swap_item_packages(
+    cooked_dir: &Path,
+    donor_item: &CatalogItem,
+    target_item: &CatalogItem,
+    paint_color: Option<&PaintColorSpec>,
+) -> Result<String, String> {
+    let opts = MultiTonePaintOptions {
+        primary: paint_color.cloned(),
+        secondary: None,
+        glow_scale: 1.0,
+    };
+    swap_item_packages_with_paint_options(cooked_dir, donor_item, target_item, &opts, false)
 }
 
 // ── Car Body Hitbox Compatibility Tags ───────────────────────────────────────

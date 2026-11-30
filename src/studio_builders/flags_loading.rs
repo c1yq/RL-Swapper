@@ -13,14 +13,22 @@ use super::ball_presets::*;
 
 // ── 4. Custom Antenna Flag & 16:9 Loading Screen Builders ────────────────────
 
-/// Composes a `512x1024` texture matching Rocket League's `CountryFlag_*_D` UV layout:
-/// top 25% (`y = 0..256`) = dark pole sleeve, bottom 75% (`y = 256..1024`) = flag image rotated 90° CW
-/// so horizontal banners fly right-side up on the 3D waving antenna mesh.
-pub(super) fn compose_rl_flag_uv_texture(flag_img: &RgbaImage) -> RgbaImage {
-    let mut canvas = RgbaImage::from_pixel(512, 1024, Rgba([38, 38, 42, 255]));
+/// Exact horizontal aspect ratio (`1464 / 1024 ≈ 1.43`, ~`10:7`) measured directly from
+/// Rocket League's vanilla `CountryFlag_*_D` (`1024x2048`) textures:
+/// - Top pole sleeve: `y = 0..379` (`18.51%`)
+/// - Visible rotated flag artwork: `y = 379..1843` (`1464px` high × `1024px` wide)
+/// - Bottom hem band: `y = 1843..2048` (`10.00%`)
+pub const RL_FLAG_ASPECT: f32 = 1464.0 / 1024.0;
+
+/// Composes a `512x1024` texture matching Rocket League's exact vanilla `CountryFlag_*_D` UV layout:
+/// - `y = 0..190`: dark pole sleeve (`rgb(41, 40, 41)`)
+/// - `y = 190..922` (`512x732`): flag artwork rotated 90° CW so horizontal `10:7` flags fly right-side up
+/// - `y = 922..1024`: bottom hem border (`rgb(41, 40, 41)`)
+pub fn compose_rl_flag_uv_texture(flag_img: &RgbaImage) -> RgbaImage {
+    let mut canvas = RgbaImage::from_pixel(512, 1024, Rgba([41, 40, 41, 255]));
     let rotated = imageops::rotate90(flag_img);
-    let fitted = imageops::resize(&rotated, 512, 768, FilterType::Lanczos3);
-    imageops::replace(&mut canvas, &fitted, 0, 256);
+    let fitted = imageops::resize(&rotated, 512, 732, FilterType::Lanczos3);
+    imageops::replace(&mut canvas, &fitted, 0, 190);
     canvas
 }
 
@@ -157,8 +165,16 @@ pub fn render_flag_preview(flag_img: Option<&RgbaImage>, width: u32, height: u32
         }
     }
 
-    let fw = (w as f32 * 0.56) as u32;
-    let fh = (h as f32 * 0.44) as u32;
+    let max_fw = w.saturating_sub(pole_x + 18);
+    let fh_ideal = (h as f32 * 0.50).round() as u32;
+    let fw_ideal = (fh_ideal as f32 * RL_FLAG_ASPECT).round() as u32;
+    let (fw, fh) = if fw_ideal <= max_fw {
+        (fw_ideal.max(40), fh_ideal.max(28))
+    } else {
+        let clamped_fw = max_fw.max(40);
+        let clamped_fh = ((clamped_fw as f32) / RL_FLAG_ASPECT).round() as u32;
+        (clamped_fw, clamped_fh.max(28))
+    };
     let fx0 = pole_x + 5;
     let fy0 = pole_top + 6;
 

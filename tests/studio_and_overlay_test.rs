@@ -8,19 +8,19 @@ use rl_swapper::mesh_3d::{
     bake_orthographic_sticker_onto_uv, load_car_body_mesh, render_car_mesh_3d_preview, CarMesh3D,
     DecalPaintFinish, StickerProjectionView,
 };
-use rl_swapper::overlay::{
-    build_player_tracker_url, is_stats_api_enabled_in_text, parse_match_stats_packet,
-    patch_stats_api_ini_text, MatchStateSnapshot, TrackerProvider,
-};
 use rl_swapper::studio_builders::{
-    build_custom_hud, generate_builtin_ball_look_for_cooked, generate_procedural_sky,
-    inject_custom_antenna_flag, inject_custom_ball_all_modes, inject_custom_loading_screen,
-    inject_custom_sky_into_arena, HudStudioConfig,
+    build_custom_hud, compose_rl_flag_uv_texture, generate_builtin_ball_look_for_cooked,
+    generate_procedural_sky, inject_custom_antenna_flag, inject_custom_ball_all_modes,
+    inject_custom_loading_screen, inject_custom_sky_into_arena, inspect_primary_audio_cue,
+    reset_custom_hud, swap_item_audio_only, HudStudioConfig,
 };
 use rl_swapper::upk_engine::{
-    detect_car_uv_label, discover_rl_installations, find_export_properties, load_catalog_items,
-    official_paints, parse_epic_launcher_installed_dat, parse_steam_library_folders_vdf,
-    read_i32_le, swap_item_packages_with_options, unpack_upk_from_disk, verify_written_upk,
+    detect_car_uv_label, discover_rl_installations, find_export_properties,
+    inspect_item_color_profile, load_catalog_items, official_paints,
+    parse_epic_launcher_installed_dat, parse_property_stream, parse_steam_library_folders_vdf,
+    read_f32_le, read_i32_le, swap_item_packages_with_options,
+    swap_item_packages_with_paint_options, unpack_upk_from_disk, verify_written_upk,
+    MultiTonePaintOptions, PaintChannelOverride,
 };
 use std::fs;
 use std::path::Path;
@@ -56,19 +56,6 @@ fn discovery_parsers_and_paints_work() {
     }"#;
     let epic_roots = parse_epic_launcher_installed_dat(sample_epic);
     assert_eq!(epic_roots.len(), 1);
-
-    let ini = "[TAGame.MatchStatsExporter_TA]\r\nPort=49123\r\nPacketSendRate=0\r\n";
-    let patched = patch_stats_api_ini_text(ini, 49123);
-    assert!(is_stats_api_enabled_in_text(&patched));
-
-    let mut snap = MatchStateSnapshot::default();
-    assert!(parse_match_stats_packet(
-        &mut snap,
-        r#"{"TimeSeconds":215,"Teams":[{"TeamNum":0,"Score":2},{"TeamNum":1,"Score":1}],"Players":[{"Name":" GarrettG ","PrimaryId":"76561198040631598","Platform":"Steam","TeamNum":0,"Score":480,"Goals":2,"Assists":0,"Saves":1,"Shots":4,"bBot":false}]}"#
-    ));
-    assert!(snap.in_match);
-    let url = build_player_tracker_url(&snap.players[0], TrackerProvider::RlTrackerNetwork).unwrap();
-    assert!(url.contains("/steam/76561198040631598/overview"));
 }
 
 #[test]
@@ -168,7 +155,8 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
         copy_pristine(fname);
     }
 
-    // 1. Custom HUD: capture BEFORE dims of all BoostMeter_* exports, run build_custom_hud, verify EXACT dims preserved!
+    // 1. Custom Boost Meter HUD: capture BEFORE dims of all BoostMeter_* exports, run build_custom_hud,
+    //    verify EXACT dims preserved and that Startup.upk / GFX_HudMatchInfo_SF.upk / GameInfo_Soccar_SF.upk are NOT modified!
     let (hud_before, _) = unpack_upk_from_disk(&cooked_sb.join("GFX_Hud_SF.upk")).unwrap();
     let boost_before: Vec<(String, u32, u32, String)> = hud_before
         .exports
@@ -187,8 +175,20 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
     eprintln!("HUD BoostMeter BEFORE: {:?}", boost_before);
 
     let hud_cfg = HudStudioConfig::preset("Cyber Mint");
-    let (_, hud_pkgs) = build_custom_hud(&cooked_sb, &hud_cfg).expect("Build Custom HUD");
-    assert!(hud_pkgs.len() >= 2);
+    let (_, hud_pkgs) = build_custom_hud(&cooked_sb, &hud_cfg).expect("Build Custom Boost Meter HUD");
+    assert!(
+        hud_pkgs.iter().any(|p| p.eq_ignore_ascii_case("GFX_Hud_SF.upk")),
+        "build_custom_hud must patch GFX_Hud_SF.upk"
+    );
+    assert!(
+        !hud_pkgs.iter().any(|p| {
+            p.eq_ignore_ascii_case("Startup.upk")
+                || p.eq_ignore_ascii_case("GFX_HudMatchInfo_SF.upk")
+                || p.eq_ignore_ascii_case("GameInfo_Soccar_SF.upk")
+        }),
+        "Boost-Meter-only build_custom_hud must NOT modify scoreboard packages: {:?}",
+        hud_pkgs
+    );
     for hp in &hud_pkgs {
         let p = cooked_sb.join(hp);
         verify_written_upk(&fs::read(&p).unwrap(), &p, None).expect("HUD UPK self-check");
@@ -209,57 +209,11 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
         assert!(h_inline, "{} must be inline", nm);
         assert!(decode_texture2d_export(&hud_u, hud_tex_i, None).is_some(), "{} must decode cleanly", nm);
     }
-    // Verify Scoreboard MatchTimer_Background & TeamScoreView_Background actually drew vivid accent borders
-    // along their opaque sprite silhouette (not hidden in transparent padding)!
-    let (score_u, _) = unpack_upk_from_disk(&cooked_sb.join("GFX_HudMatchInfo_SF.upk")).unwrap();
-    for sb_nm in ["MatchTimer_Background", "TeamScoreView_Background"] {
-        let sb_i = score_u
-            .exports
-            .iter()
-            .position(|e| {
-                score_u.export_class_name(e) == "Texture2D"
-                    && score_u.resolve_name(e.object_name).eq_ignore_ascii_case(sb_nm)
-            })
-            .expect("Scoreboard Texture2D");
-        let sb_im = decode_texture2d_export(&score_u, sb_i, None).expect("Decode patched scoreboard sprite");
-        let bright_mint = sb_im
-            .pixels()
-            .filter(|p| p.0[3] > 180 && p.0[1] > 180 && p.0[1] > p.0[0].saturating_add(40))
-            .count();
-        assert!(
-            bright_mint >= 200,
-            "{} must draw crisp visible Cyber Mint accent border pixels on opaque silhouette (got {})",
-            sb_nm,
-            bright_mint
-        );
-    }
-    // Verify `Startup.upk` (`gfx_shared.*` Scoreboard & TeamPanel sprites) patched cleanly in-place!
+    let cleared_hud = reset_custom_hud(&cooked_sb);
     assert!(
-        hud_pkgs.iter().any(|p| p.eq_ignore_ascii_case("Startup.upk")),
-        "build_custom_hud with enable_score=true must also patch Startup.upk gfx_shared scoreboard sprites"
+        cleared_hud.iter().any(|p| p.eq_ignore_ascii_case("GFX_Hud_SF.upk")),
+        "reset_custom_hud must restore GFX_Hud_SF.upk"
     );
-    let (startup_u, _) = unpack_upk_from_disk(&cooked_sb.join("Startup.upk")).unwrap();
-    for st_nm in ["TeamPanel", "Scoreboard_PlayerStrip"] {
-        let st_i = startup_u
-            .exports
-            .iter()
-            .position(|e| {
-                startup_u.export_class_name(e) == "Texture2D"
-                    && startup_u.resolve_name(e.object_name).eq_ignore_ascii_case(st_nm)
-            })
-            .expect("Startup.upk gfx_shared scoreboard Texture2D");
-        let st_im = decode_texture2d_export(&startup_u, st_i, None).expect("Decode patched Startup.upk scoreboard sprite");
-        let bright_mint = st_im
-            .pixels()
-            .filter(|p| p.0[3] > 180 && p.0[1] > 180 && p.0[1] > p.0[0].saturating_add(40))
-            .count();
-        assert!(
-            bright_mint >= 200,
-            "Startup.upk {} must draw crisp visible Cyber Mint border pixels (got {})",
-            st_nm,
-            bright_mint
-        );
-    }
 
     // 2. Custom Loading Screen: verify 2048x1024 inline decode
     let screen_img = generate_procedural_sky("Neon Synth Sunset", 1280, 720);
@@ -277,8 +231,15 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
     assert!(ls_inline);
     assert!(decode_texture2d_export(&ls_u, ls_tex_i, None).is_some());
 
-    // 3. Custom Antenna Flag: verify 512x1024 rotated flag + pole sleeve
-    let flag_img = RgbaImage::from_pixel(256, 256, Rgba([112, 243, 152, 255]));
+    // 3. Custom Antenna Flag: verify exact 10:7 (732x512) -> 512x1024 UV proportions (sleeve 0..190, flag 190..922, hem 922..1024)
+    let flag_img = RgbaImage::from_pixel(732, 512, Rgba([112, 243, 152, 255]));
+    let composed_uv = compose_rl_flag_uv_texture(&flag_img);
+    assert_eq!(composed_uv.dimensions(), (512, 1024));
+    assert_eq!(composed_uv.get_pixel(256, 95).0, [41, 40, 41, 255], "Top pole sleeve y=0..190");
+    assert_eq!(composed_uv.get_pixel(256, 189).0, [41, 40, 41, 255], "Pole sleeve boundary y=189");
+    assert_eq!(composed_uv.get_pixel(256, 190).0, [112, 243, 152, 255], "Flag start y=190");
+    assert_eq!(composed_uv.get_pixel(256, 921).0, [112, 243, 152, 255], "Flag end y=921");
+    assert_eq!(composed_uv.get_pixel(256, 922).0, [41, 40, 41, 255], "Bottom hem y=922..1024");
     inject_custom_antenna_flag(&cooked_sb, sample_ant, &flag_img).expect("Build Custom Antenna Flag");
     let ant_p = cooked_sb.join(&sample_ant.asset_package);
     verify_written_upk(&fs::read(&ant_p).unwrap(), &ant_p, Some(&sample_ant.asset_path))
@@ -523,6 +484,299 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
 
     swap_item_packages_with_options(&cooked_sb, sample_wheel, sample_wheel, None, true)
         .expect("Strip owned paint in-place");
+
+    // 7. Independent Audio-Only Swapper (Gold Rush sound -> Sparkles boost, visuals untouched)
+    for fname in [
+        "Boost_AlphaReward_SF.upk",
+        "Boost_Sparkles_SF.upk",
+    ] {
+        copy_pristine(fname);
+    }
+    if cooked_sb.join("Boost_AlphaReward_SF.upk").is_file() && cooked_sb.join("Boost_Sparkles_SF.upk").is_file() {
+        swap_item_audio_only(&cooked_sb, "Boost_AlphaReward_SF.upk", "Boost_Sparkles_SF.upk")
+            .expect("Audio-only Boost swap");
+        let sp_path = cooked_sb.join("Boost_Sparkles_SF.upk");
+        verify_written_upk(&fs::read(&sp_path).unwrap(), &sp_path, None).expect("Audio-swapped UPK self-check");
+        let (sp_u, _) = unpack_upk_from_disk(&sp_path).unwrap();
+        let cue = inspect_primary_audio_cue(&sp_u).expect("Inspect audio cue after swap");
+        assert_eq!(cue.bank_name, "SFX_Boost_Alpha");
+        assert_eq!(cue.start_event, "Play_Boost_Alpha_Loop");
+        assert_eq!(cue.stop_event.as_deref(), Some("Stop_Boost_Alpha_Loop"));
+    }
+
+    // 8. Reworked Item Painting Engine: Wheels (Dieci Black, Tunica Crimson preserving RimColor),
+    //    Decal (RLCS TW activating UsePaintedSkin MIC & preserving TeamColor), Boost (Standard Crimson preserving MaxOutput=16),
+    //    Topper (Halo Sky Blue binding Hat_Halo_MAT_INST + inserting CustomColor), and Body (Dominus Gold inserting TrimColor into Chassis MIC).
+    for fname in [
+        "WHEEL_Caliber_SF.upk",
+        "WHEEL_Atlantis_SF.upk",
+        "skin_carcar_esports_SF.upk",
+        "Boost_Standard_SF.upk",
+        "Hat_Halo_SF.upk",
+        "Body_MuscleCar_SF.upk",
+        "body_grain_SF.upk",
+        "explosion_Dragon_SF.upk",
+    ] {
+        copy_pristine(fname);
+    }
+
+    let paints = official_paints();
+    let p_tw = paints.iter().find(|p| p.name == "Titanium White").unwrap();
+    let p_blk = paints.iter().find(|p| p.name == "Black").unwrap();
+    let p_crim = paints.iter().find(|p| p.name == "Crimson").unwrap();
+    let p_sb = paints.iter().find(|p| p.name == "Sky Blue").unwrap();
+    let p_gold = paints.iter().find(|p| p.name == "Gold").unwrap();
+
+    let read_mic_vpv = |upk: &rl_swapper::upk_engine::UnpackedUpk, mic_sub: &str, param_nm: &str| -> Option<(f32, f32, f32)> {
+        for e in &upk.exports {
+            if upk.export_class_name(e) != "MaterialInstanceConstant" {
+                continue;
+            }
+            if !upk.full_export_path(e.index).to_ascii_lowercase().contains(&mic_sub.to_ascii_lowercase()) {
+                continue;
+            }
+            for p in find_export_properties(upk, e, &upk.file_bytes) {
+                if p.name == "VectorParameterValues" && p.tag_type == "ArrayProperty" && p.size >= 4 {
+                    let a = e.serial_offset + p.value_offset;
+                    let cnt = read_i32_le(&upk.file_bytes, a).clamp(0, 64) as usize;
+                    let mut rel = 4usize;
+                    for _ in 0..cnt {
+                        let (nr, ep, ok) = parse_property_stream(upk, &upk.file_bytes[a..a + p.size], rel);
+                        if !ok && ep.is_empty() { break; }
+                        let nm = ep.iter().find(|x| x.name == "ParameterName" && x.size >= 8)
+                            .map(|x| upk.resolve_name(read_i32_le(&upk.file_bytes, a + x.value_offset)))
+                            .unwrap_or("");
+                        if nm.eq_ignore_ascii_case(param_nm) {
+                            if let Some(v) = ep.iter().find(|x| x.name == "ParameterValue" && x.size == 16) {
+                                let o = a + v.value_offset;
+                                return Some((
+                                    read_f32_le(&upk.file_bytes, o),
+                                    read_f32_le(&upk.file_bytes, o + 4),
+                                    read_f32_le(&upk.file_bytes, o + 8),
+                                ));
+                            }
+                        }
+                        rel = nr;
+                    }
+                }
+            }
+        }
+        None
+    };
+
+    // 8A. Tunica Crimson: CustomColor painted Crimson AND chrome RimColor untouched!
+    if let Some(tunica) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("WHEEL_Atlantis_SF.upk")) {
+        swap_item_packages_with_options(&cooked_sb, tunica, tunica, Some(p_crim), false)
+            .expect("Paint Tunica Crimson");
+        let tp = cooked_sb.join(&tunica.asset_package);
+        verify_written_upk(&fs::read(&tp).unwrap(), &tp, Some(&tunica.asset_path)).expect("Tunica self-check");
+        let (tu, _) = unpack_upk_from_disk(&tp).unwrap();
+        let cc = read_mic_vpv(&tu, "mic_wheel_tunica_standard", "CustomColor").expect("Tunica CustomColor");
+        let rc = read_mic_vpv(&tu, "mic_wheel_tunica_standard", "RimColor").expect("Tunica RimColor");
+        assert!(cc.0 > 0.55 && cc.1 < 0.02 && cc.2 < 0.02, "Tunica CustomColor must be Crimson, got {:?}", cc);
+        assert!((rc.0 - 0.75).abs() < 0.02 && (rc.1 - 0.75).abs() < 0.02, "Tunica chrome RimColor must stay untouched, got {:?}", rc);
+    }
+
+    // 8B. Dieci Black: both MIC_PAINTED and Wheel_Dieci_MIC deep black
+    if let Some(dieci) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("WHEEL_Caliber_SF.upk")) {
+        swap_item_packages_with_options(&cooked_sb, dieci, dieci, Some(p_blk), false)
+            .expect("Paint Dieci Black");
+        let dp = cooked_sb.join(&dieci.asset_package);
+        verify_written_upk(&fs::read(&dp).unwrap(), &dp, Some(&dieci.asset_path)).expect("Dieci self-check");
+        let (du, _) = unpack_upk_from_disk(&dp).unwrap();
+        let cc = read_mic_vpv(&du, "wheel_dieci_mic", "CustomColor").expect("Dieci CustomColor");
+        assert!(cc.0 < 0.03 && cc.1 < 0.03 && cc.2 < 0.03, "Dieci Black must be deep black, got {:?}", cc);
+    }
+
+    // 8C. RLCS Decal Titanium White: Skin switches to MIC_CarCar_Esports_Paintable, PaintColor=TW, TeamColor & HeadlightColor untouched!
+    if let Some(rlcs) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("skin_carcar_esports_SF.upk")) {
+        swap_item_packages_with_options(&cooked_sb, rlcs, rlcs, Some(p_tw), false)
+            .expect("Paint RLCS Decal TW");
+        let rp = cooked_sb.join(&rlcs.asset_package);
+        verify_written_upk(&fs::read(&rp).unwrap(), &rp, Some(&rlcs.asset_path)).expect("RLCS self-check");
+        let (ru, _) = unpack_upk_from_disk(&rp).unwrap();
+        let pa = ru.exports.iter().find(|e| ru.export_class_name(e) == "ProductAsset_Skin_TA").unwrap();
+        let skin_ref = find_export_properties(&ru, pa, &ru.file_bytes)
+            .into_iter()
+            .find(|p| p.name == "Skin" && p.size == 4)
+            .map(|p| read_i32_le(&ru.file_bytes, pa.serial_offset + p.value_offset))
+            .unwrap();
+        assert!(
+            ru.full_export_path(skin_ref as usize).to_ascii_lowercase().contains("paintable"),
+            "Decal Skin must switch to MIC_CarCar_Esports_Paintable, got {}",
+            ru.full_export_path(skin_ref as usize)
+        );
+        let pc = read_mic_vpv(&ru, "mic_carcar_esports_paintable", "PaintColor").expect("Decal PaintColor");
+        assert!(pc.0 > 0.80 && pc.1 > 0.80 && pc.2 > 0.80, "Decal PaintColor must be TW, got {:?}", pc);
+        let hl = read_mic_vpv(&ru, "chassis_carcar_mic", "HeadlightColor").expect("Chassis HeadlightColor");
+        assert!(hl.2 > 5.0, "Chassis HeadlightColor must remain untouched, got {:?}", hl);
+    }
+
+    // 8D. Standard Boost Crimson: Constant gets HDR Crimson AND MaxOutput stays (16, 16, 16)!
+    if let Some(std_boost) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("Boost_Standard_SF.upk")) {
+        swap_item_packages_with_options(&cooked_sb, std_boost, std_boost, Some(p_crim), false)
+            .expect("Paint Standard Boost Crimson");
+        let bp = cooked_sb.join(&std_boost.asset_package);
+        verify_written_upk(&fs::read(&bp).unwrap(), &bp, Some(&std_boost.asset_path)).expect("Standard Boost self-check");
+        let (bu, _) = unpack_upk_from_disk(&bp).unwrap();
+        let mut checked_dist = 0usize;
+        for e in &bu.exports {
+            if bu.export_class_name(e) == "DistributionVectorParticleParameter" {
+                let ps = find_export_properties(&bu, e, &bu.file_bytes);
+                let pnm = ps.iter().find(|p| p.name == "ParameterName").map(|p| bu.resolve_name(read_i32_le(&bu.file_bytes, e.serial_offset + p.value_offset))).unwrap_or("");
+                if pnm == "CustomColor" || pnm == "InnerColor" {
+                    let c = ps.iter().find(|p| p.name == "Constant" && p.size == 12).unwrap();
+                    let mo = ps.iter().find(|p| p.name == "MaxOutput" && p.size == 12).unwrap();
+                    let co = e.serial_offset + c.value_offset;
+                    let moo = e.serial_offset + mo.value_offset;
+                    let cr = read_f32_le(&bu.file_bytes, co);
+                    let cg = read_f32_le(&bu.file_bytes, co + 4);
+                    let mr = read_f32_le(&bu.file_bytes, moo);
+                    let mg = read_f32_le(&bu.file_bytes, moo + 4);
+                    let mb = read_f32_le(&bu.file_bytes, moo + 8);
+                    assert!(cr > 2.5 && cg < 0.05, "Standard Boost {} Constant must be HDR Crimson, got ({},{})", pnm, cr, cg);
+                    assert!((mr - 16.0).abs() < 0.01 && (mg - 16.0).abs() < 0.01 && (mb - 16.0).abs() < 0.01, "MaxOutput must stay (16,16,16), got ({},{},{})", mr, mg, mb);
+                    checked_dist += 1;
+                }
+            }
+        }
+        assert!(checked_dist >= 2, "Expected Standard Boost particle color distributions checked");
+    }
+
+    // 8E. Halo Sky Blue: Attachment Material bound to Hat_Halo_MAT_INST AND CustomColor inserted!
+    if let Some(halo) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("Hat_Halo_SF.upk")) {
+        swap_item_packages_with_options(&cooked_sb, halo, halo, Some(p_sb), false)
+            .expect("Paint Halo Sky Blue");
+        let hp = cooked_sb.join(&halo.asset_package);
+        verify_written_upk(&fs::read(&hp).unwrap(), &hp, Some(&halo.asset_path)).expect("Halo self-check");
+        let (hu, _) = unpack_upk_from_disk(&hp).unwrap();
+        let cc = read_mic_vpv(&hu, "hat_halo_mat_inst", "CustomColor").expect("Halo CustomColor inserted into Hat_Halo_MAT_INST");
+        assert!(cc.2 > cc.0 && cc.1 > cc.0, "Halo CustomColor must be Sky Blue, got {:?}", cc);
+    }
+
+    // 8F. Dominus Gold: TrimColor inserted into MuscleCar_Chassis_MIC AND HeadlightColor untouched!
+    if let Some(dom) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("Body_MuscleCar_SF.upk")) {
+        swap_item_packages_with_options(&cooked_sb, dom, dom, Some(p_gold), false)
+            .expect("Paint Dominus Gold");
+        let dp = cooked_sb.join(&dom.asset_package);
+        verify_written_upk(&fs::read(&dp).unwrap(), &dp, Some(&dom.asset_path)).expect("Dominus self-check");
+        let (du, _) = unpack_upk_from_disk(&dp).unwrap();
+        let tc = read_mic_vpv(&du, "musclecar_chassis_mic", "TrimColor").expect("Dominus MuscleCar_Chassis_MIC TrimColor");
+        let hl = read_mic_vpv(&du, "musclecar_chassis_mic", "HeadlightColor").expect("Dominus HeadlightColor");
+        assert!(tc.0 > 0.75 && tc.1 > 0.50 && tc.2 < 0.25, "Dominus TrimColor must be Gold, got {:?}", tc);
+        assert!(hl.2 > 0.90, "Dominus HeadlightColor must stay untouched, got {:?}", hl);
+    }
+
+    // 9. Dynamic Per-Item Multi-Channel / Two-Tone Profile Discovery & Two-Tone Injection
+    let prof_std = inspect_item_color_profile(&cooked_sb, "Boost_Standard_SF.upk");
+    assert_eq!(prof_std.primary_param, "CustomColor");
+    assert!(prof_std.supports_glow);
+    assert!(
+        prof_std.secondary_channels.iter().any(|c| c.param_name.eq_ignore_ascii_case("InnerColor")),
+        "Standard Boost must expose InnerColor as secondary channel: {:?}",
+        prof_std.secondary_channels
+    );
+    let prof_dieci = inspect_item_color_profile(&cooked_sb, "WHEEL_Caliber_SF.upk");
+    assert!(prof_dieci.secondary_channels.is_empty(), "Dieci is single-channel");
+    let prof_tunica = inspect_item_color_profile(&cooked_sb, "WHEEL_Atlantis_SF.upk");
+    assert!(
+        prof_tunica.secondary_channels.iter().any(|c| c.param_name.eq_ignore_ascii_case("RimColor")),
+        "Tunica must expose RimColor (Rim Lip) as optional secondary channel"
+    );
+    let prof_dragons = inspect_item_color_profile(&cooked_sb, "explosion_Dragon_SF.upk");
+    assert!(
+        prof_dragons.primary_param.eq_ignore_ascii_case("DragonColor")
+            && prof_dragons.secondary_channels.iter().any(|c| c.param_name.eq_ignore_ascii_case("DragonColorSecond")),
+        "Dueling Dragons must expose DragonColor + DragonColorSecond: {:?}",
+        prof_dragons
+    );
+    let prof_fennec = inspect_item_color_profile(&cooked_sb, "body_grain_SF.upk");
+    assert!(
+        prof_fennec.secondary_channels.iter().any(|c| c.param_name.eq_ignore_ascii_case("HeadlightColor")),
+        "Fennec must expose HeadlightColor as optional secondary channel"
+    );
+
+    // 9A. Standard Boost Two-Tone (Black outer CustomColor + Sky Blue InnerColor @ 1.5x glow)
+    if let Some(std_boost) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("Boost_Standard_SF.upk")) {
+        let two_tone_std = MultiTonePaintOptions {
+            primary: Some(p_blk.clone()),
+            secondary: Some(PaintChannelOverride {
+                param_name: "InnerColor".into(),
+                label: "Inner Core".into(),
+                color: p_sb.clone(),
+            }),
+            glow_scale: 1.5,
+        };
+        swap_item_packages_with_paint_options(&cooked_sb, std_boost, std_boost, &two_tone_std, false)
+            .expect("Two-Tone Standard Boost");
+        let bp = cooked_sb.join(&std_boost.asset_package);
+        verify_written_upk(&fs::read(&bp).unwrap(), &bp, Some(&std_boost.asset_path)).expect("Two-Tone Standard self-check");
+        let (bu, _) = unpack_upk_from_disk(&bp).unwrap();
+        let mut saw_outer = false;
+        let mut saw_inner = false;
+        for e in &bu.exports {
+            if bu.export_class_name(e) == "DistributionVectorParticleParameter" {
+                let ps = find_export_properties(&bu, e, &bu.file_bytes);
+                let pnm = ps.iter().find(|p| p.name == "ParameterName").map(|p| bu.resolve_name(read_i32_le(&bu.file_bytes, e.serial_offset + p.value_offset))).unwrap_or("");
+                if let Some(c) = ps.iter().find(|p| p.name == "Constant" && p.size == 12) {
+                    let o = e.serial_offset + c.value_offset;
+                    let (cr, cg, cb) = (read_f32_le(&bu.file_bytes, o), read_f32_le(&bu.file_bytes, o + 4), read_f32_le(&bu.file_bytes, o + 8));
+                    if pnm == "CustomColor" {
+                        assert!(cr < 0.03 && cg < 0.03 && cb < 0.03, "Outer flame must be Black, got ({},{},{})", cr, cg, cb);
+                        saw_outer = true;
+                    } else if pnm == "InnerColor" {
+                        assert!(cb > 3.0 && cg > 1.8 && cr < 0.3, "Inner core must be HDR 1.5x Sky Blue, got ({},{},{})", cr, cg, cb);
+                        saw_inner = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_outer && saw_inner, "Both CustomColor and InnerColor must be independently painted");
+    }
+
+    // 9B. Tunica Two-Tone (Black spokes + Gold Rim Lip)
+    if let Some(tunica) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("WHEEL_Atlantis_SF.upk")) {
+        let two_tone_tun = MultiTonePaintOptions {
+            primary: Some(p_blk.clone()),
+            secondary: Some(PaintChannelOverride {
+                param_name: "RimColor".into(),
+                label: "Rim Lip".into(),
+                color: p_gold.clone(),
+            }),
+            glow_scale: 1.0,
+        };
+        swap_item_packages_with_paint_options(&cooked_sb, tunica, tunica, &two_tone_tun, false)
+            .expect("Two-Tone Tunica");
+        let tp = cooked_sb.join(&tunica.asset_package);
+        verify_written_upk(&fs::read(&tp).unwrap(), &tp, Some(&tunica.asset_path)).expect("Two-Tone Tunica self-check");
+        let (tu, _) = unpack_upk_from_disk(&tp).unwrap();
+        let cc = read_mic_vpv(&tu, "mic_wheel_tunica_standard", "CustomColor").expect("Two-Tone Tunica CustomColor");
+        let rc = read_mic_vpv(&tu, "mic_wheel_tunica_standard", "RimColor").expect("Two-Tone Tunica RimColor");
+        assert!(cc.0 < 0.03 && cc.1 < 0.03 && cc.2 < 0.03, "Tunica spokes must be Black, got {:?}", cc);
+        assert!(rc.0 > 0.75 && rc.1 > 0.50 && rc.2 < 0.25, "Tunica Rim Lip must be Gold, got {:?}", rc);
+    }
+
+    // 9C. Dueling Dragons Two-Tone (Crimson Dragon 1 + Titanium White Dragon 2)
+    if let Some(dd) = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("explosion_Dragon_SF.upk")) {
+        let two_tone_dd = MultiTonePaintOptions {
+            primary: Some(p_crim.clone()),
+            secondary: Some(PaintChannelOverride {
+                param_name: "DragonColorSecond".into(),
+                label: "Dragon 2".into(),
+                color: p_tw.clone(),
+            }),
+            glow_scale: 1.0,
+        };
+        swap_item_packages_with_paint_options(&cooked_sb, dd, dd, &two_tone_dd, false)
+            .expect("Two-Tone Dueling Dragons");
+        let dp = cooked_sb.join(&dd.asset_package);
+        verify_written_upk(&fs::read(&dp).unwrap(), &dp, Some(&dd.asset_path)).expect("Two-Tone Dueling Dragons self-check");
+        let (du, _) = unpack_upk_from_disk(&dp).unwrap();
+        let d1 = read_mic_vpv(&du, "dragon_mat_inst", "DragonColor").expect("Dragon 1");
+        let d2 = read_mic_vpv(&du, "dragon_mat_03_inst", "DragonColorSecond").expect("Dragon 2");
+        assert!(d1.0 > 0.55 && d1.1 < 0.02 && d1.2 < 0.02, "Dragon 1 must be Crimson, got {:?}", d1);
+        assert!(d2.0 > 0.80 && d2.1 > 0.80 && d2.2 > 0.80, "Dragon 2 must be Titanium White, got {:?}", d2);
+    }
 
     let _ = fs::remove_dir_all(&sandbox);
 }

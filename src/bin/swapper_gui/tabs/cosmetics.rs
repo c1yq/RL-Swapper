@@ -19,7 +19,30 @@ impl RLSwapperGui {
             .get(self.selected_have_idx)
             .and_then(|&i| self.items_by_slot.get(slot).and_then(|v| v.get(i)))
             .cloned();
-        let paint_spec = self.active_paint_spec();
+        let cur_want_pkg = want_item
+            .as_ref()
+            .map(|w| w.asset_package.to_lowercase())
+            .unwrap_or_default();
+        if cur_want_pkg != self.last_want_pkg {
+            self.last_want_pkg = cur_want_pkg;
+            self.second_paint_enabled = false;
+            self.second_channel_idx = 0;
+            self.paint_glow_scale = 1.0;
+        }
+        if let Some(ref w) = want_item {
+            self.queue_color_profile(&w.asset_package);
+        }
+        let color_profile = want_item
+            .as_ref()
+            .and_then(|w| self.color_profile_cache.get(&w.asset_package.to_lowercase()))
+            .cloned();
+        if let Some(ref prof) = color_profile {
+            if self.second_channel_idx >= prof.secondary_channels.len() {
+                self.second_channel_idx = 0;
+            }
+        }
+        let paint_opts = self.active_multitone_paint_options(color_profile.as_ref());
+        let paint_spec = paint_opts.primary.clone();
         let total_slot_cnt = self.items_by_slot.get(slot).map(|v| v.len()).unwrap_or(0);
 
         // Clean Header Bar
@@ -70,6 +93,7 @@ impl RLSwapperGui {
                 .and_then(|h| self.state.active_swaps.get(&h.asset_package.to_lowercase()));
             let target_swapped = have_item.as_ref().map_or(false, |h| self.is_pkg_swapped(&h.asset_package));
             ui.vertical(|pui| {
+                pui.set_max_width(175.0);
                 pui.spacing_mut().item_spacing.y = 1.0;
                 pui.label(RichText::new("Color").font(FontId::monospace(9.2)).color(TEXT_MUTED));
                 pui.horizontal(|hui| {
@@ -77,10 +101,36 @@ impl RLSwapperGui {
                     if self.strip_owned_paint {
                         paint_dot(hui, MINT, 4.0);
                         hui.label(RichText::new("Unpainted").font(FontId::monospace(11.4)).color(MINT).strong());
-                    } else if let Some(ref ps) = paint_spec {
+                    } else if let Some(ref ps) = paint_opts.primary {
                         let [pr, pg, pb] = ps.rgb8();
                         paint_dot(hui, Color32::from_rgb(pr, pg, pb), 4.0);
-                        hui.add(egui::Label::new(RichText::new(&ps.name).font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong()).truncate());
+                        if let Some(ref sec) = paint_opts.secondary {
+                            let [sr, sg, sb] = sec.color.rgb8();
+                            paint_dot(hui, Color32::from_rgb(sr, sg, sb), 4.0);
+                            hui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{} + {}", ps.name, sec.color.name))
+                                        .font(FontId::monospace(11.0))
+                                        .color(TEXT_PRIMARY)
+                                        .strong(),
+                                )
+                                .truncate(),
+                            );
+                        } else {
+                            hui.add(egui::Label::new(RichText::new(&ps.name).font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong()).truncate());
+                        }
+                    } else if let Some(ref sec) = paint_opts.secondary {
+                        let [sr, sg, sb] = sec.color.rgb8();
+                        paint_dot(hui, Color32::from_rgb(sr, sg, sb), 4.0);
+                        hui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{}: {}", sec.label, sec.color.name))
+                                    .font(FontId::monospace(11.0))
+                                    .color(TEXT_PRIMARY)
+                                    .strong(),
+                            )
+                            .truncate(),
+                        );
                     } else {
                         hui.label(RichText::new("Default").font(FontId::monospace(11.4)).color(TEXT_SECONDARY));
                     }
@@ -130,12 +180,12 @@ impl RLSwapperGui {
                 let can_swap = !self.is_busy
                     && want_item.is_some()
                     && have_item.is_some()
-                    && (!same_pkg || paint_spec.is_some() || self.strip_owned_paint);
+                    && (!same_pkg || paint_opts.is_active() || self.strip_owned_paint);
                 let cta_lbl = if self.is_busy {
                     "Working..."
                 } else if same_pkg && self.strip_owned_paint {
                     "Remove Paint"
-                } else if same_pkg && paint_spec.is_some() {
+                } else if same_pkg && paint_opts.is_active() {
                     "Apply Color"
                 } else if same_pkg {
                     "Same Item"
@@ -158,26 +208,35 @@ impl RLSwapperGui {
                     self.is_busy = true;
                     let cdir = PathBuf::from(&self.cooked_dir);
                     let strip_flag = self.strip_owned_paint;
-                    let p_spec = if strip_flag { None } else { self.active_paint_spec() };
+                    let opts_send = paint_opts.clone();
                     let slot_owned = slot.to_string();
-                    self.spawn_op_with_repaint(move |tx| match swap_item_packages_with_options(&cdir, &w_it, &h_it, p_spec.as_ref(), strip_flag) {
+                    self.spawn_op_with_repaint(move |tx| match swap_item_packages_with_paint_options(&cdir, &w_it, &h_it, &opts_send, strip_flag) {
                         Ok(msg) => {
                             let rec = ActiveSwapRecord {
                                 target_pkg: h_it.asset_package.clone(),
                                 donor_desc: w_it.product.clone(),
                                 target_desc: h_it.product.clone(),
-                                kind: if strip_flag || p_spec.is_some() { "PAINT".into() } else { "ITEM".into() },
+                                kind: if strip_flag || opts_send.is_active() { "PAINT".into() } else { "ITEM".into() },
                                 slot: slot_owned,
                                 donor_pkg: w_it.asset_package.clone(),
                                 donor_asset_path: w_it.asset_path.clone(),
                                 target_asset_path: h_it.asset_path.clone(),
-                                paint_hex: p_spec.as_ref().map(|p| p.hex_srgb.clone()),
+                                paint_hex: opts_send.primary.as_ref().map(|p| p.hex_srgb.clone()),
                                 paint_name: if strip_flag {
                                     Some("Unpainted".into())
                                 } else {
-                                    p_spec.as_ref().map(|p| p.name.clone())
+                                    opts_send.summary_label()
                                 },
                                 strip_paint: strip_flag,
+                                second_param: opts_send.secondary.as_ref().map(|s| s.param_name.clone()),
+                                second_label: opts_send.secondary.as_ref().map(|s| s.label.clone()),
+                                second_paint_hex: opts_send.secondary.as_ref().map(|s| s.color.hex_srgb.clone()),
+                                second_paint_name: opts_send.secondary.as_ref().map(|s| s.color.name.clone()),
+                                glow_scale: if (opts_send.glow_scale - 1.0).abs() > 0.02 {
+                                    Some(opts_send.glow_scale)
+                                } else {
+                                    None
+                                },
                             };
                             let _ = tx.send(WorkerEvent::OperationDone {
                                 success: true,
@@ -281,6 +340,8 @@ impl RLSwapperGui {
                             self.selected_paint_idx = None;
                             self.use_custom_hex = false;
                             self.strip_owned_paint = true;
+                            self.second_paint_enabled = false;
+                            self.paint_glow_scale = 1.0;
                         }
                         for (idx, p) in self.paints.iter().enumerate() {
                             let is_sel = !self.use_custom_hex && !self.strip_owned_paint && self.selected_paint_idx == Some(idx);
@@ -353,6 +414,100 @@ impl RLSwapperGui {
                     self.sync_cosmetic_caches();
                 }
             });
+
+            // Row 2: Dynamic Two-Tone & Emissive Glow controls — ONLY shown when the selected donor UPK actually supports them!
+            if !self.strip_owned_paint {
+                if let Some(ref prof) = color_profile {
+                    let show_sec = !prof.secondary_channels.is_empty();
+                    let show_glow = prof.supports_glow && paint_opts.is_active();
+                    if show_sec || show_glow {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if show_sec {
+                                let sec_ch = &prof.secondary_channels[self.second_channel_idx.min(prof.secondary_channels.len() - 1)];
+                                let toggle_lbl = if self.second_paint_enabled {
+                                    format!("2-Tone: {}", sec_ch.label)
+                                } else {
+                                    format!("+ 2nd ({})", sec_ch.label)
+                                };
+                                if ui
+                                    .add(pill_button(&toggle_lbl, if self.second_paint_enabled { MINT } else { TEXT_SECONDARY }))
+                                    .on_hover_text(format!(
+                                        "Detected second color channel on this item ({} + {})",
+                                        prof.primary_label, sec_ch.label
+                                    ))
+                                    .clicked()
+                                {
+                                    self.second_paint_enabled = !self.second_paint_enabled;
+                                    if self.second_paint_enabled && self.second_paint_idx.is_none() && !self.second_use_custom_hex {
+                                        self.second_paint_idx = Some(8); // Sky Blue default contrast
+                                    }
+                                }
+                                if self.second_paint_enabled {
+                                    if prof.secondary_channels.len() > 1 {
+                                        egui::ComboBox::from_id_salt("cosmetic_sec_ch_dd")
+                                            .selected_text(RichText::new(&sec_ch.label).color(MINT))
+                                            .width(104.0)
+                                            .show_ui(ui, |ui| {
+                                                for (ci, ch) in prof.secondary_channels.iter().enumerate() {
+                                                    if paint_swatch_row(ui, self.second_channel_idx == ci, &ch.label, Some(ch.default_rgb)) {
+                                                        self.second_channel_idx = ci;
+                                                    }
+                                                }
+                                            });
+                                    }
+                                    let sec_lbl = if self.second_use_custom_hex {
+                                        let [r, g, b] = self.second_custom_hex_color;
+                                        format!("Custom #{:02X}{:02X}{:02X}", r, g, b)
+                                    } else {
+                                        self.second_paint_idx
+                                            .and_then(|i| self.paints.get(i))
+                                            .map(|p| p.name.clone())
+                                            .unwrap_or_else(|| "Pick 2nd...".into())
+                                    };
+                                    egui::ComboBox::from_id_salt("cosmetic_sec_paint_dd")
+                                        .selected_text(RichText::new(sec_lbl).color(TEXT_PRIMARY))
+                                        .width(134.0)
+                                        .show_ui(ui, |ui| {
+                                            for (idx, p) in self.paints.iter().enumerate() {
+                                                let is_sel = !self.second_use_custom_hex && self.second_paint_idx == Some(idx);
+                                                if paint_swatch_row(ui, is_sel, &p.name, Some(p.rgb8())) {
+                                                    self.second_paint_idx = Some(idx);
+                                                    self.second_use_custom_hex = false;
+                                                }
+                                            }
+                                            if paint_swatch_row(ui, self.second_use_custom_hex, "Custom Color...", Some(self.second_custom_hex_color)) {
+                                                self.second_use_custom_hex = true;
+                                            }
+                                        });
+                                    if self.second_use_custom_hex {
+                                        ui.color_edit_button_srgb(&mut self.second_custom_hex_color);
+                                    }
+                                }
+                            }
+                            if show_glow {
+                                if show_sec {
+                                    ui.add_space(6.0);
+                                }
+                                let gl_lbl = format!("Glow {:.1}x", self.paint_glow_scale);
+                                if ui
+                                    .add(egui::Label::new(RichText::new(gl_lbl).font(FontId::monospace(10.2)).color(TEXT_MUTED)).sense(Sense::click()))
+                                    .on_hover_text("Emissive/particle glow intensity (click to reset to 1.0x)")
+                                    .clicked()
+                                {
+                                    self.paint_glow_scale = 1.0;
+                                }
+                                ui.add(
+                                    egui::Slider::new(&mut self.paint_glow_scale, 0.3..=2.5)
+                                        .show_value(false)
+                                        .step_by(0.1)
+                                        .fixed_decimals(1),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
 
             ui.add_space(12.0);
 
@@ -487,7 +642,10 @@ impl RLSwapperGui {
             });
 
             if let Some(w) = new_want {
-                self.selected_want_idx = w;
+                if self.selected_want_idx != w {
+                    self.selected_want_idx = w;
+                    self.second_channel_idx = 0;
+                }
             }
             if let Some(h) = new_have {
                 self.selected_have_idx = h;

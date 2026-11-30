@@ -294,7 +294,7 @@ impl RLSwapperGui {
         let title = match modal.target {
             CropTarget::Pfp => "Cut Profile Picture (1:1)",
             CropTarget::Banner => "Cut Player Banner (14:3)",
-            CropTarget::Flag => "Cut Antenna Flag (1:1)",
+            CropTarget::Flag => "Cut Antenna Flag (10:7)",
             CropTarget::LoadingScreen => "Cut Loading Screen (16:9)",
         };
         let aspect = modal.target.aspect();
@@ -438,7 +438,14 @@ impl RLSwapperGui {
                             Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(242, 104, 104, 155)),
                         );
                     }
-                    CropTarget::Flag | CropTarget::LoadingScreen => {}
+                    CropTarget::Flag => {
+                        // Left edge attaches to the antenna pole
+                        painter.line_segment(
+                            [egui::pos2(crop_rect.left() + 2.0, crop_rect.top()), egui::pos2(crop_rect.left() + 2.0, crop_rect.bottom())],
+                            Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(112, 243, 152, 185)),
+                        );
+                    }
+                    CropTarget::LoadingScreen => {}
                 }
                 painter.rect_stroke(crop_rect, Rounding::ZERO, Stroke::new(1.5_f32, WHITE_CTA_BG));
 

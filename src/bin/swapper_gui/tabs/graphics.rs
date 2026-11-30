@@ -17,11 +17,19 @@ impl RLSwapperGui {
                 if white_cta_button(rui, true, "APPLY GRAPHICS", 136.0) {
                     match apply_graphics_ini_settings(&self.gfx_cfg, self.gfx_lock_readonly) {
                         Ok(msg) => {
+                            let applied_tag = if self.gfx_cfg.preset_label.contains("(Custom)") {
+                                format!("{}*", self.gfx_selected_preset.short_badge())
+                            } else {
+                                self.gfx_selected_preset.short_badge().to_string()
+                            };
+                            self.state.active_graphics_preset = Some(applied_tag);
                             if let Some((c, ro, bak)) = read_current_graphics_settings() {
                                 self.gfx_ini_dark_now = c.dark_lighting;
+                                self.gfx_inferred_preset = infer_graphics_preset_badge(&c).map(|s| s.to_string());
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
                             }
+                            self.save_state();
                             self.status_is_error = false;
                             self.status_text = msg;
                         }
@@ -42,12 +50,21 @@ impl RLSwapperGui {
                     {
                         match import_custom_graphics_ini(&p, self.gfx_keep_res_on_import, self.gfx_lock_readonly) {
                             Ok(msg) => {
+                                let imp_name = p
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .map(|s| s.chars().take(16).collect::<String>().to_ascii_uppercase())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| "IMPORTED INI".into());
+                                self.state.active_graphics_preset = Some(imp_name);
                                 if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                                     self.gfx_ini_dark_now = cfg.dark_lighting;
+                                    self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
                                     self.gfx_cfg = cfg;
                                     self.gfx_ini_readonly_now = ro;
                                     self.gfx_has_backup = bak;
                                 }
+                                self.save_state();
                                 self.status_is_error = false;
                                 self.status_text = msg;
                             }
@@ -65,12 +82,17 @@ impl RLSwapperGui {
                 {
                     match restore_graphics_ini_backup() {
                         Ok(msg) => {
+                            self.state.active_graphics_preset = None;
                             if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                                 self.gfx_ini_dark_now = cfg.dark_lighting;
+                                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
                                 self.gfx_cfg = cfg;
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
+                            } else {
+                                self.gfx_inferred_preset = None;
                             }
+                            self.save_state();
                             self.status_is_error = false;
                             self.status_text = msg;
                         }
@@ -80,16 +102,27 @@ impl RLSwapperGui {
                         }
                     }
                 }
-                let (st_lbl, st_col) = if self.gfx_ini_dark_now {
-                    ("DARK ACTIVE", MINT)
-                } else if self.gfx_ini_readonly_now {
-                    ("READ-ONLY", MINT)
+                // Crisp non-button terminal readout showing the currently applied preset (never looks like a broken button)
+                let (applied_txt, applied_col) = if let Some(ref ap) = self.state.active_graphics_preset {
+                    let ro_sfx = if self.gfx_ini_readonly_now { " [RO]" } else { "" };
+                    (format!("APPLIED: {}{}", ap, ro_sfx), MINT)
+                } else if let Some(ref inferred) = self.gfx_inferred_preset {
+                    let ro_sfx = if self.gfx_ini_readonly_now { " [RO]" } else { "" };
+                    (format!("APPLIED: {}{}", inferred, ro_sfx), MINT)
                 } else if self.gfx_has_backup {
-                    ("BACKUP OK", TEXT_PRIMARY)
+                    let ro_sfx = if self.gfx_ini_readonly_now { " [RO]" } else { "" };
+                    (format!("APPLIED: CUSTOM{}", ro_sfx), TEXT_PRIMARY)
                 } else {
-                    ("STOCK INI", TEXT_SECONDARY)
+                    ("STOCK INI".into(), TEXT_MUTED)
                 };
-                status_badge(rui, st_lbl, st_col, true);
+                rui.add_space(6.0);
+                rui.label(
+                    RichText::new(applied_txt)
+                        .font(FontId::monospace(10.2))
+                        .color(applied_col)
+                        .strong(),
+                );
+                paint_dot(rui, applied_col, 2.5);
             });
         });
         ui.add_space(10.0);
@@ -227,25 +260,141 @@ impl RLSwapperGui {
                                 }
                             }
                         });
+                        fui.add_space(6.0);
+                        fui.horizontal_wrapped(|hui| {
+                            hui.label(RichText::new("Display").font(FontId::monospace(10.4)).color(TEXT_MUTED));
+                            for dm in DisplayModeOverride::ALL {
+                                let sel = self.gfx_cfg.display_mode == dm;
+                                if hui
+                                    .add(pill_button(dm.label(), if sel { MINT } else { TEXT_SECONDARY }))
+                                    .clicked()
+                                {
+                                    self.gfx_cfg.display_mode = dm;
+                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                }
+                            }
+                        });
+                        fui.add_space(4.0);
+                        fui.horizontal_wrapped(|hui| {
+                            hui.label(RichText::new("FPS Cap").font(FontId::monospace(10.4)).color(TEXT_MUTED));
+                            for &(opt, lbl) in &[
+                                (None, "KEEP"),
+                                (Some(120u32), "120"),
+                                (Some(144), "144"),
+                                (Some(240), "240"),
+                                (Some(360), "360"),
+                                (Some(480), "480"),
+                                (Some(0), "UNCAP"),
+                            ] {
+                                let sel = self.gfx_cfg.custom_fps == opt;
+                                if hui
+                                    .add(pill_button(lbl, if sel { MINT } else { TEXT_SECONDARY }))
+                                    .clicked()
+                                {
+                                    self.gfx_cfg.custom_fps = opt;
+                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                }
+                            }
+                        });
+                        if let Some(ref mut fps_val) = self.gfx_cfg.custom_fps {
+                            if *fps_val > 0 {
+                                hui_fps_slider(fui, fps_val, &mut self.gfx_cfg.preset_label, self.gfx_selected_preset.name());
+                            }
+                        }
                     });
 
                     ui.add_space(8.0);
                     well_frame().show(ui, |sui| {
                         sui.set_min_width(sui.available_width());
-                        minimal_switch(
-                            sui,
-                            &mut self.gfx_lock_readonly,
-                            "Lock Read-Only (prevents RL from resetting INI tweaks)",
-                        );
-                        minimal_switch(
-                            sui,
-                            &mut self.gfx_keep_res_on_import,
-                            "Keep my Resolution & FPS when importing external .ini files",
-                        );
+                        sui.horizontal(|hui| {
+                            minimal_switch(
+                                hui,
+                                &mut self.gfx_lock_readonly,
+                                "Lock Read-Only",
+                            );
+                            hui.add_space(8.0);
+                            minimal_switch(
+                                hui,
+                                &mut self.gfx_keep_res_on_import,
+                                "Keep Res/FPS on Import",
+                            );
+                            hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                let dlbl = if self.gfx_show_diff { "HIDE DIFF" } else { "SHOW DIFF" };
+                                if rui
+                                    .add(pill_button(dlbl, if self.gfx_show_diff { MINT } else { TEXT_SECONDARY }))
+                                    .on_hover_text("Preview exact [SystemSettings] keys that will change before applying")
+                                    .clicked()
+                                {
+                                    self.gfx_show_diff = !self.gfx_show_diff;
+                                }
+                            });
+                        });
                     });
+
+                    if self.gfx_show_diff {
+                        ui.add_space(6.0);
+                        let diff_rows = compute_graphics_ini_diff(&self.gfx_cfg);
+                        let changed_rows: Vec<_> = diff_rows.into_iter().filter(|r| r.changed).collect();
+                        well_frame().show(ui, |dui| {
+                            dui.set_min_width(dui.available_width());
+                            dui.label(
+                                RichText::new(format!("// LIVE .INI DIFF ({} KEYS CHANGING)", changed_rows.len()))
+                                    .font(FontId::monospace(10.0))
+                                    .color(if changed_rows.is_empty() { TEXT_MUTED } else { MINT }),
+                            );
+                            dui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("gfx_ini_diff_scroll")
+                                .max_height(130.0)
+                                .auto_shrink([false, false])
+                                .show(dui, |sui| {
+                                    if changed_rows.is_empty() {
+                                        sui.label(
+                                            RichText::new("No changes — TASystemSettings.ini already matches this config.")
+                                                .font(FontId::monospace(9.8))
+                                                .color(TEXT_MUTED),
+                                        );
+                                    } else {
+                                        for row in &changed_rows {
+                                            sui.horizontal(|rui| {
+                                                rui.label(
+                                                    RichText::new(format!("{:<26}", row.key))
+                                                        .font(FontId::monospace(9.4))
+                                                        .color(TEXT_PRIMARY),
+                                                );
+                                                rui.label(
+                                                    RichText::new(&row.current)
+                                                        .font(FontId::monospace(9.4))
+                                                        .color(CORAL),
+                                                );
+                                                rui.label(
+                                                    RichText::new("->")
+                                                        .font(FontId::monospace(9.4))
+                                                        .color(TEXT_MUTED),
+                                                );
+                                                rui.label(
+                                                    RichText::new(&row.next)
+                                                        .font(FontId::monospace(9.4))
+                                                        .color(MINT),
+                                                );
+                                            });
+                                        }
+                                    }
+                                });
+                        });
+                    }
                 });
             });
         });
     }
+}
 
+fn hui_fps_slider(ui: &mut egui::Ui, fps_val: &mut u32, label: &mut String, preset_name: &str) {
+    ui.add_space(2.0);
+    ui.horizontal(|hui| {
+        hui.label(RichText::new("Exact FPS").font(FontId::monospace(10.0)).color(TEXT_MUTED));
+        if hui.add(egui::Slider::new(fps_val, 30..=1000).suffix(" fps")).changed() {
+            *label = format!("{} (Custom)", preset_name);
+        }
+    });
 }

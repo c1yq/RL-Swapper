@@ -54,7 +54,7 @@ impl RLSwapperGui {
                         save_custom_decal_to_library(&active_pack, self.decal_car_label);
                         self.is_busy = true;
                         let cdir = PathBuf::from(&self.cooked_dir);
-                        let fin_opt: Option<DecalPaintFinish> = None;
+                        let fin_opt = self.decal_finish_override;
                         let glass_flag = self.decal_cover_glass;
                         self.spawn_op_with_repaint(move |tx| {
                             match inject_alphaconsole_decal_with_options(
@@ -79,6 +79,7 @@ impl RLSwapperGui {
                                         paint_hex: None,
                                         paint_name: fin_opt.map(|f| f.label().to_string()),
                                         strip_paint: false,
+                                        ..Default::default()
                                     };
                                     let studio_ref = ActiveCustomDecalRef {
                                         name: active_pack.name,

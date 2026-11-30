@@ -70,6 +70,9 @@ impl RLSwapperGui {
         self.state.last_slot_idx = self.active_slot_idx;
         self.selected_want_idx = 0;
         self.selected_have_idx = 0;
+        self.second_paint_enabled = false;
+        self.second_channel_idx = 0;
+        self.paint_glow_scale = 1.0;
         self.want_search.clear();
         self.have_search.clear();
         self.sync_cosmetic_caches();
@@ -81,6 +84,9 @@ impl RLSwapperGui {
         self.selected_paint_idx = None;
         self.use_custom_hex = false;
         self.strip_owned_paint = false;
+        self.second_paint_enabled = false;
+        self.second_channel_idx = 0;
+        self.paint_glow_scale = 1.0;
         self.want_search.clear();
         self.have_search.clear();
         self.sync_cosmetic_caches();
@@ -180,6 +186,10 @@ impl RLSwapperGui {
         self.gpu_icons.clear();
         self.gpu_icon_order.clear();
         self.pending_icons.clear();
+        self.cooked_dir_gen = self.cooked_dir_gen.wrapping_add(1);
+        self.color_profile_cache.clear();
+        self.pending_color_profiles.clear();
+        self.pfp_preview_pkg = None;
         if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
             self.workshop_missing_deps = scan_upk_external_dependencies(
                 &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
@@ -202,6 +212,23 @@ impl RLSwapperGui {
         self.player_banners = list_player_banner_packages_with_catalog(&folder, &studio_cat);
         self.loading_targets = list_loading_screen_targets(&folder);
         self.decal_meshes.clear();
+        // Refresh RocketLeague.exe fingerprint for the newly selected folder so switching Epic <-> Steam
+        // never triggers a false-positive patch wipe on next launch.
+        if let Some(rl_exe) = folder
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|r| r.join("Binaries").join("Win64").join("RocketLeague.exe"))
+        {
+            if let Ok(meta) = rl_exe.metadata() {
+                self.state.rl_exe_size = meta.len();
+                self.state.rl_exe_mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+            }
+        }
         self.invalidate_caches();
         self.refresh_health_report();
         self.save_state();
@@ -240,6 +267,8 @@ impl RLSwapperGui {
             self.state.active_swaps.clear();
             self.state.swap_history.clear();
             self.state.active_studio = ActiveStudioState::default();
+            self.state.active_preset_name = None;
+            self.bump_swaps_revision();
             self.status_text = "Rocket League updated — cleared stale swap backups safely".into();
         }
         self.state.rl_exe_size = cur_size;
@@ -281,6 +310,8 @@ impl RLSwapperGui {
                     source_label: "Active".into(),
                 };
                 save_custom_decal_to_library(&seed_pack, self.decal_car_label);
+                self.ac_decal_packs.clear();
+                self.ac_decal_idx = 0;
                 self.decal_diffuse_base_img = base_im.clone();
                 self.decal_custom_img = loaded_skin.or(base_im);
                 self.decal_mask_img = mask_im;
@@ -304,6 +335,8 @@ impl RLSwapperGui {
             }
         } else if clear_unsaved {
             self.decal_initialized = false;
+            self.ac_decal_packs.clear();
+            self.ac_decal_idx = 0;
             self.decal_diffuse_base_img = None;
             self.decal_mask_img = None;
             self.decal_custom_path = format!("{} UV", self.decal_car_label);
@@ -371,6 +404,8 @@ impl RLSwapperGui {
                     mask_img: mask.clone(),
                     source_label: "Active".into(),
                 });
+                self.ac_ball_packs.clear();
+                self.ac_ball_idx = 0;
                 self.ball_custom_img = Some(diff);
                 self.ball_normal_img = norm;
                 self.ball_mask_img = mask;
@@ -381,6 +416,8 @@ impl RLSwapperGui {
             }
         } else if clear_unsaved {
             self.ball_initialized = false;
+            self.ac_ball_packs.clear();
+            self.ac_ball_idx = 0;
             self.ball_normal_img = None;
             self.ball_mask_img = None;
             self.ball_mask_tex = None;
@@ -483,7 +520,7 @@ impl RLSwapperGui {
                 }
                 self.flag_preview_dirty = true;
                 self.status_is_error = false;
-                self.status_text = format!("Cut 1:1 flag '{}' (saved to Custom Items/Flags)", filename);
+                self.status_text = format!("Cut 10:7 flag '{}' (saved to Custom Items/Flags)", filename);
             }
             CropTarget::LoadingScreen => {
                 let _ = save_custom_image_to_library("Loading Screens", &filename, &cropped);
@@ -509,9 +546,12 @@ impl RLSwapperGui {
 
     pub(crate) fn mark_package_restored_side_effects(&mut self, pkg_name: &str) {
         let low = pkg_name.to_lowercase();
+        self.color_profile_cache.remove(&low);
         if self.state.active_studio.decal.as_ref().map_or(false, |d| d.target_pkg.eq_ignore_ascii_case(pkg_name)) {
             self.state.active_studio.decal = None;
             self.decal_initialized = false;
+            self.ac_decal_packs.clear();
+            self.ac_decal_idx = 0;
             self.decal_diffuse_base_img = None;
             self.decal_mask_img = None;
             self.decal_custom_path = format!("{} UV", self.decal_car_label);
@@ -536,6 +576,8 @@ impl RLSwapperGui {
         }
         if low == "gameinfo_soccar_sf.upk" {
             self.state.active_studio.ball = None;
+            self.ac_ball_packs.clear();
+            self.ac_ball_idx = 0;
             if self.ball_initialized {
                 let cooked = Path::new(&self.cooked_dir);
                 if self.ac_ball_packs.is_empty() {
@@ -599,6 +641,80 @@ impl RLSwapperGui {
         } else {
             self.selected_paint_idx.and_then(|i| self.paints.get(i).cloned())
         }
+    }
+
+    pub(crate) fn active_second_paint_spec(&self) -> Option<PaintColorSpec> {
+        if !self.second_paint_enabled {
+            return None;
+        }
+        if self.second_use_custom_hex {
+            let hex = format!(
+                "#{:02X}{:02X}{:02X}",
+                self.second_custom_hex_color[0], self.second_custom_hex_color[1], self.second_custom_hex_color[2]
+            );
+            Some(PaintColorSpec::from_custom_hex(&hex))
+        } else {
+            self.second_paint_idx.and_then(|i| self.paints.get(i).cloned())
+        }
+    }
+
+    pub(crate) fn active_multitone_paint_options(&self, profile: Option<&ItemColorProfile>) -> MultiTonePaintOptions {
+        if self.strip_owned_paint {
+            return MultiTonePaintOptions::default();
+        }
+        let primary = self.active_paint_spec();
+        let secondary = profile
+            .and_then(|prof| {
+                if !self.second_paint_enabled || prof.secondary_channels.is_empty() {
+                    return None;
+                }
+                let idx = self.second_channel_idx.min(prof.secondary_channels.len() - 1);
+                let ch = &prof.secondary_channels[idx];
+                let col = self.active_second_paint_spec()?;
+                Some(PaintChannelOverride {
+                    param_name: ch.param_name.clone(),
+                    label: ch.label.clone(),
+                    color: col,
+                })
+            });
+        let glow_scale = if profile.map_or(false, |p| p.supports_glow) {
+            self.paint_glow_scale.clamp(0.25, 2.5)
+        } else {
+            1.0
+        };
+        MultiTonePaintOptions {
+            primary,
+            secondary,
+            glow_scale,
+        }
+    }
+
+    pub(crate) fn queue_color_profile(&mut self, pkg_name: &str) {
+        if pkg_name.is_empty() || !Path::new(&self.cooked_dir).is_dir() {
+            return;
+        }
+        let key = pkg_name.to_lowercase();
+        if self.color_profile_cache.contains_key(&key)
+            || self.pending_color_profiles.contains(&key)
+            || self.pending_color_profiles.len() >= 4
+        {
+            return;
+        }
+        if self.color_profile_cache.len() > 256 {
+            self.color_profile_cache.clear();
+        }
+        self.pending_color_profiles.insert(key.clone());
+        let cdir = PathBuf::from(&self.cooked_dir);
+        let pkg = pkg_name.to_string();
+        let gen = self.cooked_dir_gen;
+        self.spawn_op_with_repaint(move |tx| {
+            let profile = inspect_item_color_profile_opt(&cdir, &pkg);
+            let _ = tx.send(WorkerEvent::ColorProfileReady {
+                gen,
+                pkg_key: key,
+                profile,
+            });
+        });
     }
 
     pub(crate) fn queue_item_icon(
@@ -718,6 +834,7 @@ impl RLSwapperGui {
             if restore_single_package(&tp) || !bak_ex {
                 self.state.active_swaps.remove(&k);
                 self.state.swap_history.retain(|x| x != &k);
+                self.mark_package_restored_side_effects(&pkg);
             } else {
                 failed_pkgs.push(pkg);
             }
@@ -778,6 +895,7 @@ impl RLSwapperGui {
                         paint_hex: None,
                         paint_name: None,
                         strip_paint: false,
+                        ..Default::default()
                     };
                     let _ = tx.send(WorkerEvent::WorkshopLoadDone {
                         success: true,
@@ -897,6 +1015,12 @@ impl RLSwapperGui {
             custom_ball,
             custom_hud: self.state.active_studio.hud.clone(),
             workshop_map_id: self.state.active_studio.workshop_map_id.clone(),
+            graphics_cfg: self
+                .state
+                .active_graphics_preset
+                .as_ref()
+                .and_then(|_| read_current_graphics_settings().map(|(c, _, _)| c))
+                .or_else(|| self.state.active_graphics_preset.as_ref().map(|_| self.gfx_cfg.clone())),
         }
     }
 
@@ -913,7 +1037,7 @@ impl RLSwapperGui {
         // Reload from per-preset folder if present so direct edits to .png files inside `Presets\<Name>\` take effect immediately
         let pr_cl = load_preset_from_folder(&preset_folder_for_name(&pr_raw.name)).unwrap_or(pr_raw);
         self.state.active_preset_name = Some(pr_cl.name.clone());
-        let mut stale_pkgs: Vec<String> = if clean_first {
+        let stale_pkgs: Vec<String> = if clean_first {
             let mut set: HashSet<String> = self
                 .state
                 .active_swaps
@@ -937,14 +1061,31 @@ impl RLSwapperGui {
         self.status_is_error = false;
         self.status_text = format!("Applying preset '{}'...", pr_cl.name);
         self.spawn_op_with_repaint(move |tx| {
+            let mut actually_cleared = Vec::new();
             for pkg in &stale_pkgs {
-                restore_single_package(&cdir.join(pkg));
+                let p = cdir.join(pkg);
+                let bak_ex = bak_path_for(&p).exists();
+                if restore_single_package(&p) || !bak_ex {
+                    actually_cleared.push(pkg.clone());
+                }
             }
             let mut applied_recs = Vec::new();
             let mut err_list = Vec::new();
-            let mut studio_delta = StudioStateDelta::default();
+            let mut studio_delta = StudioStateDelta {
+                clean_reset: clean_first,
+                ..Default::default()
+            };
 
             for item_rec in &pr_cl.item_swaps {
+                if item_rec.kind == "AUDIO"
+                    && matches!(item_rec.slot.as_str(), "Rocket Boost" | "Goal Explosion")
+                {
+                    match swap_item_audio_only(&cdir, &item_rec.donor_pkg, &item_rec.target_pkg) {
+                        Ok(_) => applied_recs.push(item_rec.clone()),
+                        Err(e) => err_list.push(e),
+                    }
+                    continue;
+                }
                 let donor = CatalogItem {
                     id: 0,
                     product: item_rec.donor_desc.clone(),
@@ -961,13 +1102,31 @@ impl RLSwapperGui {
                     asset_path: item_rec.target_asset_path.clone(),
                     quality: String::new(),
                 };
-                let paint = item_rec.paint_hex.as_deref().map(|hx| PaintColorSpec {
+                let primary = item_rec.paint_hex.as_deref().map(|hx| PaintColorSpec {
                     name: item_rec.paint_name.clone().unwrap_or_else(|| hx.to_string()),
                     hex_srgb: hx.to_string(),
                     linear_rgb: PaintColorSpec::srgb_hex_to_linear(hx).1,
                     is_custom: true,
                 });
-                match swap_item_packages_with_options(&cdir, &donor, &target, paint.as_ref(), item_rec.strip_paint) {
+                let secondary = match (item_rec.second_param.as_deref(), item_rec.second_paint_hex.as_deref()) {
+                    (Some(param), Some(hx)) => Some(PaintChannelOverride {
+                        param_name: param.to_string(),
+                        label: item_rec.second_label.clone().unwrap_or_else(|| param.to_string()),
+                        color: PaintColorSpec {
+                            name: item_rec.second_paint_name.clone().unwrap_or_else(|| hx.to_string()),
+                            hex_srgb: hx.to_string(),
+                            linear_rgb: PaintColorSpec::srgb_hex_to_linear(hx).1,
+                            is_custom: true,
+                        },
+                    }),
+                    _ => None,
+                };
+                let paint_opts = MultiTonePaintOptions {
+                    primary,
+                    secondary,
+                    glow_scale: item_rec.glow_scale.unwrap_or(1.0),
+                };
+                match swap_item_packages_with_paint_options(&cdir, &donor, &target, &paint_opts, item_rec.strip_paint) {
                     Ok(_) => applied_recs.push(item_rec.clone()),
                     Err(e) => err_list.push(e),
                 }
@@ -1000,6 +1159,7 @@ impl RLSwapperGui {
                             paint_hex: None,
                             paint_name: fin_opt.map(|f| f.label().to_string()),
                             strip_paint: false,
+                            ..Default::default()
                         });
                         studio_delta.decal = Some(ActiveCustomDecalRef {
                             name: dec.name.clone(),
@@ -1034,6 +1194,7 @@ impl RLSwapperGui {
                                 paint_hex: None,
                                 paint_name: None,
                                 strip_paint: false,
+                                ..Default::default()
                             });
                             if let Some(f) = save_studio_png_file("pfp.png", &img, 512) {
                                 studio_delta.pfp = Some(ActiveCustomPfpRef {
@@ -1069,6 +1230,7 @@ impl RLSwapperGui {
                                 paint_hex: None,
                                 paint_name: None,
                                 strip_paint: false,
+                                ..Default::default()
                             });
                             if let Some(f) = save_studio_png_file("banner.png", &img, 840) {
                                 studio_delta.banner = Some(ActiveCustomBannerRef {
@@ -1110,6 +1272,7 @@ impl RLSwapperGui {
                                     paint_hex: None,
                                     paint_name: None,
                                     strip_paint: false,
+                                    ..Default::default()
                                 });
                             }
                             if let Some(df) = save_studio_png_file("ball_diffuse.png", &pack.diffuse_img, 1024) {
@@ -1143,9 +1306,19 @@ impl RLSwapperGui {
                                 paint_hex: None,
                                 paint_name: None,
                                 strip_paint: false,
+                                ..Default::default()
                             });
                         }
                         studio_delta.hud = Some(hud.clone());
+                    }
+                    Err(e) => err_list.push(e),
+                }
+            }
+
+            if let Some(ref gcfg) = pr_cl.graphics_cfg {
+                match apply_graphics_ini_settings(gcfg, true) {
+                    Ok(_) => {
+                        studio_delta.graphics_synced = true;
                     }
                     Err(e) => err_list.push(e),
                 }
@@ -1168,6 +1341,7 @@ impl RLSwapperGui {
                                 paint_hex: None,
                                 paint_name: None,
                                 strip_paint: false,
+                                ..Default::default()
                             });
                             studio_delta.workshop_map_id = Some(canonical_id);
                         }
@@ -1177,7 +1351,6 @@ impl RLSwapperGui {
             }
 
             clear_rl_texture_cache();
-            stale_pkgs.shrink_to_fit();
             let _ = tx.send(WorkerEvent::OperationDone {
                 success: err_list.is_empty(),
                 message: if err_list.is_empty() {
@@ -1186,17 +1359,14 @@ impl RLSwapperGui {
                     err_list.join("; ")
                 },
                 swapped_pkgs: applied_recs,
-                cleared_pkgs: stale_pkgs,
+                cleared_pkgs: actually_cleared,
                 studio_delta: Some(studio_delta),
             });
         });
     }
 
     pub(crate) fn import_preset_file(&mut self, p: &Path) {
-        match fs::read_to_string(p)
-            .map_err(|e| e.to_string())
-            .and_then(|txt| serde_json::from_str::<LoadoutPreset>(&txt).map_err(|e| format!("Invalid preset JSON: {e}")))
-        {
+        match import_rlpack_or_json_file(p) {
             Ok(pr) => {
                 let name = pr.name.clone();
                 self.presets.retain(|existing| !existing.name.eq_ignore_ascii_case(&pr.name));
@@ -1204,7 +1374,7 @@ impl RLSwapperGui {
                 self.save_presets();
                 self.active_tab = ActiveTab::Presets;
                 self.status_is_error = false;
-                self.status_text = format!("Imported preset '{}'", name);
+                self.status_text = format!("Imported loadout pack '{}'", name);
             }
             Err(e) => {
                 self.status_is_error = true;

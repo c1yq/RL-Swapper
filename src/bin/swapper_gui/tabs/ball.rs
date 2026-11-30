@@ -51,6 +51,7 @@ impl RLSwapperGui {
                                     paint_hex: None,
                                     paint_name: None,
                                     strip_paint: false,
+                                    ..Default::default()
                                 })
                                 .collect();
                             let ball_ref = save_studio_png_file("ball_diffuse.png", &pack.diffuse_img, 1024).map(|diff_file| ActiveCustomBallRef {

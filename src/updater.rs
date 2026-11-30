@@ -17,6 +17,48 @@ pub const GITHUB_LATEST_API_URL: &str =
     "https://api.github.com/repos/c1yq/RL-Swapper/releases/latest";
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Opens an `http://` or `https://` URL safely via Win32 `ShellExecuteW` (never `cmd.exe`),
+/// preventing shell metacharacter (`&`, `|`) injection and avoiding console window flashes.
+#[cfg(target_os = "windows")]
+pub fn open_url_safely(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Refused to open non-HTTP(S) URL.".into());
+    }
+    use std::os::windows::ffi::OsStrExt;
+    use winapi::um::shellapi::ShellExecuteW;
+    use winapi::um::winuser::SW_SHOWNORMAL;
+    let op: Vec<u16> = std::ffi::OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(trimmed).encode_wide().chain(Some(0)).collect();
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        ) as isize
+    };
+    if res <= 32 {
+        return Err(format!("Failed opening URL (ShellExecuteW code {})", res));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn open_url_safely(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Refused to open non-HTTP(S) URL.".into());
+    }
+    std::process::Command::new("xdg-open")
+        .arg(trimmed)
+        .spawn()
+        .map_err(|e| format!("Failed opening browser: {e}"))?;
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct ReleaseUpdateInfo {
     pub tag_name: String,

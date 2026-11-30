@@ -6,7 +6,7 @@ Thanks for your interest in contributing to **RL Swapper**! The codebase is orga
 
 ## Core Design Principles
 
-1. **Zero DLL Injection & Zero Memory Hooking:** RL Swapper works strictly offline on cooked `.upk` files and local `.ini` configs, plus a native Win32 click-through overlay fed by Rocket League's built-in local `MatchStatsExporter_TA` socket (`127.0.0.1:49123`). Do not introduce DLL injection, process memory writes, or anti-bot/Cloudflare bypasses.
+1. **Zero DLL Injection & Zero Memory Hooking:** RL Swapper works strictly offline on cooked `.upk` files and local `.ini` configs. Do not introduce DLL injection, process memory writes, or anti-bot/Cloudflare bypasses.
 2. **Backup & Verify Before Writing:** Every function that modifies a Rocket League `.upk` file must:
    - Check `ensure_rl_closed_for_write(cooked_dir)?` before writing.
    - Read from the untouched backup (`.bak` or Pristine Vault) when available.
@@ -24,8 +24,7 @@ Thanks for your interest in contributing to **RL Swapper**! The codebase is orga
 | --- | --- |
 | `src/upk_engine/` | `mod.rs` (AES-256 crypto, keys, byte helpers), `package.rs` (UE3 header/zlib/rebuilder), `backup.rs` (3-tier `.bak` + Pristine Vault), `props_and_paint.rs` (property codec & paint overrides), `swap.rs` (ExportTable rewiring, hitboxes, RL discovery) |
 | `src/custom_studio/` | `pfp_banner.rs` (Avatar Borders & Banners), `texture2d.rs` (Texture2D decoder & inline mip codec), `decal.rs` (Custom Decal & AlphaConsole `.zip`/`.json`), `ball_and_tint.rs` (Match Ball & diffuse tinting) |
-| `src/studio_builders/` | `hud.rs` (`GFX_Hud_SF.upk`, `GFX_HudMatchInfo_SF.upk`, `Startup.upk` Scoreboard), `flags_loading.rs` (Antenna Flags & Loading Screens), `ball_presets.rs` (Multi-mode UV ball presets), `decal_project.rs` (`.rldecal`), `sky.rs` (procedural skies) |
-| `src/overlay/` | `config_and_feed.rs` (`TAStatsAPI.ini`, JSON parser, TCP client, safe `ShellExecuteW` URL opener), `ranks.rs` (pixel-art rank emblems, `rlstats.gg`, optional RapidAPI MMR), `render.rs` (OLED terminal bitmap renderer), `win32.rs` (foreground/FSO detection, XInput/hotkeys, SMTC, Win32 layered window) |
+| `src/studio_builders/` | `hud.rs` (`GFX_Hud_SF.upk` Boost Meter), `audio.rs` (Boost/GE/Engine/Anthem audio swapper), `flags_loading.rs` (Antenna Flags & Loading Screens), `ball_presets.rs` (Multi-mode UV ball presets), `decal_project.rs` (`.rldecal`), `sky.rs` (procedural skies) |
 | `src/graphics_ini.rs` | `TASystemSettings.ini` presets (Dark Textures, Potato/Max FPS, Pro Esport, Ultra Crisp), Read-Only lock, backup/restore |
 | `src/mesh_3d.rs` | 3D car body mesh extractor (`Octane`, `Fennec`, `Dominus`), compact binary cache, software 3D preview & sticker projection |
 | `src/workshop.rs` | Workshop catalog browser, downloader, shared textures installer, and Underpass loader |
@@ -37,11 +36,12 @@ Thanks for your interest in contributing to **RL Swapper**! The codebase is orga
 | Path | Responsibility |
 | --- | --- |
 | `main.rs` | Entry point, `RLSwapperGui` struct, sidebar shell, screenshot harness, and GUI unit tests |
+| `intro.rs` | Startup OLED ASCII bird logo flapping & top-left corner glide intro |
 | `theme.rs` | Pitch-black OLED terminal tokens & reusable `egui` widgets |
 | `state.rs` | Serializable app state, `WorkerEvent`, preset/custom-library storage, and item filter helpers |
 | `ops.rs` | Non-rendering operations: worker polling, cache sync, restore/undo/reset, drag-and-drop, updater triggers |
 | `modals.rs` | Quick Reset, GitHub Update, and Interactive Image Cropper modals |
-| `tabs/` | One file per tab: `cosmetics.rs`, `decals.rs`, `avatar_banner.rs`, `ball.rs`, `hud.rs`, `flags_loading.rs`, `overlay.rs`, `graphics.rs`, `workshop.rs`, `presets_backups.rs` |
+| `tabs/` | One file per tab: `cosmetics.rs`, `decals.rs`, `avatar_banner.rs`, `ball.rs`, `hud.rs`, `audio.rs`, `flags_loading.rs`, `graphics.rs`, `workshop.rs`, `presets_backups.rs` |
 
 ---
 

@@ -3,7 +3,7 @@ name = "rl_swapper"
 version = "5.0.0"
 edition = "2021"
 authors = ["c1ya"]
-description = "Blazingly fast portable Rocket League Cosmetic Swapper, 3D Studio, Workshop Loader & Live Match Overlay"
+description = "Blazingly fast portable Rocket League Cosmetic Swapper, 3D Studio & Workshop Loader"
 build = "build.rs"
 
 [[bin]]

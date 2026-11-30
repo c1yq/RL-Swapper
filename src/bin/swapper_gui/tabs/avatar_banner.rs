@@ -48,6 +48,7 @@ impl RLSwapperGui {
                                     paint_hex: None,
                                     paint_name: None,
                                     strip_paint: false,
+                                    ..Default::default()
                                 };
                                 let mut sd = StudioStateDelta::default();
                                 if let Some(f) = save_studio_png_file("pfp.png", &img, 512) {
@@ -90,7 +91,8 @@ impl RLSwapperGui {
         });
         ui.add_space(12.0);
 
-        if self.pfp_preview_dirty || self.pfp_preview_tex.is_none() {
+        let cur_border_pkg = selected_border.as_ref().map(|(_, p)| p.as_str());
+        if self.pfp_preview_dirty || self.pfp_preview_pkg.as_deref() != cur_border_pkg {
             let composited = selected_border
                 .as_ref()
                 .and_then(|(_, pkg)| compose_pfp_with_border_preview(Path::new(&self.cooked_dir), pkg, self.pfp_custom_img.as_ref()))
@@ -102,6 +104,7 @@ impl RLSwapperGui {
                 self.pfp_preview_tex = None;
             }
             self.pfp_composited_img = composited;
+            self.pfp_preview_pkg = cur_border_pkg.map(|s| s.to_string());
             self.pfp_preview_dirty = false;
             self.banner_preview_dirty = true;
         }
@@ -289,6 +292,7 @@ impl RLSwapperGui {
                                     paint_hex: None,
                                     paint_name: None,
                                     strip_paint: false,
+                                    ..Default::default()
                                 };
                                 let mut sd = StudioStateDelta::default();
                                 if let Some(f) = save_studio_png_file("banner.png", &img, 840) {

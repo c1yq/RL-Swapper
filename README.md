@@ -6,7 +6,7 @@
 
 # RL Swapper
 
-**Simple, Fast, Native Rust Cosmetic Swapper, Visual Studio, Workshop Loader & Match Overlay for Rocket League**
+**Simple, Fast, Native Rust Cosmetic Swapper, Visual Studio & Workshop Loader for Rocket League**
 
 [![Downloads](https://img.shields.io/github/downloads/c1yq/RL-Swapper/total?style=flat-square&label=downloads&labelColor=111111&color=2563eb)](https://github.com/c1yq/RL-Swapper/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-262626?style=flat-square&labelColor=111111)
@@ -24,22 +24,25 @@
 
 **RL Swapper** is a lightweight, single-executable (`~14 MB`) client-side tool written in pure Rust that lets you customize Rocket League visuals cleanly without injecting DLLs or reading game memory:
 
-- **Cosmetics (`9,500+` Items across 12 Slots)** — Swap any item you own with any item in the catalog across **Body**, **Decal**, **Wheels**, **Rocket Boost**, **Goal Explosion**, **Trail**, **Topper**, **Antenna**, **Paint Finish**, **Engine Audio**, **Player Banner**, and **Avatar Border**. Includes hitbox match badges, item pinning (`★`), **18 paints (`Gold`, `Rose Gold`, `White Gold`, `Onyx`, `Platinum`, etc.) + custom color picker**, and **Remove Paint** to make painted items cleanly unpainted.
+- **Cosmetics (`9,500+` Items across 12 Slots)** — Swap any item you own with any item in the catalog across **Body**, **Decal**, **Wheels**, **Rocket Boost**, **Goal Explosion**, **Trail**, **Topper**, **Antenna**, **Paint Finish**, **Engine Audio**, **Player Banner**, and **Avatar Border**. Includes hitbox match badges, item pinning (`★`), **18 authentic Psyonix paints + custom color picker**, dynamic **Two-Tone / Multi-Channel Painting + Glow Intensity** (auto-detected per item, e.g. Standard outer/inner flame, Dueling Dragons dual colors, wheel rim lips, car headlights), and **Remove Paint**.
 - **Custom Decals (with 3D Car Preview)** — Preview custom images and AlphaConsole packs on a real rotatable 3D car (Octane, Fennec, Dominus) right inside the app, stamp stickers directly onto the car, and save or share `.rldecal` projects.
 - **Avatar, Banner & Match Ball** — Crop any image with the built-in picture cutter for **Avatar Borders** (1:1) or **Player Banners** (14:3 with optional name text), or customize the **Match Ball** with UV-aligned built-in Quick Styles or custom packs across standard and mutator modes.
-- **Custom HUD, Flags & Loading Screens** — Restyle the in-game **Boost Meter & Scoreboard** (`GFX_Hud_SF.upk`, `GFX_HudMatchInfo_SF.upk`, and `Startup.upk`) with one-click themes, create waving **Custom Antenna Flags**, and crop **16:9 Loading Screens**.
-- **Graphics Presets (`TASystemSettings.ini`)** — One-click community graphics presets beyond Rocket League's video menu — including **Dark Textures (Community)**, **Dark Textures (Comp)**, **Potato / Max FPS**, **Pro Esport**, and **Ultra Crisp** — plus custom lighting/LOD toggles, automatic `.ini` backup/restore, external `.ini` import, and optional Read-Only lock while preserving your screen resolution and FPS cap.
+- **Custom Boost Meter, Flags & Loading Screens** — Restyle the in-game radial **Boost Meter** (`GFX_Hud_SF.upk`, `GFx_ReplayHud_SF.upk`, `GFX_SpectatorHud_SF.upk`) with one-click themes, create waving **Custom Antenna Flags** (exact 10:7 flag UV proportions), and crop **16:9 Loading Screens**.
+- **Independent Audio Swapper** — Swap **Boost Sound** (e.g. Alpha Boost / Gold Rush sound on any boost) and **Goal Explosion Sound** independently without touching visuals, plus **Engine Audio** and **Player Anthems**.
+- **Graphics Presets (`TASystemSettings.ini`)** — One-click community graphics presets (**Dark Textures**, **Dark Comp**, **Potato / Max FPS**, **Pro Esport**, **Ultra Crisp**), **Display Mode** switcher (Borderless / Fullscreen / Windowed), **Exact Custom FPS Cap**, live **`.ini` Diff Viewer**, external `.ini` import, and optional Read-Only lock.
+- **1-Click `.rlpack` Shareable Loadout Packs** — Export your entire setup (swaps, decals, avatar, banner, ball, boost meter, workshop map, and graphics preset) into a single compressed `.rlpack` file you can share on Discord and import via drag-and-drop.
 - **Workshop Maps** — Browse and download **1,000+ community Workshop maps** and shared Workshop textures directly in the app, then play them in Free Play (*Underpass*).
-- **Terminal Live Match Overlay** — Optional OLED pitch-black click-through overlay (works in **Fullscreen (FSO)**, **Borderless**, and **Windowed** with zero DLL injection) featuring pixel-art Rocket League rank emblems, **`[Hotkey] + F7`** playlist mode cycling, **`rlstats.gg`** player lookups, live match scores, and **Now Playing** media info using Rocket League's built-in local stats feed.
 - **Opt-In GitHub Updates & 1-Click Reset** — Checks [GitHub Releases](https://github.com/c1yq/RL-Swapper/releases) for new versions and only installs & restarts when you explicitly accept; auto-detects Epic Games and Steam installations, backs up every vanilla file before changing it, and restores everything cleanly in one click.
 
 ---
 
 ## Quick Start
 
-1. Download **`RL_Swapper.exe`** from [Releases](https://github.com/c1yq/RL-Swapper/releases/latest) (or [build from source](#building-from-source)) and open it.
-2. RL Swapper automatically finds your Epic Games or Steam Rocket League folder (or click **Game Folder** in the sidebar to choose it manually).
-3. Close Rocket League before applying swaps, pick your changes from the sidebar, and click **Launch RL** when ready.
+1. Download **`RL Swapper.exe`** from [Releases](https://github.com/c1yq/RL-Swapper/releases/latest) (or [build from source](#building-from-source)) and open it.
+2. RL Swapper automatically finds your Epic Games or Steam Rocket League folder (or click **DIR** in the sidebar to choose it manually).
+3. Close Rocket League before applying swaps, pick your changes from the sidebar, and click **LAUNCH RL** when ready.
+
+> **Extra AES Keys:** Need to support newly released Rocket League packages? Drop an optional `keys.txt` (Base64 or 64-char Hex keys, one per line) next to `RL Swapper.exe` or inside `Downloads\RL Swapper\` — RL Swapper loads it automatically on startup.
 
 ---
 
@@ -87,29 +90,29 @@ RL Swapper is split cleanly into a zero-UI backend library (`src/`) and a modula
 ```text
 RL-Swapper/
 ├── Cargo.toml                  # Crate manifest & dependencies
-├── build.rs                    # Windows icon & version resource compiler
+├── build.rs                    # Pure-Rust Windows PE icon & version resource embedder
 ├── CONTRIBUTING.md             # Contributor guide, invariants & testing workflow
 ├── assets/                     # Application icon (icon.ico) & logo (logo.png)
 ├── src/
 │   ├── lib.rs                  # Library module exports
 │   ├── upk_engine/             # Modular UE3 .upk engine (crypto, package, backup, props_and_paint, swap)
 │   ├── custom_studio/          # Studio injectors (pfp_banner, texture2d, decal, ball_and_tint)
-│   ├── studio_builders/        # Asset builders (hud, flags_loading, ball_presets, decal_project, sky)
-│   ├── overlay/                # Live match overlay (config_and_feed, ranks, render, win32)
+│   ├── studio_builders/        # Asset builders (hud, audio, flags_loading, ball_presets, decal_project, sky)
 │   ├── graphics_ini.rs         # TASystemSettings.ini presets (Dark Textures, FPS, Pro, Ultra)
 │   ├── icon_system.rs          # Texture decoders, thumbnail extractor & icon cache
 │   ├── templates.rs            # UV templates, aspect cropper & 2D previews
 │   ├── mesh_3d.rs              # 3D car body mesh extractor, RL3D cache & 3D software renderer
 │   ├── updater.rs              # Opt-in GitHub Releases checker & safe self-updater
 │   ├── workshop.rs             # Underpass Workshop map loader, catalog & textures downloader
-│   └── bin/swapper_gui/        # Modular eframe/egui desktop app (RL_Swapper)
+│   └── bin/swapper_gui/        # Modular eframe/egui desktop app (RL Swapper)
 │       ├── main.rs             # Entry point, app shell & GUI unit tests
+│       ├── intro.rs            # Startup OLED ASCII bird logo flapping & corner-glide intro
 │       ├── theme.rs            # OLED pitch-black terminal tokens & reusable widgets
 │       ├── state.rs            # Persistent state, worker events & library storage helpers
 │       ├── ops.rs              # Background worker polling, restores, presets & drag-drop
 │       ├── modals.rs           # Quick Reset, GitHub Update & Image Cropper modals
 │       └── tabs/               # One focused file per tab (cosmetics, decals, avatar_banner,
-│                               #   ball, hud, flags_loading, overlay, graphics, workshop, presets_backups)
+│                               #   ball, hud, audio, flags_loading, graphics, workshop, presets_backups)
 ├── tests/
 │   ├── studio_and_overlay_test.rs
 │   ├── verify_v4_all_features.rs

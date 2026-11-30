@@ -13,8 +13,9 @@ pub(crate) use rl_swapper::custom_studio::{
     parse_alphaconsole_decal_source, AlphaConsoleBallPack, AlphaConsoleDecalPack,
 };
 pub(crate) use rl_swapper::graphics_ini::{
-    apply_graphics_ini_settings, import_custom_graphics_ini, read_current_graphics_settings,
-    restore_graphics_ini_backup, ta_system_settings_path, GraphicsIniSettings, GraphicsPresetId,
+    apply_graphics_ini_settings, compute_graphics_ini_diff, import_custom_graphics_ini,
+    infer_graphics_preset_badge, read_current_graphics_settings, restore_graphics_ini_backup,
+    ta_system_settings_path, DisplayModeOverride, GraphicsIniSettings, GraphicsPresetId,
 };
 pub(crate) use rl_swapper::icon_system::{
     composite_icon_with_paint, extract_ball_texture_preview, IconCacheManager,
@@ -23,24 +24,17 @@ pub(crate) use rl_swapper::mesh_3d::{
     bake_orthographic_sticker_onto_uv, load_car_body_mesh, render_car_mesh_3d_preview, CarMesh3D,
     DecalPaintFinish, StickerProjectionView,
 };
-pub(crate) use rl_swapper::overlay::{
-    build_preview_ranked_snapshot, detect_local_rl_player, disable_stats_api, enable_stats_api,
-    fetch_player_ranks_for_overlay, format_match_clock, is_fullscreen_optimizations_disabled,
-    is_stats_api_enabled, open_player_tracker, open_url_safely, render_overlay_card_rgba_with_ranks,
-    render_rank_badge_rgba, MatchPlayer, OverlayController, OverlaySettings, OverlayTriggerMode,
-    PlayerRankProfile, RankTier, RankedMode, TrackerProvider,
-};
 pub(crate) use rl_swapper::studio_builders::{
     build_custom_hud, export_decal_project, generate_builtin_ball_look_for_cooked,
     generate_procedural_sky, import_decal_project, inject_custom_antenna_flag,
     inject_custom_ball_all_modes, inject_custom_loading_screen, list_loading_screen_targets,
     load_pristine_vanilla_ball_1024, render_flag_preview, render_hud_live_preview,
-    render_loading_screen_preview, reset_custom_hud, HudStudioConfig, BUILTIN_BALL_LOOKS,
-    HUD_PACKAGES,
+    render_loading_screen_preview, reset_custom_hud, swap_item_audio_only, HudStudioConfig,
+    BUILTIN_BALL_LOOKS, HUD_PACKAGES,
 };
 pub(crate) use rl_swapper::updater::{
     apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
-    download_update_binary_with_progress, ReleaseUpdateInfo, CURRENT_APP_VERSION,
+    download_update_binary_with_progress, open_url_safely, ReleaseUpdateInfo, CURRENT_APP_VERSION,
     GITHUB_RELEASES_URL,
 };
 pub(crate) use rl_swapper::templates::{
@@ -52,10 +46,11 @@ pub(crate) use rl_swapper::upk_engine::{
     append_swap_history_log, bak_path_for, body_hitbox_for_item, clear_rl_texture_cache,
     detect_car_uv_label, discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir,
     get_custom_items_dir, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
-    inspect_cooked_health, is_rocket_league_running,
+    inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
     launch_rocket_league, load_catalog_items, official_paints, repair_cooked_health,
-    restore_single_package, swap_item_packages_with_options, vault_backup_path, CarHitbox,
-    CatalogItem, CookedHealthReport, PaintColorSpec,
+    restore_single_package, swap_item_packages_with_options, swap_item_packages_with_paint_options,
+    vault_backup_path, CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
+    MultiTonePaintOptions, PaintChannelOverride, PaintColorSpec,
 };
 pub(crate) use rl_swapper::workshop::{
     count_cached_workshop_textures, delete_library_map,
@@ -63,7 +58,7 @@ pub(crate) use rl_swapper::workshop::{
     fetch_all_online_workshop_maps, fetch_or_cache_thumb, find_library_map_by_id_or_slug,
     get_workshop_library_dir, import_workshop_file_or_zip,
     install_workshop_textures_folder, is_workshop_textures_item, list_library_maps,
-    load_workshop_map_into_underpass, restore_workshop_underpass, scan_upk_external_dependencies,
+    load_workshop_map_into_underpass, scan_upk_external_dependencies,
     OnlineWorkshopItem, WorkshopMapEntry, WORKSHOP_SAFE_SLOT,
 };
 pub(crate) use serde::{Deserialize, Serialize};
@@ -76,12 +71,14 @@ pub(crate) use std::thread;
 pub(crate) use std::time::{Duration, Instant};
 
 
+mod intro;
 mod modals;
 mod ops;
 mod state;
 mod tabs;
 mod theme;
 
+pub(crate) use intro::AsciiBirdIntro;
 pub(crate) use state::*;
 pub(crate) use theme::*;
 
@@ -100,6 +97,18 @@ pub(crate) struct RLSwapperGui {
     pub(crate) custom_hex_color: [u8; 3],
     pub(crate) use_custom_hex: bool,
     pub(crate) strip_owned_paint: bool,
+    // Dynamic Multi-Channel / Two-Tone Paint + Glow
+    pub(crate) second_paint_enabled: bool,
+    pub(crate) second_channel_idx: usize,
+    pub(crate) second_paint_idx: Option<usize>,
+    pub(crate) second_use_custom_hex: bool,
+    pub(crate) second_custom_hex_color: [u8; 3],
+    pub(crate) paint_glow_scale: f32,
+    pub(crate) color_profile_cache: HashMap<String, ItemColorProfile>,
+    pub(crate) pending_color_profiles: HashSet<String>,
+    pub(crate) cooked_dir_gen: u64,
+    pub(crate) last_want_pkg: String,
+    pub(crate) intro: Option<AsciiBirdIntro>,
 
     // Cosmetic Slot State
     pub(crate) want_search: String,
@@ -165,6 +174,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) pfp_custom_path: String,
     pub(crate) pfp_source_path: Option<PathBuf>,
     pub(crate) pfp_preview_tex: Option<TextureHandle>,
+    pub(crate) pfp_preview_pkg: Option<String>,
     pub(crate) pfp_preview_dirty: bool,
 
     // Studio: Banner (lazy init)
@@ -217,29 +227,25 @@ pub(crate) struct RLSwapperGui {
     pub(crate) loading_preview_tex: Option<TextureHandle>,
     pub(crate) loading_preview_dirty: bool,
 
-    // Live Match Overlay & Tracker Lookup
-    pub(crate) overlay_ctrl: Option<OverlayController>,
-    pub(crate) overlay_ini_enabled: bool,
-    pub(crate) overlay_fso_disabled: bool,
-    pub(crate) overlay_preview_tex: Option<TextureHandle>,
-    pub(crate) overlay_lookup_query: String,
-    pub(crate) overlay_lookup_plat: usize,
-    pub(crate) overlay_lookup_busy: bool,
-    pub(crate) overlay_last_profile: Option<PlayerRankProfile>,
-    pub(crate) overlay_rank_badge_tex: HashMap<u8, TextureHandle>,
-    pub(crate) overlay_show_advanced: bool,
-    pub(crate) last_overlay_ui_refresh: Instant,
-
     // Graphics Presets (TASystemSettings.ini)
     pub(crate) gfx_selected_preset: GraphicsPresetId,
     pub(crate) gfx_cfg: GraphicsIniSettings,
     pub(crate) gfx_lock_readonly: bool,
     pub(crate) gfx_ini_readonly_now: bool,
     pub(crate) gfx_ini_dark_now: bool,
+    pub(crate) gfx_inferred_preset: Option<String>,
     pub(crate) gfx_has_backup: bool,
     pub(crate) gfx_keep_res_on_import: bool,
+    pub(crate) gfx_show_diff: bool,
 
-    // Interactive Image Cutter Modal (PFP 1:1 & Banner 14:3)
+    // Independent Audio Swapper
+    pub(crate) audio_cat_idx: usize,
+    pub(crate) audio_donor_search: String,
+    pub(crate) audio_target_search: String,
+    pub(crate) audio_donor_idx: usize,
+    pub(crate) audio_target_idx: usize,
+
+    // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
     pub(crate) crop_modal: Option<ImageCropModal>,
 
     // Workshop
@@ -250,6 +256,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) workshop_missing_deps: Vec<String>,
     pub(crate) workshop_online_items: Vec<OnlineWorkshopItem>,
     pub(crate) workshop_online_loading: bool,
+    pub(crate) workshop_online_attempted: bool,
     pub(crate) workshop_online_search: String,
     pub(crate) workshop_direct_only: bool,
     pub(crate) workshop_source_filter: usize,
@@ -279,7 +286,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) update_error: Option<String>,
     pub(crate) rl_running: bool,
     pub(crate) last_proc_check: Instant,
-    pub(crate) app_logo_tex: Option<TextureHandle>,
+    pub(crate) dwm_blackout_applied: bool,
     #[allow(dead_code)]
     pub(crate) snap_state: Option<(PathBuf, String, usize, u8)>,
 }
@@ -365,44 +372,26 @@ impl RLSwapperGui {
             });
         }
 
-        // Defer CookedPCConsole disk scan to background thread so window appears immediately
-        let health_cdir = cooked_path.clone();
-        let health_tx = tx.clone();
-        let health_ctx = cc.egui_ctx.clone();
-        thread::spawn(move || {
-            let rep = inspect_cooked_health(&health_cdir);
-            let _ = health_tx.send(WorkerEvent::HealthReady(rep));
-            health_ctx.request_repaint();
-        });
-
         let presets = load_all_presets_from_hub();
         let workshop_library = list_library_maps();
         let initial_ws_deps = workshop_library
             .first()
             .map(|e| scan_upk_external_dependencies(&get_workshop_library_dir().join(&e.id).join(&e.map_file_rel), &cooked_path))
             .unwrap_or_default();
-        let app_logo_tex = make_rounded_icon_rgba(include_bytes!("../../../assets/logo.png"), 44)
-            .map(|im| cc.egui_ctx.load_texture("rl_swapper_brand_logo", rgba_to_egui_image(&im), TextureOptions::LINEAR));
 
         cleanup_old_update_artifacts();
         let loading_targets = list_loading_screen_targets(&cooked_path);
-        let overlay_ini_enabled = is_stats_api_enabled();
-        let overlay_ctrl = Some(OverlayController::start(state.overlay_settings.clone()));
-        let (init_lookup_query, init_lookup_plat) = detect_local_rl_player()
-            .map(|(plat, name)| {
-                let pi = match plat.to_ascii_lowercase().as_str() {
-                    "steam" => 1,
-                    "psn" => 2,
-                    "xbox" => 3,
-                    "switch" => 4,
-                    _ => 0,
-                };
-                (name, pi)
-            })
-            .unwrap_or_else(|| (String::new(), 0));
-        let (gfx_ini_dark_now, gfx_ini_readonly_now, gfx_has_backup) = read_current_graphics_settings()
-            .map(|(c, ro, bak)| (c.dark_lighting, ro, bak))
-            .unwrap_or((false, false, false));
+        let (gfx_ini_dark_now, gfx_inferred_preset, gfx_ini_readonly_now, gfx_has_backup) =
+            read_current_graphics_settings()
+                .map(|(c, ro, bak)| {
+                    (
+                        c.dark_lighting,
+                        infer_graphics_preset_badge(&c).map(|s| s.to_string()),
+                        ro,
+                        bak,
+                    )
+                })
+                .unwrap_or((false, None, false, false));
         let gfx_cfg = GraphicsPresetId::DarkTextures.config();
         let saved_slot_idx = state.last_slot_idx.min(ORDERED_SLOTS.len() - 1);
         let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
@@ -420,6 +409,21 @@ impl RLSwapperGui {
             custom_hex_color: [0, 229, 255],
             use_custom_hex: false,
             strip_owned_paint: false,
+            second_paint_enabled: false,
+            second_channel_idx: 0,
+            second_paint_idx: None,
+            second_use_custom_hex: false,
+            second_custom_hex_color: [255, 80, 120],
+            paint_glow_scale: 1.0,
+            color_profile_cache: HashMap::new(),
+            pending_color_profiles: HashSet::new(),
+            cooked_dir_gen: 1,
+            last_want_pkg: String::new(),
+            intro: if is_snap_mode {
+                None
+            } else {
+                AsciiBirdIntro::new(include_bytes!("../../../assets/logo.png"))
+            },
             want_search: String::new(),
             have_search: String::new(),
             selected_want_idx: 0,
@@ -477,6 +481,7 @@ impl RLSwapperGui {
             pfp_custom_path: String::new(),
             pfp_source_path: None,
             pfp_preview_tex: None,
+            pfp_preview_pkg: None,
             pfp_preview_dirty: true,
             banner_target_idx: 0,
             banner_search: String::new(),
@@ -521,24 +526,20 @@ impl RLSwapperGui {
             loading_source_path: None,
             loading_preview_tex: None,
             loading_preview_dirty: true,
-            overlay_ctrl,
-            overlay_ini_enabled,
-            overlay_fso_disabled: is_fullscreen_optimizations_disabled(),
-            overlay_preview_tex: None,
-            overlay_lookup_query: init_lookup_query,
-            overlay_lookup_plat: init_lookup_plat,
-            overlay_lookup_busy: false,
-            overlay_last_profile: None,
-            overlay_rank_badge_tex: HashMap::new(),
-            overlay_show_advanced: false,
-            last_overlay_ui_refresh: Instant::now(),
             gfx_selected_preset: GraphicsPresetId::DarkTextures,
             gfx_cfg,
             gfx_lock_readonly: true,
             gfx_ini_readonly_now,
             gfx_ini_dark_now,
+            gfx_inferred_preset,
             gfx_has_backup,
             gfx_keep_res_on_import: true,
+            gfx_show_diff: false,
+            audio_cat_idx: 0,
+            audio_donor_search: String::new(),
+            audio_target_search: String::new(),
+            audio_donor_idx: 0,
+            audio_target_idx: 0,
             crop_modal: None,
             workshop_library,
             workshop_selected_idx: 0,
@@ -547,6 +548,7 @@ impl RLSwapperGui {
             workshop_missing_deps: initial_ws_deps,
             workshop_online_items: Vec::new(),
             workshop_online_loading: false,
+            workshop_online_attempted: false,
             workshop_online_search: String::new(),
             workshop_direct_only: false,
             workshop_source_filter: 0,
@@ -574,13 +576,14 @@ impl RLSwapperGui {
             update_error: None,
             rl_running: is_rocket_league_running(),
             last_proc_check: Instant::now(),
-            app_logo_tex,
+            dwm_blackout_applied: false,
             snap_state: std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").map(|d| {
                 let pfx = std::env::var("RL_SWAPPER_SCREENSHOT_PREFIX").unwrap_or_else(|_| "ui".into());
                 (PathBuf::from(d), pfx, 0usize, 0u8)
             }),
         };
         app.sync_rl_exe_patch_guard();
+        app.refresh_health_report();
         app.sync_studio_from_active(false);
         if !is_snap_mode {
             app.trigger_update_check(false);
@@ -641,10 +644,88 @@ impl RLSwapperGui {
 
 }
 
+#[cfg(target_os = "windows")]
+fn apply_win32_oled_black_titlebar() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use winapi::shared::minwindef::{BOOL, DWORD};
+    use winapi::um::dwmapi::DwmSetWindowAttribute;
+    use winapi::um::processthreadsapi::GetCurrentProcessId;
+    use winapi::um::winuser::{FindWindowW, GetActiveWindow, GetWindowThreadProcessId};
+
+    unsafe {
+        let my_pid = GetCurrentProcessId();
+        let title: Vec<u16> = std::ffi::OsStr::new("RL Swapper").encode_wide().chain(Some(0)).collect();
+        let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            let mut wpid: DWORD = 0;
+            GetWindowThreadProcessId(hwnd, &mut wpid);
+            if wpid != my_pid {
+                hwnd = std::ptr::null_mut();
+            }
+        }
+        if hwnd.is_null() {
+            let act = GetActiveWindow();
+            if !act.is_null() {
+                let mut wpid: DWORD = 0;
+                GetWindowThreadProcessId(act, &mut wpid);
+                if wpid == my_pid {
+                    hwnd = act;
+                }
+            }
+        }
+        if hwnd.is_null() {
+            return false;
+        }
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
+        const DWMWA_BORDER_COLOR: DWORD = 34;
+        const DWMWA_CAPTION_COLOR: DWORD = 35;
+        const DWMWA_TEXT_COLOR: DWORD = 36;
+
+        let dark: BOOL = 1;
+        let caption_black: DWORD = 0x0000_0000; // pure #000000 OLED pitch black
+        let border_subtle: DWORD = 0x002E_2622; // matches BORDER_SUBTLE (34, 38, 46 in BGR)
+        let text_primary: DWORD = 0x00F6_F2EE; // matches TEXT_PRIMARY (238, 242, 246 in BGR)
+
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as DWORD,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &caption_black as *const DWORD as *const _,
+            std::mem::size_of::<DWORD>() as DWORD,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_subtle as *const DWORD as *const _,
+            std::mem::size_of::<DWORD>() as DWORD,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &text_primary as *const DWORD as *const _,
+            std::mem::size_of::<DWORD>() as DWORD,
+        );
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_win32_oled_black_titlebar() -> bool {
+    true
+}
+
 impl eframe::App for RLSwapperGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.egui_ctx.is_none() {
             self.egui_ctx = Some(ctx.clone());
+        }
+        if !self.dwm_blackout_applied {
+            self.dwm_blackout_applied = apply_win32_oled_black_titlebar();
         }
         paint_top_vignette(ctx);
 
@@ -653,6 +734,14 @@ impl eframe::App for RLSwapperGui {
             match ev {
                 WorkerEvent::HealthReady(rep) => {
                     self.health_report = Some(rep);
+                }
+                WorkerEvent::ColorProfileReady { gen, pkg_key, profile } => {
+                    if gen == self.cooked_dir_gen {
+                        self.pending_color_profiles.remove(&pkg_key);
+                        if let Some(prof) = profile {
+                            self.color_profile_cache.insert(pkg_key, prof);
+                        }
+                    }
                 }
                 WorkerEvent::IconReady { cache_key, rgba } => {
                     self.pending_icons.remove(&cache_key);
@@ -828,36 +917,6 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
-                WorkerEvent::OverlayLookupDone(prof) => {
-                    self.overlay_lookup_busy = false;
-                    if let Some(ref c) = self.overlay_ctrl {
-                        c.upsert_player_rank(prof.clone());
-                    }
-                    self.status_is_error = false;
-                    let summary = if !prof.modes.is_empty() {
-                        format!(
-                            "Loaded {} — {} playlist ranks ({})",
-                            prof.display_name,
-                            prof.modes.len(),
-                            prof.source_note
-                        )
-                    } else if let Some(g) = prof.rlstats_gg_games {
-                        format!(
-                            "Loaded {} from rlstats.gg — {} games ({:.2} G/g, {:.2} SV/g)",
-                            prof.display_name,
-                            g,
-                            prof.rlstats_gg_goals_pg.unwrap_or(0.0),
-                            prof.rlstats_gg_saves_pg.unwrap_or(0.0)
-                        )
-                    } else if !prof.source_note.is_empty() {
-                        format!("{}: {}", prof.display_name, prof.source_note)
-                    } else {
-                        format!("Lookup finished for {}", prof.display_name)
-                    };
-                    self.status_text = summary;
-                    self.overlay_last_profile = Some(prof);
-                    self.last_overlay_ui_refresh = Instant::now() - Duration::from_secs(2);
-                }
                 WorkerEvent::OperationDone { success, message, swapped_pkgs, cleared_pkgs, studio_delta } => {
                     self.is_busy = false;
                     self.status_is_error = !success;
@@ -865,12 +924,15 @@ impl eframe::App for RLSwapperGui {
                     let mut changed = false;
                     let mut cosmetic_pairs: Vec<(String, String)> = Vec::new();
                     for pkg in cleared_pkgs {
-                        if self.state.active_swaps.remove(&pkg.to_lowercase()).is_some() {
-                            self.state.swap_history.retain(|x| x != &pkg.to_lowercase());
+                        let key = pkg.to_lowercase();
+                        self.color_profile_cache.remove(&key);
+                        if self.state.active_swaps.remove(&key).is_some() {
+                            self.state.swap_history.retain(|x| x != &key);
                             changed = true;
                         }
                     }
                     for rec in swapped_pkgs {
+                        self.color_profile_cache.remove(&rec.target_pkg.to_lowercase());
                         if rec.kind == "ITEM" || rec.kind == "PAINT" {
                             cosmetic_pairs.push((rec.donor_pkg.clone(), rec.target_pkg.clone()));
                         }
@@ -878,6 +940,11 @@ impl eframe::App for RLSwapperGui {
                         changed = true;
                     }
                     if let Some(sd) = studio_delta {
+                        if sd.clean_reset {
+                            self.state.active_studio = ActiveStudioState::default();
+                            self.sync_studio_from_active(true);
+                            changed = true;
+                        }
                         let had_studio = sd.decal.is_some()
                             || sd.pfp.is_some()
                             || sd.banner.is_some()
@@ -908,6 +975,18 @@ impl eframe::App for RLSwapperGui {
                             self.state.active_studio.workshop_map_id = Some(wid);
                             changed = true;
                         }
+                        if sd.graphics_synced {
+                            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                let inferred = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                self.gfx_ini_dark_now = cfg.dark_lighting;
+                                self.gfx_inferred_preset = inferred.clone();
+                                self.state.active_graphics_preset = inferred;
+                                self.gfx_ini_readonly_now = ro;
+                                self.gfx_has_backup = bak;
+                                self.gfx_cfg = cfg;
+                                changed = true;
+                            }
+                        }
                         if had_studio {
                             self.sync_studio_from_active(false);
                         }
@@ -924,26 +1003,34 @@ impl eframe::App for RLSwapperGui {
             }
         }
 
-        // Global shortcuts & drag-and-drop routing
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.crop_modal.is_some() {
-                self.crop_modal = None;
-            } else if self.show_update_modal && !self.update_downloading {
-                self.show_update_modal = false;
-            } else if self.show_reset_modal {
-                self.show_reset_modal = false;
+        // Global shortcuts & drag-and-drop routing (paused while startup intro plays)
+        if self.intro.is_none() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if self.crop_modal.is_some() {
+                    self.crop_modal = None;
+                } else if self.show_update_modal && !self.update_downloading {
+                    self.show_update_modal = false;
+                } else if self.show_reset_modal {
+                    self.show_reset_modal = false;
+                }
             }
-        }
-        if !ctx.wants_keyboard_input()
-            && self.crop_modal.is_none()
-            && !self.is_busy
-            && !self.state.active_swaps.is_empty()
-            && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z))
-        {
-            self.undo_last_swap();
-        }
-        if self.crop_modal.is_none() {
-            self.handle_dropped_files(ctx);
+            if !ctx.wants_keyboard_input()
+                && self.crop_modal.is_none()
+                && !self.show_reset_modal
+                && !self.show_update_modal
+                && !self.is_busy
+                && self.peek_next_undo_rec().is_some()
+                && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z))
+            {
+                self.undo_last_swap();
+            }
+            if self.crop_modal.is_none()
+                && !self.show_reset_modal
+                && !self.show_update_modal
+                && !self.is_busy
+            {
+                self.handle_dropped_files(ctx);
+            }
         }
 
         if self.last_proc_check.elapsed() > Duration::from_secs(2) {
@@ -981,32 +1068,18 @@ impl eframe::App for RLSwapperGui {
                     Stroke::new(1.0_f32, BORDER_SUBTLE),
                 );
 
-                // Minimal Terminal Brand Header
-                ui.horizontal(|hui| {
-                    let (lr, _) = hui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                    hui.painter().rect_filled(lr, Rounding::ZERO, BG_WELL);
-                    if let Some(ref tex) = self.app_logo_tex {
-                        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                        hui.painter().image(tex.id(), lr, uv, Color32::WHITE);
-                    }
-                    hui.painter().rect_stroke(lr, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
-                    hui.add_space(6.0);
-                    hui.vertical(|vui| {
-                        vui.spacing_mut().item_spacing.y = 0.0;
-                        vui.label(RichText::new("RL_SWAPPER").font(FontId::monospace(12.2)).color(TEXT_PRIMARY).strong());
-                        let (scol, slbl) = if self.rl_running {
-                            (LEMON, "RL OPEN")
-                        } else if cooked_ok {
-                            (MINT, "READY")
-                        } else {
-                            (CORAL, "NO DIR")
-                        };
-                        vui.horizontal(|sui| {
-                            sui.spacing_mut().item_spacing.x = 4.0;
-                            paint_dot(sui, scol, 2.5);
-                            sui.label(RichText::new(slbl).font(FontId::monospace(9.4)).color(scol));
-                        });
-                    });
+                // Compact single-line terminal status (window titlebar already displays app icon & name)
+                let (scol, slbl) = if self.rl_running {
+                    (LEMON, "RL OPEN")
+                } else if cooked_ok {
+                    (MINT, "READY")
+                } else {
+                    (CORAL, "NO DIR")
+                };
+                ui.horizontal(|sui| {
+                    sui.spacing_mut().item_spacing.x = 5.0;
+                    paint_dot(sui, scol, 2.5);
+                    sui.label(RichText::new(slbl).font(FontId::monospace(9.8)).color(scol));
                 });
 
                 ui.add_space(4.0);
@@ -1036,34 +1109,42 @@ impl eframe::App for RLSwapperGui {
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::MatchBall, "BALL", None) {
                         self.active_tab = ActiveTab::MatchBall;
                     }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::HudStudio, "HUD", None) {
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::HudStudio, "BOOST HUD", None) {
                         self.active_tab = ActiveTab::HudStudio;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Audio, "AUDIO", None) {
+                        self.active_tab = ActiveTab::Audio;
                     }
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::FlagsAndLoading, "FLAGS/LOAD", None) {
                         self.active_tab = ActiveTab::FlagsAndLoading;
                     }
 
                     sidebar_section_label(nui, "SYSTEM");
-                    let ov_badge = if self.state.overlay_settings.enabled {
-                        Some(("ON".into(), MINT))
-                    } else {
-                        None
-                    };
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Overlay, "OVERLAY", ov_badge) {
-                        self.overlay_ini_enabled = is_stats_api_enabled();
-                        self.overlay_fso_disabled = is_fullscreen_optimizations_disabled();
-                        self.active_tab = ActiveTab::Overlay;
-                    }
-                    let gfx_badge = if self.gfx_ini_dark_now {
-                        Some(("DARK".into(), MINT))
-                    } else if self.gfx_ini_readonly_now {
-                        Some(("RO".into(), TEXT_SECONDARY))
-                    } else {
-                        None
-                    };
+                    let gfx_badge = self
+                        .state
+                        .active_graphics_preset
+                        .as_deref()
+                        .or(self.gfx_inferred_preset.as_deref())
+                        .map(|lbl| {
+                            let short = if lbl.contains("DARK TEXTURES") {
+                                "DARK"
+                            } else if lbl.contains("DARK COMP") {
+                                "COMP"
+                            } else if lbl.contains("POTATO") {
+                                "FPS"
+                            } else if lbl.contains("PRO") {
+                                "PRO"
+                            } else if lbl.contains("ULTRA") {
+                                "4K"
+                            } else {
+                                "INI"
+                            };
+                            (short.to_string(), MINT)
+                        });
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::Graphics, "GRAPHICS", gfx_badge) {
                         if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                             self.gfx_ini_dark_now = cfg.dark_lighting;
+                            self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
                             self.gfx_ini_readonly_now = ro;
                             self.gfx_has_backup = bak;
                         }
@@ -1121,7 +1202,7 @@ impl eframe::App for RLSwapperGui {
                             .unwrap_or_else(|| "Nothing to undo (Ctrl+Z)".into());
                         if hui
                             .add_enabled(
-                                !self.state.active_swaps.is_empty() && !self.is_busy,
+                                self.peek_next_undo_rec().is_some() && !self.is_busy,
                                 egui::Button::new(RichText::new("UNDO").font(FontId::monospace(10.5)).color(TEXT_SECONDARY))
                                     .fill(BG_CARD)
                                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -1348,27 +1429,37 @@ impl eframe::App for RLSwapperGui {
                 match self.active_tab {
                     ActiveTab::Cosmetics => self.render_cosmetics_view(ui),
                     ActiveTab::Workshop => self.render_workshop_maps_studio(ctx, ui),
-                    ActiveTab::Overlay => self.render_live_overlay_tab(ctx, ui),
                     ActiveTab::Graphics => self.render_graphics_ini_tab(ui),
                     ActiveTab::Decals => self.render_custom_decal_studio(ctx, ui),
                     ActiveTab::AvatarPfp => self.render_custom_pfp_studio(ctx, ui),
                     ActiveTab::Banner => self.render_custom_banner_studio(ctx, ui),
                     ActiveTab::MatchBall => self.render_custom_ball_studio(ctx, ui),
                     ActiveTab::HudStudio => self.render_custom_hud_studio(ctx, ui),
+                    ActiveTab::Audio => self.render_audio_swapper_tab(ui),
                     ActiveTab::FlagsAndLoading => self.render_flags_and_loading_studio(ctx, ui),
                     ActiveTab::Presets => self.render_presets_tab(ui),
                     ActiveTab::Health => self.render_active_health_tab(ui),
                 }
             });
 
-        if self.show_reset_modal {
-            self.render_reset_modal(ctx);
+        if self.intro.is_none() {
+            if self.show_reset_modal {
+                self.render_reset_modal(ctx);
+            }
+            if self.show_update_modal {
+                self.render_update_modal(ctx);
+            }
+            if self.crop_modal.is_some() {
+                self.render_image_crop_modal(ctx);
+            }
         }
-        if self.show_update_modal {
-            self.render_update_modal(ctx);
-        }
-        if self.crop_modal.is_some() {
-            self.render_image_crop_modal(ctx);
+        if let Some(ref mut intro) = self.intro {
+            if !intro.render(ctx) {
+                self.intro = None;
+                if let Some(icon) = build_app_logo_icon_data() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
+                }
+            }
         }
 
         self.handle_env_screenshot(ctx);
@@ -1380,10 +1471,9 @@ impl RLSwapperGui {
         let Some((dir, pfx, idx, phase)) = self.snap_state.clone() else {
             return;
         };
-        let shots: [(&str, ActiveTab, bool, Option<CropTarget>); 15] = [
+        let shots: [(&str, ActiveTab, bool, Option<CropTarget>); 14] = [
             ("body", ActiveTab::Cosmetics, false, None),
             ("workshop", ActiveTab::Workshop, false, None),
-            ("overlay", ActiveTab::Overlay, false, None),
             ("graphics", ActiveTab::Graphics, false, None),
             ("decal_3d", ActiveTab::Decals, false, None),
             ("pfp", ActiveTab::AvatarPfp, false, None),
@@ -1457,18 +1547,32 @@ impl RLSwapperGui {
 
 }
 
+fn build_app_logo_icon_data() -> Option<egui::IconData> {
+    let logo_bytes = include_bytes!("../../../assets/logo.png");
+    make_rounded_icon_rgba(logo_bytes, 128).map(|rounded_rgba| egui::IconData {
+        rgba: rounded_rgba.into_raw(),
+        width: 128,
+        height: 128,
+    })
+}
+
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RL Swapper")
         .with_inner_size([1180.0, 740.0])
         .with_min_inner_size([920.0, 580.0]);
 
-    let logo_bytes = include_bytes!("../../../assets/logo.png");
-    if let Some(rounded_rgba) = make_rounded_icon_rgba(logo_bytes, 128) {
+    let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
+    if is_snap_mode {
+        if let Some(icon) = build_app_logo_icon_data() {
+            viewport = viewport.with_icon(Arc::new(icon));
+        }
+    } else {
+        // Hide the top-left titlebar logo until the startup bird intro finishes gliding into place
         viewport = viewport.with_icon(Arc::new(egui::IconData {
-            rgba: rounded_rgba.into_raw(),
-            width: 128,
-            height: 128,
+            rgba: vec![0u8; 16 * 16 * 4],
+            width: 16,
+            height: 16,
         }));
     }
 
@@ -1561,6 +1665,7 @@ mod tests {
                 paint_hex: None,
                 paint_name: None,
                 strip_paint: false,
+                ..Default::default()
             },
         );
         let sw_idxs = filter_cosmetic_indices(&list, "", None, true, &active, &dir);
@@ -1687,10 +1792,18 @@ mod tests {
             custom_ball: None,
             custom_hud: None,
             workshop_map_id: Some("rings_map".into()),
+            graphics_cfg: Some(GraphicsPresetId::DarkTextures.config()),
         };
         let pr_path = dir.join("preset.json");
         fs::write(&pr_path, serde_json::to_string_pretty(&preset).unwrap()).unwrap();
         assert_eq!(classify_dropped_file(&pr_path), DroppedFileKind::PresetJson);
+
+        let rlpack_path = dir.join("main_octane.rlpack");
+        export_rlpack_file(&preset, &rlpack_path).expect("Export .rlpack");
+        assert_eq!(classify_dropped_file(&rlpack_path), DroppedFileKind::PresetJson);
+        let imported_pack = import_rlpack_or_json_file(&rlpack_path).expect("Import .rlpack");
+        assert_eq!(imported_pack.name, "Main Octane");
+        assert!(imported_pack.graphics_cfg.is_some());
 
         let ac_json = dir.join("decal.json");
         fs::write(&ac_json, r#"{"Decal":{"BodyID":23}}"#).unwrap();
@@ -1715,8 +1828,6 @@ mod tests {
         let (icon_job_tx, _) = mpsc::channel();
         let (ws_thumb_tx, _) = mpsc::channel();
         let loading_targets = Vec::new();
-        let overlay_ctrl = None;
-        let overlay_ini_enabled = false;
         RLSwapperGui {
             cooked_dir: dir.to_string_lossy().to_string(),
             state: AppPersistentState::default(),
@@ -1730,6 +1841,17 @@ mod tests {
             custom_hex_color: [0, 229, 255],
             use_custom_hex: false,
             strip_owned_paint: false,
+            second_paint_enabled: false,
+            second_channel_idx: 0,
+            second_paint_idx: None,
+            second_use_custom_hex: false,
+            second_custom_hex_color: [255, 80, 120],
+            paint_glow_scale: 1.0,
+            color_profile_cache: HashMap::new(),
+            pending_color_profiles: HashSet::new(),
+            cooked_dir_gen: 1,
+            last_want_pkg: String::new(),
+            intro: None,
             want_search: "z".into(),
             have_search: "w".into(),
             selected_want_idx: 0,
@@ -1787,6 +1909,7 @@ mod tests {
             pfp_custom_path: String::new(),
             pfp_source_path: None,
             pfp_preview_tex: None,
+            pfp_preview_pkg: None,
             pfp_preview_dirty: true,
             banner_target_idx: 0,
             banner_search: String::new(),
@@ -1831,24 +1954,20 @@ mod tests {
             loading_source_path: None,
             loading_preview_tex: None,
             loading_preview_dirty: true,
-            overlay_ctrl,
-            overlay_ini_enabled,
-            overlay_fso_disabled: false,
-            overlay_preview_tex: None,
-            overlay_lookup_query: String::new(),
-            overlay_lookup_plat: 0,
-            overlay_lookup_busy: false,
-            overlay_last_profile: None,
-            overlay_rank_badge_tex: HashMap::new(),
-            overlay_show_advanced: false,
-            last_overlay_ui_refresh: Instant::now(),
             gfx_selected_preset: GraphicsPresetId::DarkTextures,
             gfx_cfg: GraphicsPresetId::DarkTextures.config(),
             gfx_lock_readonly: true,
             gfx_ini_readonly_now: false,
             gfx_ini_dark_now: false,
+            gfx_inferred_preset: None,
             gfx_has_backup: false,
             gfx_keep_res_on_import: true,
+            gfx_show_diff: false,
+            audio_cat_idx: 0,
+            audio_donor_search: String::new(),
+            audio_target_search: String::new(),
+            audio_donor_idx: 0,
+            audio_target_idx: 0,
             crop_modal: None,
             workshop_library: Vec::new(),
             workshop_selected_idx: 0,
@@ -1857,6 +1976,7 @@ mod tests {
             workshop_missing_deps: Vec::new(),
             workshop_online_items: Vec::new(),
             workshop_online_loading: false,
+            workshop_online_attempted: false,
             workshop_online_search: String::new(),
             workshop_direct_only: false,
             workshop_source_filter: 0,
@@ -1884,7 +2004,7 @@ mod tests {
             update_error: None,
             rl_running: false,
             last_proc_check: Instant::now(),
-            app_logo_tex: None,
+            dwm_blackout_applied: true,
             snap_state: None,
         }
     }
@@ -2169,6 +2289,12 @@ mod tests {
         let ban_cut = crop_and_resize_rgba(&src, CropTarget::Banner.aspect(), 1.0, 0.0, 0.0, bw, bh);
         assert_eq!(ban_cut.dimensions(), (840, 200));
 
+        let (_, _, rw_f, _) = compute_crop_rect(src.width(), src.height(), CropTarget::Flag.aspect(), 1.0, 0.0, 0.0);
+        let (fw, fh) = CropTarget::Flag.output_dims(rw_f);
+        assert_eq!((fw, fh), (732, 512));
+        let flag_cut = crop_and_resize_rgba(&src, CropTarget::Flag.aspect(), 1.0, 0.0, 0.0, fw, fh);
+        assert_eq!(flag_cut.dimensions(), (732, 512));
+
         let mut app = make_test_gui(&dir);
         app.apply_crop_result(CropTarget::Pfp, pfp_cut, "test_crop_avatar.png".into(), None);
         assert!(app.pfp_custom_img.is_some());
@@ -2217,6 +2343,7 @@ mod tests {
             custom_ball: None,
             custom_hud: None,
             workshop_map_id: None,
+            graphics_cfg: None,
         };
         let folder = save_preset_to_folder(&pr).expect("preset folder created");
         assert!(folder.join("preset.json").is_file());
@@ -2259,5 +2386,67 @@ mod tests {
 
         std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
         let _ = fs::remove_dir_all(&hub);
+    }
+
+    #[test]
+    fn ascii_bird_intro_flaps_cleanly_from_logo_silhouette() {
+        let intro = AsciiBirdIntro::new(include_bytes!("../../../assets/logo.png"))
+            .expect("AsciiBirdIntro must decode embedded logo.png");
+        let count_lit = |t: f32| -> (usize, Vec<bool>) {
+            let mut mask = Vec::with_capacity(56 * 32);
+            let mut n = 0usize;
+            for r in 0..32 {
+                for c in 0..56 {
+                    let hit = intro.sample_ascii_cell(c, r, t).is_some();
+                    if hit {
+                        n += 1;
+                    }
+                    mask.push(hit);
+                }
+            }
+            (n, mask)
+        };
+        let (n_up, mask_up) = count_lit(0.0);
+        let (n_down, mask_down) = count_lit(0.59);
+        assert!(n_up > 200, "Upstroke bird must render rich ASCII silhouette, got {}", n_up);
+        assert!(n_down > 200, "Downstroke bird must render rich ASCII silhouette, got {}", n_down);
+        let diff = mask_up.iter().zip(mask_down.iter()).filter(|(a, b)| a != b).count();
+        assert!(diff > 80, "Flapping downstroke must move wings visibly across grid, diff={}", diff);
+
+        // Verify big-to-small glide to top-left corner
+        let (s0, g0) = AsciiBirdIntro::motion_params(0.0);
+        let (sm, gm) = AsciiBirdIntro::motion_params(2.0);
+        let (s1, g1) = AsciiBirdIntro::motion_params(2.9);
+        assert!((s0 - 1.0).abs() < 0.01 && g0 == 0.0);
+        assert!(sm < 0.95 && sm > 0.2 && gm > 0.1 && gm < 0.9);
+        assert!(s1 <= 0.18 && g1 >= 0.99);
+
+        if let Ok(dump_path) = std::env::var("RL_SWAPPER_DUMP_INTRO") {
+            let cell_w = 8u32;
+            let cell_h = 14u32;
+            let frame_w = 56 * cell_w;
+            let frame_h = 32 * cell_h;
+            let times = [0.0f32, 0.30, 0.59];
+            let mut sheet = RgbaImage::from_pixel(frame_w * times.len() as u32, frame_h, image::Rgba([0, 0, 0, 255]));
+            for (fi, &t) in times.iter().enumerate() {
+                let ox = fi as u32 * frame_w;
+                for r in 0..32 {
+                    for c in 0..56 {
+                        if let Some((ch, cr, cg, cb)) = intro.sample_ascii_cell(c, r, t) {
+                            let s = ch.to_string();
+                            rl_swapper::templates::draw_text_5x7(
+                                &mut sheet,
+                                &s,
+                                ox + c as u32 * cell_w + 1,
+                                r as u32 * cell_h + 3,
+                                1,
+                                image::Rgba([cr, cg, cb, 255]),
+                            );
+                        }
+                    }
+                }
+            }
+            let _ = sheet.save(dump_path);
+        }
     }
 }

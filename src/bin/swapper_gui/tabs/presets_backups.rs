@@ -46,8 +46,14 @@ impl RLSwapperGui {
                             }
                         });
                 });
-                if ui.add(pill_button("Import JSON", TEXT_SECONDARY)).clicked() {
-                    import_json_path = rfd::FileDialog::new().add_filter("Preset JSON", &["json"]).pick_file();
+                if ui
+                    .add(pill_button("Import .rlpack", MINT))
+                    .on_hover_text("Import a shareable .rlpack bundle or preset .json file")
+                    .clicked()
+                {
+                    import_json_path = rfd::FileDialog::new()
+                        .add_filter("RL Swapper Loadout Pack", &["rlpack", "json"])
+                        .pick_file();
                 }
                 if ui
                     .add(pill_button("Open Folder", TEXT_SECONDARY))
@@ -101,7 +107,7 @@ impl RLSwapperGui {
                                 .inner_margin(egui::Margin::symmetric(10.0, 7.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        let iw = (ui.available_width() - 295.0).max(80.0);
+                                        let iw = (ui.available_width() - 360.0).max(80.0);
                                         ui.allocate_ui_with_layout(Vec2::new(iw, 32.0), Layout::top_down(Align::LEFT), |iui| {
                                             let title_txt = if is_active_pr {
                                                 format!("{} (Active)", pr.name)
@@ -128,7 +134,30 @@ impl RLSwapperGui {
                                             if rui.add(pill_button("Delete", CORAL)).clicked() {
                                                 delete_idx = Some(idx);
                                             }
-                                            if rui.add(pill_button("Export", TEXT_SECONDARY)).clicked() {
+                                            if rui
+                                                .add(pill_button(".rlpack", MINT))
+                                                .on_hover_text("Export single-file shareable .rlpack (swaps + decals + ball + boost + graphics) for Discord")
+                                                .clicked()
+                                            {
+                                                let default_nm = format!("{}.rlpack", pr.name.replace(' ', "_"));
+                                                if let Some(sp) = rfd::FileDialog::new()
+                                                    .add_filter("RL Swapper Pack", &["rlpack"])
+                                                    .set_file_name(&default_nm)
+                                                    .save_file()
+                                                {
+                                                    match export_rlpack_file(pr, &sp) {
+                                                        Ok(()) => {
+                                                            self.status_is_error = false;
+                                                            self.status_text = format!("Exported shareable pack {}", sp.display());
+                                                        }
+                                                        Err(e) => {
+                                                            self.status_is_error = true;
+                                                            self.status_text = e;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if rui.add(pill_button("JSON", TEXT_SECONDARY)).clicked() {
                                                 if let Some(sp) = rfd::FileDialog::new().set_file_name(&format!("{}.json", pr.name.replace(' ', "_"))).save_file() {
                                                     if let Ok(js) = serde_json::to_string_pretty(pr) {
                                                         let _ = fs::write(sp, js);
@@ -141,7 +170,9 @@ impl RLSwapperGui {
                                                 .clicked()
                                             {
                                                 let pdir = preset_folder_for_name(&pr.name);
-                                                let _ = save_preset_to_folder(pr);
+                                                if !pdir.join("preset.json").is_file() {
+                                                    let _ = save_preset_to_folder(pr);
+                                                }
                                                 let _ = std::process::Command::new("explorer").arg(pdir).spawn();
                                             }
                                             if white_cta_button(rui, !self.is_busy, "Apply", 78.0) {

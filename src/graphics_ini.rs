@@ -5,10 +5,21 @@
 //! and supporting community graphics presets beyond Rocket League's in-game menu (including the
 //! community **Dark Textures** preset, Competitive Dark, Potato / Max FPS, Pro Esport, and Ultra Crisp).
 
-use crate::overlay::rl_config_dir;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub fn rl_config_dir() -> Option<PathBuf> {
+    let user = std::env::var("USERPROFILE").ok()?;
+    let p = PathBuf::from(user)
+        .join("Documents")
+        .join("My Games")
+        .join("Rocket League")
+        .join("TAGame")
+        .join("Config");
+    Some(p)
+}
 
 pub fn ta_system_settings_path() -> Option<PathBuf> {
     Some(rl_config_dir()?.join("TASystemSettings.ini"))
@@ -43,6 +54,26 @@ impl GraphicsPresetId {
             Self::PotatoMaxFps => "Potato / Max FPS",
             Self::ProEsport => "Pro Esport (Clean High FPS)",
             Self::UltraCrisp => "Ultra Crisp (4K LOD)",
+        }
+    }
+
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::DarkTextures => "DARK TEXTURES",
+            Self::DarkTexturesCompetitive => "DARK COMP",
+            Self::PotatoMaxFps => "POTATO FPS",
+            Self::ProEsport => "PRO ESPORT",
+            Self::UltraCrisp => "ULTRA 4K",
+        }
+    }
+
+    pub fn sidebar_tag(self) -> &'static str {
+        match self {
+            Self::DarkTextures => "DARK",
+            Self::DarkTexturesCompetitive => "COMP",
+            Self::PotatoMaxFps => "FPS",
+            Self::ProEsport => "PRO",
+            Self::UltraCrisp => "4K",
         }
     }
 
@@ -84,6 +115,8 @@ impl GraphicsPresetId {
                 ui_lod_size: 2048,
                 lod_bias: 0,
                 shadow_res: 1120,
+                display_mode: DisplayModeOverride::Keep,
+                custom_fps: None,
             },
             Self::DarkTexturesCompetitive => GraphicsIniSettings {
                 preset_label: self.name().into(),
@@ -110,6 +143,8 @@ impl GraphicsPresetId {
                 ui_lod_size: 2048,
                 lod_bias: 0,
                 shadow_res: 512,
+                display_mode: DisplayModeOverride::Keep,
+                custom_fps: None,
             },
             Self::PotatoMaxFps => GraphicsIniSettings {
                 preset_label: self.name().into(),
@@ -136,6 +171,8 @@ impl GraphicsPresetId {
                 ui_lod_size: 1024,
                 lod_bias: 2,
                 shadow_res: 256,
+                display_mode: DisplayModeOverride::Keep,
+                custom_fps: None,
             },
             Self::ProEsport => GraphicsIniSettings {
                 preset_label: self.name().into(),
@@ -162,6 +199,8 @@ impl GraphicsPresetId {
                 ui_lod_size: 2048,
                 lod_bias: 0,
                 shadow_res: 512,
+                display_mode: DisplayModeOverride::Keep,
+                custom_fps: None,
             },
             Self::UltraCrisp => GraphicsIniSettings {
                 preset_label: self.name().into(),
@@ -188,12 +227,36 @@ impl GraphicsPresetId {
                 ui_lod_size: 4096,
                 lod_bias: -1,
                 shadow_res: 2048,
+                display_mode: DisplayModeOverride::Keep,
+                custom_fps: None,
             },
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DisplayModeOverride {
+    #[default]
+    Keep,
+    Borderless,
+    Fullscreen,
+    Windowed,
+}
+
+impl DisplayModeOverride {
+    pub const ALL: [Self; 4] = [Self::Keep, Self::Borderless, Self::Fullscreen, Self::Windowed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keep => "KEEP",
+            Self::Borderless => "BORDERLESS",
+            Self::Fullscreen => "FULLSCREEN",
+            Self::Windowed => "WINDOWED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphicsIniSettings {
     pub preset_label: String,
     pub dark_lighting: bool,
@@ -219,6 +282,10 @@ pub struct GraphicsIniSettings {
     pub ui_lod_size: u32,
     pub lod_bias: i32,
     pub shadow_res: u32,
+    #[serde(default)]
+    pub display_mode: DisplayModeOverride,
+    #[serde(default)]
+    pub custom_fps: Option<u32>,
 }
 
 impl Default for GraphicsIniSettings {
@@ -350,8 +417,109 @@ impl GraphicsIniSettings {
                 self.lod_bias
             ),
         ));
+
+        match self.display_mode {
+            DisplayModeOverride::Keep => {}
+            DisplayModeOverride::Borderless => {
+                pairs.push(("Fullscreen".into(), "False".into()));
+                pairs.push(("Borderless".into(), "True".into()));
+            }
+            DisplayModeOverride::Fullscreen => {
+                pairs.push(("Fullscreen".into(), "True".into()));
+                pairs.push(("Borderless".into(), "False".into()));
+            }
+            DisplayModeOverride::Windowed => {
+                pairs.push(("Fullscreen".into(), "False".into()));
+                pairs.push(("Borderless".into(), "False".into()));
+            }
+        }
+
+        if let Some(fps) = self.custom_fps {
+            if fps == 0 {
+                pairs.push(("bSmoothFrameRate".into(), "False".into()));
+                pairs.push(("CustomFPS".into(), "0".into()));
+            } else {
+                let c = fps.clamp(30, 1000);
+                pairs.push(("bSmoothFrameRate".into(), "True".into()));
+                pairs.push(("MaxSmoothedFrameRate".into(), format!("{}.000000", c)));
+                pairs.push(("CustomFPS".into(), c.to_string()));
+            }
+        }
         pairs
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct IniDiffRow {
+    pub key: String,
+    pub current: String,
+    pub next: String,
+    pub changed: bool,
+}
+
+fn shorten_ini_val_for_diff(key: &str, val: &str) -> String {
+    if key.starts_with("TEXTUREGROUP_") {
+        let ml = val
+            .split("MaxLODSize=")
+            .nth(1)
+            .and_then(|s| s.split([',', ')']).next())
+            .unwrap_or("?");
+        let lb = val
+            .split("LODBias=")
+            .nth(1)
+            .and_then(|s| s.split([',', ')']).next())
+            .unwrap_or("0");
+        format!("MaxLOD={} Bias={}", ml, lb)
+    } else {
+        val.to_string()
+    }
+}
+
+/// Computes a clean diff of `[SystemSettings]` keys between `existing_ini` text and `cfg`.
+pub fn compute_graphics_ini_diff_from_text(existing_ini: &str, cfg: &GraphicsIniSettings) -> Vec<IniDiffRow> {
+    let txt = existing_ini.strip_prefix('\u{feff}').unwrap_or(existing_ini);
+    let mut cur_kv: HashMap<String, String> = HashMap::new();
+    let mut in_sec = false;
+    for raw in txt.lines() {
+        let t = raw.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_sec = t.eq_ignore_ascii_case("[SystemSettings]");
+            continue;
+        }
+        if in_sec && !t.starts_with(';') && !t.starts_with('#') {
+            if let Some((k, v)) = t.split_once('=') {
+                cur_kv.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    for (k, v) in cfg.to_kv_overrides() {
+        let lk = k.to_ascii_lowercase();
+        let cur_raw = cur_kv.get(&lk).map(|s| s.as_str()).unwrap_or("(unset)");
+        let cur_disp = if cur_raw == "(unset)" {
+            "(unset)".to_string()
+        } else {
+            shorten_ini_val_for_diff(&k, cur_raw)
+        };
+        let next_disp = shorten_ini_val_for_diff(&k, &v);
+        let changed = !cur_raw.eq_ignore_ascii_case(&v);
+        rows.push(IniDiffRow {
+            key: k,
+            current: cur_disp,
+            next: next_disp,
+            changed,
+        });
+    }
+    rows
+}
+
+/// Reads the live `TASystemSettings.ini` and computes the diff against `cfg`.
+pub fn compute_graphics_ini_diff(cfg: &GraphicsIniSettings) -> Vec<IniDiffRow> {
+    let txt = ta_system_settings_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    compute_graphics_ini_diff_from_text(&txt, cfg)
 }
 
 /// Patches ONLY `[SystemSettings]` in `existing_ini` with `overrides`, preserving every other
@@ -504,11 +672,32 @@ pub fn read_current_graphics_settings() -> Option<(GraphicsIniSettings, bool, bo
         ui_lod_size: 2048,
         lod_bias,
         shadow_res: get_i32("maxshadowresolution", 1120).max(128) as u32,
+        display_mode: DisplayModeOverride::Keep,
+        custom_fps: None,
     };
     if dark_lighting && cfg.bloom && cfg.ambient_occlusion {
         cfg.preset_label = "Dark Textures (Community)".into();
     }
     Some((cfg, read_only, has_bak))
+}
+
+/// Infers a short human-readable preset badge from an existing `GraphicsIniSettings` snapshot.
+pub fn infer_graphics_preset_badge(cfg: &GraphicsIniSettings) -> Option<&'static str> {
+    if cfg.dark_lighting {
+        if cfg.max_lod_size <= 256 {
+            Some("POTATO FPS")
+        } else if cfg.bloom || cfg.ambient_occlusion || cfg.motion_blur {
+            Some("DARK TEXTURES")
+        } else {
+            Some("DARK COMP")
+        }
+    } else if cfg.max_lod_size >= 4096 && cfg.max_anisotropy >= 16 {
+        Some("ULTRA 4K")
+    } else if cfg.zero_frame_lag && !cfg.dynamic_shadows && !cfg.bloom && !cfg.motion_blur {
+        Some("PRO ESPORT")
+    } else {
+        None
+    }
 }
 
 fn set_readonly(path: &Path, readonly: bool) -> Result<(), String> {
@@ -620,6 +809,91 @@ pub fn import_custom_graphics_ini(
     ))
 }
 
+/// Parses `[SystemSettings]` from `TASystemSettings.ini` text and returns `Some(true)` iff
+/// `Fullscreen=False` and `Borderless=True` (case-insensitive), `Some(false)` when `[SystemSettings]`
+/// is present otherwise, or `None` if `[SystemSettings]` is absent.
+fn parse_borderless_from_ini(txt_raw: &str) -> Option<bool> {
+    let txt = txt_raw.strip_prefix('\u{feff}').unwrap_or(txt_raw);
+    let mut in_sec = false;
+    let mut found_sec = false;
+    let mut fullscreen: Option<bool> = None;
+    let mut borderless: Option<bool> = None;
+    for raw in txt.lines() {
+        let t = raw.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_sec = t.eq_ignore_ascii_case("[SystemSettings]");
+            if in_sec {
+                found_sec = true;
+            }
+            continue;
+        }
+        if in_sec && !t.starts_with(';') && !t.starts_with('#') {
+            if let Some((k, v)) = t.split_once('=') {
+                let lk = k.trim().to_ascii_lowercase();
+                let val_bool = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+                if lk == "fullscreen" {
+                    fullscreen = Some(val_bool);
+                } else if lk == "borderless" {
+                    borderless = Some(val_bool);
+                }
+            }
+        }
+    }
+    if !found_sec {
+        return None;
+    }
+    Some(fullscreen == Some(false) && borderless == Some(true))
+}
+
+/// Returns `Some(true)` if Rocket League's `TASystemSettings.ini` `[SystemSettings]` currently has
+/// `Fullscreen=False` and `Borderless=True`, `Some(false)` if configured for Fullscreen/Windowed,
+/// or `None` if `TASystemSettings.ini` cannot be read.
+pub fn is_rl_borderless_enabled() -> Option<bool> {
+    let p = ta_system_settings_path()?;
+    if !p.is_file() {
+        return None;
+    }
+    let txt_raw = fs::read_to_string(&p).ok()?;
+    parse_borderless_from_ini(&txt_raw)
+}
+
+/// Switches Rocket League's `TASystemSettings.ini` `[SystemSettings]` to Borderless mode
+/// (`Fullscreen=False`, `Borderless=True`), creating a first-time `.swapper-bak` backup and
+/// preserving the user's Read-Only attribute if it was set.
+pub fn set_rl_borderless_mode() -> Result<String, String> {
+    let ini_path = ta_system_settings_path()
+        .ok_or("Could not locate Documents\\My Games\\Rocket League\\TAGame\\Config folder")?;
+    if !ini_path.is_file() {
+        return Err("TASystemSettings.ini not found — launch Rocket League once first.".into());
+    }
+    let was_readonly = fs::metadata(&ini_path)
+        .map(|m| m.permissions().readonly())
+        .unwrap_or(false);
+    let bak = ta_system_settings_bak_path(&ini_path);
+    if !bak.is_file() {
+        fs::copy(&ini_path, &bak)
+            .map_err(|e| format!("Failed creating TASystemSettings.ini backup: {e}"))?;
+        let _ = set_readonly(&bak, false);
+    }
+    let existing = fs::read_to_string(&ini_path)
+        .map_err(|e| format!("Failed reading TASystemSettings.ini: {e}"))?;
+    if was_readonly {
+        set_readonly(&ini_path, false)?;
+    }
+    let overrides = vec![
+        ("Fullscreen".to_string(), "False".to_string()),
+        ("Borderless".to_string(), "True".to_string()),
+    ];
+    let patched = patch_system_settings_ini_text(&existing, &overrides);
+    let write_res = fs::write(&ini_path, patched)
+        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
+    if was_readonly {
+        let _ = set_readonly(&ini_path, true);
+    }
+    write_res?;
+    Ok("Switched Rocket League to Borderless (Fullscreen=False, Borderless=True) — restart RL to apply.".into())
+}
+
 /// Restores `TASystemSettings.ini` from its untouched `.swapper-bak` backup (and removes Read-Only).
 pub fn restore_graphics_ini_backup() -> Result<String, String> {
     let ini_path = ta_system_settings_path()
@@ -666,5 +940,31 @@ mod tests {
             "Must deduplicate overridden keys"
         );
         assert!(patched_bom.contains("ResX=1920"), "Must preserve ResX with BOM");
+    }
+
+    #[test]
+    fn borderless_mode_patch_and_detection() {
+        let fs_ini = "[SystemSettings]\r\nResX=1920\r\nFullscreen=True\r\nBorderless=False\r\n\r\n[SystemSettingsEditor]\r\nFullscreen=True\r\n";
+        assert_eq!(parse_borderless_from_ini(fs_ini), Some(false));
+
+        let overrides = vec![
+            ("Fullscreen".to_string(), "False".to_string()),
+            ("Borderless".to_string(), "True".to_string()),
+        ];
+        let patched = patch_system_settings_ini_text(fs_ini, &overrides);
+        assert_eq!(parse_borderless_from_ini(&patched), Some(true));
+        assert!(patched.contains("ResX=1920"), "Must preserve resolution");
+        assert!(
+            patched.contains("[SystemSettingsEditor]\r\nFullscreen=True"),
+            "Must not alter Fullscreen in other sections"
+        );
+
+        let mut cfg = GraphicsPresetId::ProEsport.config();
+        cfg.display_mode = DisplayModeOverride::Borderless;
+        cfg.custom_fps = Some(360);
+        let diff = compute_graphics_ini_diff_from_text(fs_ini, &cfg);
+        assert!(diff.iter().any(|r| r.key == "Fullscreen" && r.changed && r.next == "False"));
+        assert!(diff.iter().any(|r| r.key == "Borderless" && r.changed && r.next == "True"));
+        assert!(diff.iter().any(|r| r.key == "CustomFPS" && r.changed && r.next == "360"));
     }
 }
