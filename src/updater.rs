@@ -383,9 +383,10 @@ pub fn apply_downloaded_update_and_relaunch(staged_exe: &Path) -> Result<(), Str
     let new_s = esc(staged_exe);
     let script = format!(
         "@echo off\r\n\
+         chcp 65001 >NUL\r\n\
          setlocal\r\n\
          for /L %%I in (1,1,30) do (\r\n\
-           tasklist /NH /FO CSV /FI \"PID eq {pid}\" 2>NUL | find /I \"\\\"{pid}\\\"\" >NUL\r\n\
+           tasklist /NH /FO CSV /FI \"PID eq {pid}\" 2>NUL | find /I \"\"\"{pid}\"\"\" >NUL\r\n\
            if errorlevel 1 goto swap\r\n\
            ping -n 2 127.0.0.1 >NUL\r\n\
          )\r\n\
@@ -409,7 +410,7 @@ pub fn apply_downloaded_update_and_relaunch(staged_exe: &Path) -> Result<(), Str
     fs::write(&bat_path, script).map_err(|e| format!("Failed creating update helper script: {e}"))?;
 
     std::process::Command::new("cmd.exe")
-        .args(["/C", &bat_path.to_string_lossy()])
+        .args(["/C", "call", &bat_path.to_string_lossy()])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed launching update helper: {e}"))?;
@@ -458,6 +459,14 @@ mod tests {
         ];
         let picked = select_best_asset(&assets).unwrap();
         assert_eq!(picked.name, "RL_Swapper.exe");
+
+        // Also match GitHub Releases asset names with spaces or dots ("RL Swapper.exe" / "RL.Swapper.exe")
+        let spaced_assets = vec![GhReleaseAsset {
+            name: "RL.Swapper.exe".into(),
+            browser_download_url: "https://example.com/RL.Swapper.exe".into(),
+            size: 15_000_000,
+        }];
+        assert_eq!(select_best_asset(&spaced_assets).unwrap().name, "RL.Swapper.exe");
 
         assert!(validate_windows_pe_bytes(b"<html>404</html>").is_err());
         let mut fake_pe = vec![0u8; 600 * 1024];

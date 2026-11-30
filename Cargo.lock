@@ -2544,7 +2544,7 @@ dependencies = [
 
 [[package]]
 name = "rl_swapper"
-version = "5.0.0"
+version = "5.1.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
