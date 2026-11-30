@@ -64,6 +64,13 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
         '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
         ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+        '>' => [0b10000, 0b01000, 0b00100, 0b00010, 0b00100, 0b01000, 0b10000],
+        '<' => [0b00001, 0b00010, 0b00100, 0b01000, 0b00100, 0b00010, 0b00001],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        '=' => [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
+        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
+        '\'' => [0b00100, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
         _ => [0; 7],
     }
 }
@@ -589,12 +596,17 @@ pub fn crop_and_resize_rgba(
 
 /// Renders a spherical-lit 2D preview orb from a Match Ball texture (`Ball_Default00_D`).
 pub fn render_2d_ball_orb_preview(ball_tex: &RgbaImage, size: u32, glow_rgb: Option<[u8; 3]>) -> RgbaImage {
-    let mut out = RgbaImage::from_pixel(size, size, Rgba([10, 11, 15, 255]));
+    let mut out = RgbaImage::from_pixel(size, size, Rgba([0, 0, 0, 255]));
     let tw = ball_tex.width().max(1);
     let th = ball_tex.height().max(1);
-    let r = size as f32 * 0.43;
+    let r = size as f32 * 0.44;
     let cx = size as f32 * 0.5;
     let cy = size as f32 * 0.5;
+
+    // Detect Rocket League's 4-island Ball_Default00_D UV atlas (top-right corner is empty black)
+    // so we composite the real hex shell, outer straps, and glowing center tri-hub cleanly onto the orb.
+    let tr_px = ball_tex.get_pixel((tw * 86 / 100).min(tw - 1), (th * 12 / 100).min(th - 1)).0;
+    let is_rl_atlas = tr_px[0].max(tr_px[1]).max(tr_px[2]) <= 10;
 
     for y in 0..size {
         for x in 0..size {
@@ -603,18 +615,53 @@ pub fn render_2d_ball_orb_preview(ball_tex: &RgbaImage, size: u32, glow_rgb: Opt
             let d2 = dx * dx + dy * dy;
             if d2 <= 1.0 {
                 let dz = (1.0 - d2).sqrt();
-                let u = 0.5 + dx.atan2(dz) / std::f32::consts::PI * 0.5;
-                let v = 0.5 + dy.asin() / std::f32::consts::PI;
-                let tx = ((u.clamp(0.0, 0.999)) * tw as f32) as u32;
-                let ty = ((v.clamp(0.0, 0.999)) * th as f32) as u32;
-                let p = ball_tex.get_pixel(tx, ty).0;
-                // Directional key light + fresnel rim
-                let light = (0.35 + (dx * -0.4 + dy * -0.45 + dz * 0.78).max(0.0) * 0.85).min(1.2);
-                let rim = (1.0 - dz).powf(2.6);
-                let g_col = glow_rgb.unwrap_or([56, 189, 248]);
-                let cr = (p[0] as f32 * light + g_col[0] as f32 * rim * 0.35).min(255.0) as u8;
-                let cg = (p[1] as f32 * light + g_col[1] as f32 * rim * 0.35).min(255.0) as u8;
-                let cb = (p[2] as f32 * light + g_col[2] as f32 * rim * 0.35).min(255.0) as u8;
+                let p = if is_rl_atlas {
+                    let ang = dy.atan2(dx);
+                    let rad = d2.sqrt();
+                    let sample_at = |u: f32, v: f32| -> [u8; 4] {
+                        let tx = (u.clamp(0.0, 0.999) * tw as f32) as u32;
+                        let ty = (v.clamp(0.0, 0.999) * th as f32) as u32;
+                        ball_tex.get_pixel(tx, ty).0
+                    };
+                    // Center tri-hub (mid-left UV island: center ~0.21, 0.52, radius ~0.18)
+                    let mut col = if rad < 0.42 {
+                        let hu = 0.208 + (dx / 0.42) * 0.175;
+                        let hv = 0.515 + (dy / 0.42) * 0.175;
+                        sample_at(hu, hv)
+                    } else {
+                        [0, 0, 0, 255]
+                    };
+                    // Outer straps along 3 symmetrical bands (top-left UV island: u 0.06..0.34, v 0.06..0.24)
+                    let sector = ((ang + std::f32::consts::PI) / (std::f32::consts::TAU / 3.0)).fract();
+                    if col[0].max(col[1]).max(col[2]) <= 8 && (sector < 0.14 || sector > 0.86) && rad > 0.36 {
+                        let su = 0.06 + (rad - 0.36).clamp(0.0, 0.64) / 0.64 * 0.28;
+                        let sv = 0.06 + (if sector < 0.5 { sector } else { 1.0 - sector }) / 0.14 * 0.18;
+                        col = sample_at(su, sv);
+                    }
+                    // Main bottom-right hex-mesh armor panel (pure hex interior u 0.485..0.595, v 0.665..0.815)
+                    if col[0].max(col[1]).max(col[2]) <= 8 {
+                        let mu = 0.54 + dx * 0.055;
+                        let mv = 0.74 + dy * 0.075;
+                        col = sample_at(mu, mv);
+                    }
+                    if col[0].max(col[1]).max(col[2]) <= 8 {
+                        col = sample_at(0.54, 0.74);
+                    }
+                    col
+                } else {
+                    let u = 0.5 + dx.atan2(dz) / std::f32::consts::PI * 0.5;
+                    let v = 0.5 + dy.asin() / std::f32::consts::PI;
+                    let tx = ((u.clamp(0.0, 0.999)) * tw as f32) as u32;
+                    let ty = ((v.clamp(0.0, 0.999)) * th as f32) as u32;
+                    ball_tex.get_pixel(tx, ty).0
+                };
+                // Directional key light + crisp subtle rim
+                let light = (0.38 + (dx * -0.38 + dy * -0.42 + dz * 0.80).max(0.0) * 0.82).min(1.22);
+                let rim = (1.0 - dz).powf(3.0);
+                let g_col = glow_rgb.unwrap_or([210, 220, 232]);
+                let cr = (p[0] as f32 * light + g_col[0] as f32 * rim * 0.24).min(255.0) as u8;
+                let cg = (p[1] as f32 * light + g_col[1] as f32 * rim * 0.24).min(255.0) as u8;
+                let cb = (p[2] as f32 * light + g_col[2] as f32 * rim * 0.24).min(255.0) as u8;
                 out.put_pixel(x, y, Rgba([cr, cg, cb, 255]));
             }
         }

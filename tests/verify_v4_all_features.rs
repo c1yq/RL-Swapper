@@ -950,7 +950,8 @@ fn test_alphaconsole_real_world_parity() {
         assert!(restore_single_package(&sandbox.join("Skin_Octane_Flames_SF.upk")));
     }
 
-    // 2. Legacy Diffuse+Skin (SkinID: 0) -> Flames natively in-place
+    // 2. Legacy Diffuse+Skin (SkinID: 0) -> Flames upgrades cleanly to Body_Paintable_Diffuse_Mat
+    // so opaque Skin.A=255 masks never turn the car solid Secondary Color (white)!
     let synth_legacy_zip = sandbox.join("SynthLegacyDiffuseSkin.zip");
     {
         let f = File::create(&synth_legacy_zip).unwrap();
@@ -958,9 +959,9 @@ fn test_alphaconsole_real_world_parity() {
         zw.start_file("LegacyOctane.json", SimpleFileOptions::default()).unwrap();
         zw.write_all(br#"{"LegacyOctane":{"BodyID":23,"SkinID":0,"Body":{"Diffuse":"diff.png","Skin":"skin.png"}}}"#).unwrap();
         zw.start_file("diff.png", SimpleFileOptions::default()).unwrap();
-        zw.write_all(&synth_tex_png([24, 24, 30, 255])).unwrap();
+        zw.write_all(&synth_tex_png([24, 24, 210, 255])).unwrap();
         zw.start_file("skin.png", SimpleFileOptions::default()).unwrap();
-        zw.write_all(&synth_tex_png([220, 40, 80, 255])).unwrap();
+        zw.write_all(&synth_tex_png([60, 0, 0, 255])).unwrap();
         zw.finish().unwrap();
     }
     let violent_zip_opt = std::env::var_os("RL_TEST_VIOLENT_ZIP").map(PathBuf::from).filter(|p| p.is_file());
@@ -970,14 +971,26 @@ fn test_alphaconsole_real_world_parity() {
         let vm = inject_alphaconsole_decal(&sandbox, "Skin_Octane_Flames_SF.upk", &packs[0], None).unwrap();
         println!("Legacy Diffuse+Skin -> Flames: {}", vm);
         let (vu, vraw) = unpack_upk_from_disk(&sandbox.join("Skin_Octane_Flames_SF.upk")).unwrap();
-        assert!(vu.exports.iter().any(|e| vu.export_class_name(e) == "MaterialInstanceConstant"
-            && vu.full_export_path(e.index).eq_ignore_ascii_case("Skin_Octane_Flames.MIC_Body_Octane_Flames")),
-            "Legacy Diffuse+Skin on Flames must stay native MIC_Body_Octane_Flames!");
-        let new_diff_idx = vu.exports.iter().position(|e| vu.export_class_name(e) == "Texture2D"
-            && vu.resolve_name(e.object_name) == "RLSwapper_AC_Diffuse")
-            .expect("Must append RLSwapper_AC_Diffuse Texture2D for Diffuse");
-        assert_eq!(decode_texture2d_export(&vu, new_diff_idx, Some(&sandbox)).unwrap().dimensions(), (1024, 1024));
-        assert_ta_valid("Legacy->Flames", &vraw, &vu, &[104, new_diff_idx + 1]);
+        assert!(
+            vu.find_name_index("Body_Paintable_Diffuse_Mat").is_some()
+                && vu.find_name_index("1_Diffuse_Skin").is_some(),
+            "Legacy Diffuse+Skin on Flames must upgrade cleanly to Body_Paintable_Diffuse_Mat!"
+        );
+        let pa = vu.exports.iter().find(|e| vu.export_class_name(e) == "ProductAsset_Skin_TA").unwrap();
+        assert_eq!(vu.full_export_path(pa.index).to_lowercase(), "skin_octane_flames.skin_octane_flames");
+        let skin_texs: Vec<usize> = vu
+            .exports
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| {
+                vu.export_class_name(e) == "Texture2D"
+                    && vu.full_export_path(i + 1).to_lowercase().starts_with("skin_octane_flames.")
+                    && decode_texture2d_export(&vu, *i, Some(&sandbox)).map_or(false, |im| im.dimensions() == (1024, 1024))
+            })
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert!(skin_texs.len() >= 2, "Expected 1_Diffuse_Skin + 2_Diffuse_Skin_Mask textures at 1024x1024, got {:?}", skin_texs);
+        assert_ta_valid("Legacy->Flames", &vraw, &vu, &skin_texs);
         assert!(restore_single_package(&sandbox.join("Skin_Octane_Flames_SF.upk")));
     }
 

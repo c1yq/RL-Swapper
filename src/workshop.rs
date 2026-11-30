@@ -915,8 +915,7 @@ fn fetch_steam_workshop_catalog_items(
                 }
                 let raw_desc = obj.get("description").and_then(|v| v.as_str()).unwrap_or("");
                 let short_desc: String = raw_desc
-                    .replace('\r', " ")
-                    .replace('\n', " ")
+                    .replace(['\r', '\n'], " ")
                     .chars()
                     .take(150)
                     .collect::<String>()

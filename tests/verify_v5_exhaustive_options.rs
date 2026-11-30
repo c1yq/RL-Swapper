@@ -96,9 +96,9 @@ fn synthetic_rgba(w: u32, h: u32) -> RgbaImage {
 
 #[test]
 fn test_exhaustive_offline_templates_workshop_errors_and_previews() {
-    // 1. All 14 official paints + Custom HEX linear & sRGB consistency
+    // 1. All 18 official paints + Custom HEX linear & sRGB consistency
     let paints = official_paints();
-    assert_eq!(paints.len(), 14);
+    assert_eq!(paints.len(), 18);
     let mut seen_names = HashSet::new();
     for p in &paints {
         assert!(seen_names.insert(p.name.as_str()), "Duplicate paint {}", p.name);

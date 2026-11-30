@@ -1,0 +1,501 @@
+//! Cosmetics dual-picker swapper view.
+
+use crate::*;
+
+impl RLSwapperGui {
+    // ── 1. Cosmetics View (Clean Dual Pickers + Plain-English Labels) ────────
+    pub(crate) fn render_cosmetics_view(&mut self, ui: &mut egui::Ui) {
+        self.sync_cosmetic_caches();
+        let slot = self.current_slot();
+        let is_body_slot = slot == "Body";
+
+        let want_item = self
+            .cached_want_idxs
+            .get(self.selected_want_idx)
+            .and_then(|&i| self.items_by_slot.get(slot).and_then(|v| v.get(i)))
+            .cloned();
+        let have_item = self
+            .cached_have_idxs
+            .get(self.selected_have_idx)
+            .and_then(|&i| self.items_by_slot.get(slot).and_then(|v| v.get(i)))
+            .cloned();
+        let paint_spec = self.active_paint_spec();
+        let total_slot_cnt = self.items_by_slot.get(slot).map(|v| v.len()).unwrap_or(0);
+
+        // Clean Header Bar
+        ui.horizontal(|ui| {
+            let donor_nm = want_item.as_ref().map(|w| w.product.as_str()).unwrap_or("Pick an item");
+            let target_nm = have_item.as_ref().map(|h| h.product.as_str()).unwrap_or("Pick an owned item");
+
+            let preview_key = want_item.as_ref().map(|w| {
+                Self::queue_item_icon(
+                    &self.icon_job_tx,
+                    &self.cooked_dir,
+                    &self.gpu_icons,
+                    &mut self.pending_icons,
+                    w,
+                    paint_spec.as_ref(),
+                    64,
+                )
+            });
+            let (ir, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+            ui.painter().rect_filled(ir, Rounding::ZERO, BG_WELL);
+            ui.painter().rect_stroke(ir, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+            if let Some(tid) = preview_key.as_ref().and_then(|k| self.gpu_icons.get(k)) {
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                ui.painter().image(tid.id(), ir.shrink(3.0), uv, Color32::WHITE);
+            }
+            ui.add_space(8.0);
+
+            let headline_w = (ui.available_width() - 410.0).max(160.0);
+            ui.allocate_ui_with_layout(Vec2::new(headline_w, 36.0), Layout::top_down(Align::LEFT), |hui| {
+                hui.spacing_mut().item_spacing.y = 1.0;
+                let h_txt = if donor_nm == target_nm {
+                    donor_nm.to_string()
+                } else {
+                    format!("{} -> {}", donor_nm, target_nm)
+                };
+                hui.add(egui::Label::new(RichText::new(h_txt).font(FontId::monospace(15.5)).color(TEXT_PRIMARY).strong()).truncate());
+                hui.label(
+                    RichText::new(format!("{} // {} ITEMS", slot.to_uppercase(), total_slot_cnt))
+                        .font(FontId::monospace(9.8))
+                        .color(TEXT_MUTED),
+                );
+            });
+            ui.add_space(18.0);
+
+            // Sparse Metadata Columns
+            let target_rec = have_item
+                .as_ref()
+                .and_then(|h| self.state.active_swaps.get(&h.asset_package.to_lowercase()));
+            let target_swapped = have_item.as_ref().map_or(false, |h| self.is_pkg_swapped(&h.asset_package));
+            ui.vertical(|pui| {
+                pui.spacing_mut().item_spacing.y = 1.0;
+                pui.label(RichText::new("Color").font(FontId::monospace(9.2)).color(TEXT_MUTED));
+                pui.horizontal(|hui| {
+                    hui.spacing_mut().item_spacing.x = 5.0;
+                    if self.strip_owned_paint {
+                        paint_dot(hui, MINT, 4.0);
+                        hui.label(RichText::new("Unpainted").font(FontId::monospace(11.4)).color(MINT).strong());
+                    } else if let Some(ref ps) = paint_spec {
+                        let [pr, pg, pb] = ps.rgb8();
+                        paint_dot(hui, Color32::from_rgb(pr, pg, pb), 4.0);
+                        hui.add(egui::Label::new(RichText::new(&ps.name).font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong()).truncate());
+                    } else {
+                        hui.label(RichText::new("Default").font(FontId::monospace(11.4)).color(TEXT_SECONDARY));
+                    }
+                });
+            });
+            ui.add_space(12.0);
+            if is_body_slot {
+                if let (Some(w), Some(h)) = (&want_item, &have_item) {
+                    let wh = body_hitbox_for_item(&w.product, &w.asset_package);
+                    let hh = body_hitbox_for_item(&h.product, &h.asset_package);
+                    let (hl, hc, htip) = if wh == hh {
+                        (
+                            format!("{} Match", hh.label()),
+                            MINT,
+                            "Same hitbox as the car you want — visuals and feel match 1:1",
+                        )
+                    } else {
+                        (
+                            format!("{} Hitbox", hh.label()),
+                            LEMON,
+                            "Online matches always use the hitbox of the car you own",
+                        )
+                    };
+                    meta_col(ui, "Hitbox", &hl, hc).on_hover_text(htip);
+                    ui.add_space(12.0);
+                }
+            }
+            let status_val = if let Some(rec) = target_rec {
+                match &rec.paint_name {
+                    Some(pn) => format!("Swapped · {} ({})", rec.donor_desc, pn),
+                    None => format!("Swapped · {}", rec.donor_desc),
+                }
+            } else if target_swapped {
+                "Swapped".into()
+            } else {
+                "Original".into()
+            };
+            meta_col(ui, "Status", if target_swapped { "Swapped" } else { "Original" }, if target_swapped { MINT } else { TEXT_SECONDARY })
+                .on_hover_text(status_val);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                let mut launch_pair: Option<(CatalogItem, CatalogItem)> = None;
+                let same_pkg = match (&want_item, &have_item) {
+                    (Some(w), Some(h)) => w.asset_package.eq_ignore_ascii_case(&h.asset_package) && w.asset_path == h.asset_path,
+                    _ => false,
+                };
+                let can_swap = !self.is_busy
+                    && want_item.is_some()
+                    && have_item.is_some()
+                    && (!same_pkg || paint_spec.is_some() || self.strip_owned_paint);
+                let cta_lbl = if self.is_busy {
+                    "Working..."
+                } else if same_pkg && self.strip_owned_paint {
+                    "Remove Paint"
+                } else if same_pkg && paint_spec.is_some() {
+                    "Apply Color"
+                } else if same_pkg {
+                    "Same Item"
+                } else {
+                    "Swap"
+                };
+                if white_cta_button(rui, can_swap, cta_lbl, 112.0) {
+                    if let (Some(w), Some(h)) = (want_item.clone(), have_item.clone()) {
+                        launch_pair = Some((w, h));
+                    }
+                }
+                if target_swapped {
+                    if let Some(h) = have_item.clone() {
+                        if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                            self.restore_target_pkg(&h.asset_package, &h.product);
+                        }
+                    }
+                }
+                if let Some((w_it, h_it)) = launch_pair {
+                    self.is_busy = true;
+                    let cdir = PathBuf::from(&self.cooked_dir);
+                    let strip_flag = self.strip_owned_paint;
+                    let p_spec = if strip_flag { None } else { self.active_paint_spec() };
+                    let slot_owned = slot.to_string();
+                    self.spawn_op_with_repaint(move |tx| match swap_item_packages_with_options(&cdir, &w_it, &h_it, p_spec.as_ref(), strip_flag) {
+                        Ok(msg) => {
+                            let rec = ActiveSwapRecord {
+                                target_pkg: h_it.asset_package.clone(),
+                                donor_desc: w_it.product.clone(),
+                                target_desc: h_it.product.clone(),
+                                kind: if strip_flag || p_spec.is_some() { "PAINT".into() } else { "ITEM".into() },
+                                slot: slot_owned,
+                                donor_pkg: w_it.asset_package.clone(),
+                                donor_asset_path: w_it.asset_path.clone(),
+                                target_asset_path: h_it.asset_path.clone(),
+                                paint_hex: p_spec.as_ref().map(|p| p.hex_srgb.clone()),
+                                paint_name: if strip_flag {
+                                    Some("Unpainted".into())
+                                } else {
+                                    p_spec.as_ref().map(|p| p.name.clone())
+                                },
+                                strip_paint: strip_flag,
+                            };
+                            let _ = tx.send(WorkerEvent::OperationDone {
+                                success: true,
+                                message: msg,
+                                swapped_pkgs: vec![rec],
+                                cleared_pkgs: vec![],
+                                studio_delta: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(WorkerEvent::OperationDone {
+                                success: false,
+                                message: e,
+                                swapped_pkgs: vec![],
+                                cleared_pkgs: vec![],
+                                studio_delta: None,
+                            });
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        // Main Card with Simple Filter Row + Dual Pickers
+        surface_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Category").font(FontId::monospace(10.7)).color(TEXT_MUTED));
+                let cur_slot_idx = self.active_slot_idx;
+                let mut next_slot_idx = None;
+                egui::ComboBox::from_id_salt("cosmetic_slot_dd")
+                    .selected_text(RichText::new(slot).color(TEXT_PRIMARY))
+                    .width(136.0)
+                    .show_ui(ui, |ui| {
+                        for (idx, &s) in ORDERED_SLOTS.iter().enumerate() {
+                            let cnt = self.items_by_slot.get(s).map(|v| v.len()).unwrap_or(0);
+                            if ui.selectable_label(cur_slot_idx == idx, format!("{}  ({})", s, cnt)).clicked() {
+                                next_slot_idx = Some(idx);
+                            }
+                        }
+                    });
+                if let Some(ns) = next_slot_idx {
+                    self.switch_cosmetic_slot(ns);
+                }
+
+                let mut filters_changed = false;
+                if self.current_slot() == "Body" {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Hitbox").font(FontId::monospace(10.7)).color(TEXT_MUTED));
+                    let hb_lbl = self.body_hitbox_filter.map(|h| h.label()).unwrap_or("All");
+                    egui::ComboBox::from_id_salt("cosmetic_hb_dd")
+                        .selected_text(RichText::new(hb_lbl).color(TEXT_PRIMARY))
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(self.body_hitbox_filter.is_none(), "All Hitboxes").clicked() {
+                                self.body_hitbox_filter = None;
+                                filters_changed = true;
+                            }
+                            for hb in [
+                                CarHitbox::Octane,
+                                CarHitbox::Dominus,
+                                CarHitbox::Hybrid,
+                                CarHitbox::Breakout,
+                                CarHitbox::Plank,
+                                CarHitbox::Merc,
+                            ] {
+                                if ui.selectable_label(self.body_hitbox_filter == Some(hb), hb.label()).clicked() {
+                                    self.body_hitbox_filter = Some(hb);
+                                    filters_changed = true;
+                                }
+                            }
+                        });
+                }
+
+                ui.add_space(4.0);
+                ui.label(RichText::new("Color").font(FontId::monospace(10.7)).color(TEXT_MUTED));
+                let paint_lbl = if self.strip_owned_paint {
+                    "Remove Paint".into()
+                } else if self.use_custom_hex {
+                    let [r, g, b] = self.custom_hex_color;
+                    format!("Custom #{:02X}{:02X}{:02X}", r, g, b)
+                } else {
+                    self.selected_paint_idx
+                        .and_then(|i| self.paints.get(i))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| "Default".into())
+                };
+                egui::ComboBox::from_id_salt("cosmetic_paint_dd")
+                    .selected_text(RichText::new(paint_lbl).color(TEXT_PRIMARY))
+                    .width(156.0)
+                    .show_ui(ui, |ui| {
+                        let def_sel = self.selected_paint_idx.is_none() && !self.use_custom_hex && !self.strip_owned_paint;
+                        if paint_swatch_row(ui, def_sel, "Default", None) {
+                            self.selected_paint_idx = None;
+                            self.use_custom_hex = false;
+                            self.strip_owned_paint = false;
+                        }
+                        if paint_swatch_row(ui, self.strip_owned_paint, "Remove Paint (Unpainted)", Some([52, 211, 153])) {
+                            self.selected_paint_idx = None;
+                            self.use_custom_hex = false;
+                            self.strip_owned_paint = true;
+                        }
+                        for (idx, p) in self.paints.iter().enumerate() {
+                            let is_sel = !self.use_custom_hex && !self.strip_owned_paint && self.selected_paint_idx == Some(idx);
+                            if paint_swatch_row(ui, is_sel, &p.name, Some(p.rgb8())) {
+                                self.selected_paint_idx = Some(idx);
+                                self.use_custom_hex = false;
+                                self.strip_owned_paint = false;
+                            }
+                        }
+                        if paint_swatch_row(ui, self.use_custom_hex, "Custom Color...", Some(self.custom_hex_color)) {
+                            self.use_custom_hex = true;
+                            self.strip_owned_paint = false;
+                        }
+                    });
+                if self.use_custom_hex {
+                    ui.color_edit_button_srgb(&mut self.custom_hex_color);
+                }
+
+                let mut toggle_fav: Option<(String, String)> = None;
+                ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                    if rui
+                        .add_enabled(!self.is_busy, pill_button("Refresh Icons", TEXT_SECONDARY))
+                        .on_hover_text("Load missing preview thumbnails for this category")
+                        .clicked()
+                    {
+                        self.is_busy = true;
+                        self.status_text = format!("Refreshing {} icons...", slot);
+                        let mgr = Arc::clone(&self.icon_mgr);
+                        let cdir = PathBuf::from(&self.cooked_dir);
+                        let slot_str = self.current_slot().to_string();
+                        let list_cl = self.items_by_slot.get(slot_str.as_str()).cloned().unwrap_or_default();
+                        self.spawn_op_with_repaint(move |tx| {
+                            let (l, w, _) = mgr.bulk_sync_category(&cdir, &list_cl, true);
+                            let _ = tx.send(WorkerEvent::CategorySyncDone { slot: slot_str, local: l, web: w });
+                        });
+                    }
+                    if let Some(ref w) = want_item {
+                        let is_fav = self.state.favorite_pkgs.contains(&w.asset_package.to_lowercase());
+                        let fav_lbl = if is_fav { "* PINNED" } else { "+ PIN" };
+                        let fav_col = if is_fav { LEMON } else { TEXT_SECONDARY };
+                        if rui
+                            .add(pill_button(fav_lbl, fav_col))
+                            .on_hover_text("Pin selected item to the top of the list")
+                            .clicked()
+                        {
+                            toggle_fav = Some((w.asset_package.clone(), w.product.clone()));
+                        }
+                    }
+                    rui.add_space(4.0);
+                    if minimal_switch(rui, &mut self.cosmetic_swapped_only, "Swapped Only") {
+                        filters_changed = true;
+                    }
+                    if !self.want_search.is_empty()
+                        || !self.have_search.is_empty()
+                        || self.body_hitbox_filter.is_some()
+                        || self.cosmetic_swapped_only
+                    {
+                        if rui.add(pill_button("Clear", TEXT_MUTED)).clicked() {
+                            self.want_search.clear();
+                            self.have_search.clear();
+                            self.body_hitbox_filter = None;
+                            self.cosmetic_swapped_only = false;
+                            filters_changed = true;
+                        }
+                    }
+                });
+                if let Some((pkg, prod)) = toggle_fav {
+                    self.toggle_favorite_pkg(&pkg, &prod);
+                } else if filters_changed {
+                    self.sync_cosmetic_caches();
+                }
+            });
+
+            ui.add_space(12.0);
+
+            // Split Pickers Without Any Per-Frame Catalog Cloning
+            let cur_slot = self.current_slot();
+            let is_body_now = cur_slot == "Body";
+            let list_ref = self.items_by_slot.get(cur_slot);
+            let mut new_want = None;
+            let mut new_have = None;
+            let mut rclick_pin: Option<(String, String)> = None;
+            let cooked_dir_str = self.cooked_dir.as_str();
+            let icon_job_tx = &self.icon_job_tx;
+            let gpu_icons = &self.gpu_icons;
+            let pending_icons = &mut self.pending_icons;
+            let active_swaps = &self.state.active_swaps;
+            let fav_pkgs = &self.state.favorite_pkgs;
+            let sel_w = self.selected_want_idx;
+            let sel_h = self.selected_have_idx;
+
+            ui.columns(2, |cols| {
+                cols[0].horizontal(|hui| {
+                    hui.label(RichText::new("Item You Want").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        rui.label(RichText::new(format!("{}", self.cached_want_idxs.len())).font(FontId::monospace(10.0)).color(TEXT_MUTED));
+                    });
+                });
+                cols[0].add_space(4.0);
+                cols[0].allocate_ui_with_layout(Vec2::new(cols[0].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
+                    search_line(sui, &mut self.want_search, "Search item you want...");
+                });
+                cols[0].add_space(6.0);
+                let ah0 = cols[0].available_height().max(200.0);
+                let want_h = (ah0 - 18.0).max(140.0);
+                list_frame().show(&mut cols[0], |ui| {
+                    if self.cached_want_idxs.is_empty() {
+                        ui.set_min_size(Vec2::new(ui.available_width(), want_h));
+                        paint_empty_preview(ui, Vec2::new(ui.available_width(), want_h), "No Matching Items", "Try a different search or filter");
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("min_want_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(want_h)
+                            .show_rows(ui, 36.0, self.cached_want_idxs.len(), |ui, range| {
+                                let Some(list) = list_ref else { return };
+                                for row_i in range {
+                                    let Some(&raw_idx) = self.cached_want_idxs.get(row_i) else { continue };
+                                    let Some(it) = list.get(raw_idx) else { continue };
+                                    let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
+                                    let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
+                                    let tid = gpu_icons.get(&fk).map(|t| t.id());
+                                    let hb = if is_fav && !is_body_now {
+                                        Some(("*", LEMON))
+                                    } else if is_body_now {
+                                        Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
+                                    } else {
+                                        None
+                                    };
+                                    let disp_title = if is_fav {
+                                        format!("* {}", it.product)
+                                    } else {
+                                        it.product.clone()
+                                    };
+                                    let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, 34.0, tid, 26.0, &disp_title, hb);
+                                    if clicked {
+                                        new_want = Some(row_i);
+                                    }
+                                    if rclicked {
+                                        rclick_pin = Some((it.asset_package.clone(), it.product.clone()));
+                                    }
+                                }
+                            });
+                    }
+                });
+
+                cols[1].horizontal(|hui| {
+                    hui.label(RichText::new("Item You Own").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        rui.label(RichText::new(format!("{}", self.cached_have_idxs.len())).font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    });
+                });
+                cols[1].add_space(4.0);
+                cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
+                    search_line(sui, &mut self.have_search, "Search item you own...");
+                });
+                cols[1].add_space(6.0);
+                let ah1 = cols[1].available_height().max(200.0);
+                let have_h = (ah1 - 18.0).max(140.0);
+                list_frame().show(&mut cols[1], |ui| {
+                    if self.cached_have_idxs.is_empty() {
+                        ui.set_min_size(Vec2::new(ui.available_width(), have_h));
+                        paint_empty_preview(ui, Vec2::new(ui.available_width(), have_h), "No Matching Items", "Try clearing your search or filters");
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("min_have_scroll")
+                            .auto_shrink([false, false])
+                            .max_height(have_h)
+                            .show_rows(ui, 36.0, self.cached_have_idxs.len(), |ui, range| {
+                                let Some(list) = list_ref else { return };
+                                for row_i in range {
+                                    let Some(&raw_idx) = self.cached_have_idxs.get(row_i) else { continue };
+                                    let Some(it) = list.get(raw_idx) else { continue };
+                                    let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
+                                    let swapped = active_swaps.contains_key(&it.asset_package.to_lowercase())
+                                        || bak_path_for(&Path::new(cooked_dir_str).join(&it.asset_package)).exists();
+                                    let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
+                                    let tid = gpu_icons.get(&fk).map(|t| t.id());
+                                    let tag = if swapped {
+                                        Some(("SWAPPED", MINT))
+                                    } else if is_body_now {
+                                        Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
+                                    } else if is_fav {
+                                        Some(("*", LEMON))
+                                    } else {
+                                        None
+                                    };
+                                    let disp_title = if is_fav {
+                                        format!("* {}", it.product)
+                                    } else {
+                                        it.product.clone()
+                                    };
+                                    let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, 34.0, tid, 26.0, &disp_title, tag);
+                                    if clicked {
+                                        new_have = Some(row_i);
+                                    }
+                                    if rclicked {
+                                        rclick_pin = Some((it.asset_package.clone(), it.product.clone()));
+                                    }
+                                }
+                            });
+                    }
+                });
+            });
+
+            if let Some(w) = new_want {
+                self.selected_want_idx = w;
+            }
+            if let Some(h) = new_have {
+                self.selected_have_idx = h;
+            }
+            if let Some((pkg, prod)) = rclick_pin {
+                self.toggle_favorite_pkg(&pkg, &prod);
+            }
+        });
+    }
+
+}
