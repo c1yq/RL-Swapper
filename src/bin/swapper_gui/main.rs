@@ -1,0 +1,2452 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+pub(crate) use base64::Engine;
+pub(crate) use eframe::egui::{
+    self, Align, Color32, ColorImage, FontId, Layout, RichText, Rounding, Sense, Stroke,
+    TextureHandle, TextureOptions, Vec2,
+};
+pub(crate) use image::{imageops, imageops::FilterType, ImageFormat, RgbaImage};
+pub(crate) use rl_swapper::custom_studio::{
+    compose_pfp_with_border_preview, inject_alphaconsole_decal_with_options, inject_custom_banner,
+    inject_custom_pfp, list_avatar_border_packages_with_catalog,
+    list_player_banner_packages_with_catalog, parse_alphaconsole_ball_source,
+    parse_alphaconsole_decal_source, AlphaConsoleBallPack, AlphaConsoleDecalPack,
+};
+pub(crate) use rl_swapper::graphics_ini::{
+    apply_graphics_ini_settings, compute_graphics_ini_diff, import_custom_graphics_ini,
+    infer_graphics_preset_badge, read_current_graphics_settings, restore_graphics_ini_backup,
+    ta_system_settings_path, DisplayModeOverride, GraphicsIniSettings, GraphicsPresetId,
+};
+pub(crate) use rl_swapper::icon_system::{
+    composite_icon_with_paint, extract_ball_texture_preview, IconCacheManager,
+};
+pub(crate) use rl_swapper::mesh_3d::{
+    bake_orthographic_sticker_onto_uv, load_car_body_mesh, render_car_mesh_3d_preview, CarMesh3D,
+    DecalPaintFinish, StickerProjectionView,
+};
+pub(crate) use rl_swapper::studio_builders::{
+    build_custom_hud, export_decal_project, generate_builtin_ball_look_for_cooked,
+    generate_procedural_sky, import_decal_project, inject_custom_antenna_flag,
+    inject_custom_ball_all_modes, inject_custom_loading_screen, list_loading_screen_targets,
+    load_pristine_vanilla_ball_1024, render_flag_preview, render_hud_live_preview,
+    render_loading_screen_preview, reset_custom_hud, swap_item_audio_only, HudStudioConfig,
+    BUILTIN_BALL_LOOKS, HUD_PACKAGES,
+};
+pub(crate) use rl_swapper::updater::{
+    apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
+    download_update_binary_with_progress, open_url_safely, ReleaseUpdateInfo, CURRENT_APP_VERSION,
+    GITHUB_RELEASES_URL,
+};
+pub(crate) use rl_swapper::templates::{
+    bake_name_onto_banner, compute_crop_rect, crop_and_resize_rgba, generate_ball_template,
+    generate_banner_template, generate_decal_template_for_car, render_2d_ball_orb_preview,
+    render_2d_banner_scoreboard_preview, render_2d_car_decal_with_mask_preview,
+};
+pub(crate) use rl_swapper::upk_engine::{
+    append_swap_history_log, bak_path_for, body_hitbox_for_item, clear_rl_texture_cache,
+    detect_car_uv_label, discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir,
+    get_custom_items_dir, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
+    inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
+    launch_rocket_league, load_catalog_items, official_paints, repair_cooked_health,
+    restore_single_package, swap_item_packages_with_options, swap_item_packages_with_paint_options,
+    vault_backup_path, CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
+    MultiTonePaintOptions, PaintChannelOverride, PaintColorSpec,
+};
+pub(crate) use rl_swapper::workshop::{
+    count_cached_workshop_textures, delete_library_map,
+    download_and_install_workshop_textures_with_progress, download_online_workshop_map_with_progress,
+    fetch_all_online_workshop_maps, fetch_or_cache_thumb, find_library_map_by_id_or_slug,
+    get_workshop_library_dir, import_workshop_file_or_zip,
+    install_workshop_textures_folder, is_workshop_textures_item, list_library_maps,
+    load_workshop_map_into_underpass, scan_upk_external_dependencies,
+    OnlineWorkshopItem, WorkshopMapEntry, WORKSHOP_SAFE_SLOT,
+};
+pub(crate) use serde::{Deserialize, Serialize};
+pub(crate) use std::collections::{HashMap, HashSet, VecDeque};
+pub(crate) use std::fs;
+pub(crate) use std::path::{Path, PathBuf};
+pub(crate) use std::sync::mpsc::{self, Receiver, Sender};
+pub(crate) use std::sync::{Arc, Mutex};
+pub(crate) use std::thread;
+pub(crate) use std::time::{Duration, Instant};
+
+
+mod intro;
+mod modals;
+mod ops;
+mod state;
+mod tabs;
+mod theme;
+
+pub(crate) use intro::AsciiBirdIntro;
+pub(crate) use state::*;
+pub(crate) use theme::*;
+
+pub(crate) struct RLSwapperGui {
+    pub(crate) cooked_dir: String,
+    pub(crate) state: AppPersistentState,
+    pub(crate) active_tab: ActiveTab,
+    pub(crate) active_slot_idx: usize,
+
+    // Memory-compact catalog (moved directly into slot buckets; no duplicate full Vec)
+    pub(crate) items_by_slot: HashMap<String, Vec<CatalogItem>>,
+    pub(crate) avatar_borders: Vec<(String, String)>,
+    pub(crate) player_banners: Vec<(String, String)>,
+    pub(crate) paints: Vec<PaintColorSpec>,
+    pub(crate) selected_paint_idx: Option<usize>,
+    pub(crate) custom_hex_color: [u8; 3],
+    pub(crate) use_custom_hex: bool,
+    pub(crate) strip_owned_paint: bool,
+    // Dynamic Multi-Channel / Two-Tone Paint + Glow
+    pub(crate) second_paint_enabled: bool,
+    pub(crate) second_channel_idx: usize,
+    pub(crate) second_paint_idx: Option<usize>,
+    pub(crate) second_use_custom_hex: bool,
+    pub(crate) second_custom_hex_color: [u8; 3],
+    pub(crate) paint_glow_scale: f32,
+    pub(crate) color_profile_cache: HashMap<String, ItemColorProfile>,
+    pub(crate) pending_color_profiles: HashSet<String>,
+    pub(crate) cooked_dir_gen: u64,
+    pub(crate) last_want_pkg: String,
+    pub(crate) intro: Option<AsciiBirdIntro>,
+
+    // Cosmetic Slot State
+    pub(crate) want_search: String,
+    pub(crate) have_search: String,
+    pub(crate) selected_want_idx: usize,
+    pub(crate) selected_have_idx: usize,
+    pub(crate) body_hitbox_filter: Option<CarHitbox>,
+    pub(crate) cosmetic_swapped_only: bool,
+    pub(crate) cache_slot_key: (String, Option<CarHitbox>, String),
+    pub(crate) cached_want_idxs: Vec<usize>,
+    pub(crate) cache_have_key: (String, Option<CarHitbox>, String, bool, u64),
+    pub(crate) cached_have_idxs: Vec<usize>,
+
+    // Bounded Async Icons & Background Channel Wakeup
+    pub(crate) egui_ctx: Option<egui::Context>,
+    pub(crate) icon_mgr: Arc<IconCacheManager>,
+    pub(crate) icon_job_tx: Sender<IconJob>,
+    pub(crate) tx: Sender<WorkerEvent>,
+    pub(crate) rx: Receiver<WorkerEvent>,
+    pub(crate) gpu_icons: HashMap<String, TextureHandle>,
+    pub(crate) gpu_icon_order: VecDeque<String>,
+    pub(crate) pending_icons: HashSet<String>,
+    pub(crate) is_busy: bool,
+    pub(crate) status_text: String,
+    pub(crate) status_is_error: bool,
+
+    // Studio: Decals (lazy init)
+    pub(crate) decal_car_label: &'static str,
+    pub(crate) decal_filter_car_only: bool,
+    pub(crate) decal_target_idx: usize,
+    pub(crate) decal_target_search: String,
+    pub(crate) cache_decal_key: Option<(String, &'static str, bool)>,
+    pub(crate) cached_decal_idxs: Vec<usize>,
+    pub(crate) ac_decal_packs: Vec<AlphaConsoleDecalPack>,
+    pub(crate) ac_decal_idx: usize,
+    pub(crate) decal_diffuse_base_img: Option<RgbaImage>,
+    pub(crate) decal_custom_img: Option<RgbaImage>,
+    pub(crate) decal_mask_img: Option<RgbaImage>,
+    pub(crate) decal_custom_path: String,
+    pub(crate) decal_primary_rgb: [u8; 3],
+    pub(crate) decal_accent_rgb: [u8; 3],
+    pub(crate) decal_preview_tex: Option<TextureHandle>,
+    pub(crate) decal_preview_dirty: bool,
+    pub(crate) decal_initialized: bool,
+    pub(crate) decal_3d_mode: bool,
+    pub(crate) decal_yaw: f32,
+    pub(crate) decal_pitch: f32,
+    pub(crate) decal_zoom: f32,
+    pub(crate) decal_meshes: HashMap<String, CarMesh3D>,
+    pub(crate) decal_finish_override: Option<DecalPaintFinish>,
+    pub(crate) decal_cover_glass: bool,
+    pub(crate) decal_sticker_view: StickerProjectionView,
+    pub(crate) decal_sticker_mirror: bool,
+    pub(crate) decal_show_advanced: bool,
+
+    // Studio: Avatar PFP
+    pub(crate) pfp_border_idx: usize,
+    pub(crate) pfp_search: String,
+    pub(crate) cache_pfp_q: Option<String>,
+    pub(crate) cached_pfp_idxs: Vec<usize>,
+    pub(crate) pfp_custom_img: Option<RgbaImage>,
+    pub(crate) pfp_composited_img: Option<RgbaImage>,
+    pub(crate) pfp_custom_path: String,
+    pub(crate) pfp_source_path: Option<PathBuf>,
+    pub(crate) pfp_preview_tex: Option<TextureHandle>,
+    pub(crate) pfp_preview_pkg: Option<String>,
+    pub(crate) pfp_preview_dirty: bool,
+
+    // Studio: Banner (lazy init)
+    pub(crate) banner_target_idx: usize,
+    pub(crate) banner_search: String,
+    pub(crate) cache_banner_q: Option<String>,
+    pub(crate) cached_banner_idxs: Vec<usize>,
+    pub(crate) banner_custom_img: Option<RgbaImage>,
+    pub(crate) banner_custom_path: String,
+    pub(crate) banner_source_path: Option<PathBuf>,
+    pub(crate) banner_player_name: String,
+    pub(crate) banner_bake_name: bool,
+    pub(crate) banner_preview_tex: Option<TextureHandle>,
+    pub(crate) banner_preview_dirty: bool,
+    pub(crate) banner_initialized: bool,
+
+    // Studio: Match Ball (lazy init)
+    pub(crate) ac_ball_packs: Vec<AlphaConsoleBallPack>,
+    pub(crate) ac_ball_idx: usize,
+    pub(crate) ball_custom_img: Option<RgbaImage>,
+    pub(crate) ball_normal_img: Option<RgbaImage>,
+    pub(crate) ball_mask_img: Option<RgbaImage>,
+    pub(crate) ball_custom_path: String,
+    pub(crate) ball_orb_tex: Option<TextureHandle>,
+    pub(crate) ball_norm_tex: Option<TextureHandle>,
+    pub(crate) ball_mask_tex: Option<TextureHandle>,
+    pub(crate) ball_orb_dirty: bool,
+    pub(crate) ball_initialized: bool,
+    pub(crate) ball_include_mutators: bool,
+    pub(crate) ball_show_advanced: bool,
+
+    // Studio: HUD, Flags & Loading Screens
+    pub(crate) hud_cfg: HudStudioConfig,
+    pub(crate) hud_preview_tex: Option<TextureHandle>,
+    pub(crate) hud_preview_dirty: bool,
+
+    pub(crate) fl_loading_mode: bool,
+    pub(crate) flag_target_idx: usize,
+    pub(crate) flag_search: String,
+    pub(crate) flag_custom_img: Option<RgbaImage>,
+    pub(crate) flag_custom_label: String,
+    pub(crate) flag_source_path: Option<PathBuf>,
+    pub(crate) flag_preview_tex: Option<TextureHandle>,
+    pub(crate) flag_preview_dirty: bool,
+    pub(crate) loading_targets: Vec<(String, String)>,
+    pub(crate) loading_target_idx: usize,
+    pub(crate) loading_custom_img: Option<RgbaImage>,
+    pub(crate) loading_custom_label: String,
+    pub(crate) loading_source_path: Option<PathBuf>,
+    pub(crate) loading_preview_tex: Option<TextureHandle>,
+    pub(crate) loading_preview_dirty: bool,
+
+    // Graphics Presets (TASystemSettings.ini)
+    pub(crate) gfx_selected_preset: GraphicsPresetId,
+    pub(crate) gfx_cfg: GraphicsIniSettings,
+    pub(crate) gfx_lock_readonly: bool,
+    pub(crate) gfx_ini_readonly_now: bool,
+    pub(crate) gfx_ini_dark_now: bool,
+    pub(crate) gfx_inferred_preset: Option<String>,
+    pub(crate) gfx_has_backup: bool,
+    pub(crate) gfx_keep_res_on_import: bool,
+    pub(crate) gfx_show_diff: bool,
+
+    // Independent Audio Swapper
+    pub(crate) audio_cat_idx: usize,
+    pub(crate) audio_donor_search: String,
+    pub(crate) audio_target_search: String,
+    pub(crate) audio_donor_idx: usize,
+    pub(crate) audio_target_idx: usize,
+
+    // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
+    pub(crate) crop_modal: Option<ImageCropModal>,
+
+    // Workshop
+    pub(crate) workshop_library: Vec<WorkshopMapEntry>,
+    pub(crate) workshop_selected_idx: usize,
+    pub(crate) workshop_selected_online_idx: Option<usize>,
+    pub(crate) workshop_local_thumb: (String, Option<TextureHandle>),
+    pub(crate) workshop_missing_deps: Vec<String>,
+    pub(crate) workshop_online_items: Vec<OnlineWorkshopItem>,
+    pub(crate) workshop_online_loading: bool,
+    pub(crate) workshop_online_attempted: bool,
+    pub(crate) workshop_online_search: String,
+    pub(crate) workshop_direct_only: bool,
+    pub(crate) workshop_source_filter: usize,
+    pub(crate) workshop_sort_mode: usize,
+    pub(crate) cache_ws_key: (String, bool, usize, usize, usize),
+    pub(crate) cached_ws_idxs: Vec<usize>,
+    pub(crate) workshop_online_thumbs: HashMap<String, TextureHandle>,
+    pub(crate) ws_thumb_order: VecDeque<String>,
+    pub(crate) workshop_online_pending_thumbs: HashSet<String>,
+    pub(crate) workshop_online_failed_thumbs: HashSet<String>,
+    pub(crate) ws_thumb_tx: Sender<String>,
+    pub(crate) workshop_dl_progress: Option<WorkshopDownloadProgress>,
+    pub(crate) ws_show_advanced: bool,
+
+    // System
+    pub(crate) presets: Vec<LoadoutPreset>,
+    pub(crate) new_preset_name: String,
+    pub(crate) preset_clean_apply: bool,
+    pub(crate) health_report: Option<CookedHealthReport>,
+    pub(crate) swaps_revision: u64,
+    pub(crate) show_reset_modal: bool,
+    pub(crate) update_checking: bool,
+    pub(crate) update_available: Option<ReleaseUpdateInfo>,
+    pub(crate) show_update_modal: bool,
+    pub(crate) update_downloading: bool,
+    pub(crate) update_dl_progress: Option<(u64, Option<u64>)>,
+    pub(crate) update_error: Option<String>,
+    pub(crate) rl_running: bool,
+    pub(crate) last_proc_check: Instant,
+    pub(crate) dwm_blackout_applied: bool,
+    #[allow(dead_code)]
+    pub(crate) snap_state: Option<(PathBuf, String, usize, u8)>,
+}
+
+impl RLSwapperGui {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure_minimal_black_style(&cc.egui_ctx);
+
+        let state_path = get_appdata_dir().join("swapper_state_v4.json");
+        let mut state: AppPersistentState = fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        if state.cooked_dir.is_empty() || !Path::new(&state.cooked_dir).is_dir() {
+            state.cooked_dir = detect_default_cooked_dir();
+        }
+        let cooked_path = PathBuf::from(&state.cooked_dir);
+
+        let mut all_catalog = load_catalog_items(Some(&cooked_path));
+        let avatar_borders = list_avatar_border_packages_with_catalog(&cooked_path, &all_catalog);
+        let player_banners = list_player_banner_packages_with_catalog(&cooked_path, &all_catalog);
+
+        // Move items into buckets rather than cloning ~8,000 structs
+        let mut items_by_slot: HashMap<String, Vec<CatalogItem>> = HashMap::new();
+        for it in all_catalog.drain(..) {
+            if !it.slot.is_empty() {
+                items_by_slot.entry(it.slot.clone()).or_default().push(it);
+            }
+        }
+        for list in items_by_slot.values_mut() {
+            list.sort_by(|a, b| a.product.to_lowercase().cmp(&b.product.to_lowercase()));
+        }
+
+        let icon_mgr = Arc::new(IconCacheManager::new());
+        icon_mgr.index_cooked_dir(&cooked_path);
+        let (tx, rx) = mpsc::channel();
+
+        // Bounded persistent icon worker pool (2 threads, wakes UI via request_repaint)
+        let (icon_job_tx, icon_job_rx) = mpsc::channel::<IconJob>();
+        let icon_rx_shared = Arc::new(Mutex::new(icon_job_rx));
+        for _ in 0..2 {
+            let mgr = Arc::clone(&icon_mgr);
+            let rx_w = Arc::clone(&icon_rx_shared);
+            let tx_w = tx.clone();
+            let ctx_w = cc.egui_ctx.clone();
+            thread::spawn(move || {
+                loop {
+                    let job = {
+                        let Ok(guard) = rx_w.lock() else { break };
+                        guard.recv()
+                    };
+                    let Ok(j) = job else { break };
+                    let (base_im, _) = mgr.get_icon_sync(&j.cooked_dir, &j.item, j.sz >= 48);
+                    let comp = composite_icon_with_paint(&base_im, j.paint.as_ref(), j.sz);
+                    let _ = tx_w.send(WorkerEvent::IconReady {
+                        cache_key: j.cache_key,
+                        rgba: comp,
+                    });
+                    ctx_w.request_repaint();
+                }
+            });
+        }
+
+        // Bounded persistent Workshop thumbnail worker pool (2 threads, wakes UI via request_repaint)
+        let (ws_thumb_tx, ws_thumb_rx) = mpsc::channel::<String>();
+        let ws_rx_shared = Arc::new(Mutex::new(ws_thumb_rx));
+        for _ in 0..2 {
+            let rx_w = Arc::clone(&ws_rx_shared);
+            let tx_w = tx.clone();
+            let ctx_w = cc.egui_ctx.clone();
+            thread::spawn(move || {
+                loop {
+                    let next_url = {
+                        let Ok(guard) = rx_w.lock() else { break };
+                        guard.recv()
+                    };
+                    let Ok(url) = next_url else { break };
+                    let rgba = fetch_or_cache_thumb(&url);
+                    let _ = tx_w.send(WorkerEvent::WorkshopThumbDone { url, rgba });
+                    ctx_w.request_repaint();
+                }
+            });
+        }
+
+        let presets = load_all_presets_from_hub();
+        let workshop_library = list_library_maps();
+        let initial_ws_deps = workshop_library
+            .first()
+            .map(|e| scan_upk_external_dependencies(&get_workshop_library_dir().join(&e.id).join(&e.map_file_rel), &cooked_path))
+            .unwrap_or_default();
+
+        cleanup_old_update_artifacts();
+        let loading_targets = list_loading_screen_targets(&cooked_path);
+        let (gfx_ini_dark_now, gfx_inferred_preset, gfx_ini_readonly_now, gfx_has_backup) =
+            read_current_graphics_settings()
+                .map(|(c, ro, bak)| {
+                    (
+                        c.dark_lighting,
+                        infer_graphics_preset_badge(&c).map(|s| s.to_string()),
+                        ro,
+                        bak,
+                    )
+                })
+                .unwrap_or((false, None, false, false));
+        let gfx_cfg = GraphicsPresetId::DarkTextures.config();
+        let saved_slot_idx = state.last_slot_idx.min(ORDERED_SLOTS.len() - 1);
+        let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
+
+        let mut app = Self {
+            cooked_dir: state.cooked_dir.clone(),
+            state,
+            active_tab: ActiveTab::Cosmetics,
+            active_slot_idx: saved_slot_idx,
+            items_by_slot,
+            avatar_borders,
+            player_banners,
+            paints: official_paints(),
+            selected_paint_idx: None,
+            custom_hex_color: [0, 229, 255],
+            use_custom_hex: false,
+            strip_owned_paint: false,
+            second_paint_enabled: false,
+            second_channel_idx: 0,
+            second_paint_idx: None,
+            second_use_custom_hex: false,
+            second_custom_hex_color: [255, 80, 120],
+            paint_glow_scale: 1.0,
+            color_profile_cache: HashMap::new(),
+            pending_color_profiles: HashSet::new(),
+            cooked_dir_gen: 1,
+            last_want_pkg: String::new(),
+            intro: if is_snap_mode {
+                None
+            } else {
+                AsciiBirdIntro::new(include_bytes!("../../../assets/logo.png"))
+            },
+            want_search: String::new(),
+            have_search: String::new(),
+            selected_want_idx: 0,
+            selected_have_idx: 0,
+            body_hitbox_filter: None,
+            cosmetic_swapped_only: false,
+            cache_slot_key: (String::new(), None, "\x01".into()),
+            cached_want_idxs: Vec::new(),
+            cache_have_key: (String::new(), None, "\x01".into(), false, 0),
+            cached_have_idxs: Vec::new(),
+            egui_ctx: Some(cc.egui_ctx.clone()),
+            icon_mgr,
+            icon_job_tx,
+            tx,
+            rx,
+            gpu_icons: HashMap::new(),
+            gpu_icon_order: VecDeque::new(),
+            pending_icons: HashSet::new(),
+            is_busy: false,
+            status_text: "Ready".into(),
+            status_is_error: false,
+            decal_car_label: "Octane",
+            decal_filter_car_only: true,
+            decal_target_idx: 0,
+            decal_target_search: String::new(),
+            cache_decal_key: None,
+            cached_decal_idxs: Vec::new(),
+            ac_decal_packs: Vec::new(),
+            ac_decal_idx: 0,
+            decal_diffuse_base_img: None,
+            decal_custom_img: None,
+            decal_mask_img: None,
+            decal_custom_path: "Octane UV".into(),
+            decal_primary_rgb: [30, 64, 175],
+            decal_accent_rgb: [56, 189, 248],
+            decal_preview_tex: None,
+            decal_preview_dirty: true,
+            decal_initialized: false,
+            decal_3d_mode: true,
+            decal_yaw: 36.0,
+            decal_pitch: 18.0,
+            decal_zoom: 1.05,
+            decal_meshes: HashMap::new(),
+            decal_finish_override: None,
+            decal_cover_glass: false,
+            decal_sticker_view: StickerProjectionView::Top,
+            decal_sticker_mirror: true,
+            decal_show_advanced: false,
+            pfp_border_idx: 0,
+            pfp_search: String::new(),
+            cache_pfp_q: None,
+            cached_pfp_idxs: Vec::new(),
+            pfp_custom_img: None,
+            pfp_composited_img: None,
+            pfp_custom_path: String::new(),
+            pfp_source_path: None,
+            pfp_preview_tex: None,
+            pfp_preview_pkg: None,
+            pfp_preview_dirty: true,
+            banner_target_idx: 0,
+            banner_search: String::new(),
+            cache_banner_q: None,
+            cached_banner_idxs: Vec::new(),
+            banner_custom_img: None,
+            banner_custom_path: "Banner Template".into(),
+            banner_source_path: None,
+            banner_player_name: String::new(),
+            banner_bake_name: false,
+            banner_preview_tex: None,
+            banner_preview_dirty: true,
+            banner_initialized: false,
+            ac_ball_packs: Vec::new(),
+            ac_ball_idx: 0,
+            ball_custom_img: None,
+            ball_normal_img: None,
+            ball_mask_img: None,
+            ball_custom_path: "Vanilla Match Ball".into(),
+            ball_orb_tex: None,
+            ball_norm_tex: None,
+            ball_mask_tex: None,
+            ball_orb_dirty: true,
+            ball_initialized: false,
+            ball_include_mutators: true,
+            ball_show_advanced: false,
+            hud_cfg: HudStudioConfig::default(),
+            hud_preview_tex: None,
+            hud_preview_dirty: true,
+            fl_loading_mode: false,
+            flag_target_idx: 0,
+            flag_search: String::new(),
+            flag_custom_img: None,
+            flag_custom_label: String::new(),
+            flag_source_path: None,
+            flag_preview_tex: None,
+            flag_preview_dirty: true,
+            loading_targets,
+            loading_target_idx: 0,
+            loading_custom_img: None,
+            loading_custom_label: "Neon Synth Sunset (Built-in)".into(),
+            loading_source_path: None,
+            loading_preview_tex: None,
+            loading_preview_dirty: true,
+            gfx_selected_preset: GraphicsPresetId::DarkTextures,
+            gfx_cfg,
+            gfx_lock_readonly: true,
+            gfx_ini_readonly_now,
+            gfx_ini_dark_now,
+            gfx_inferred_preset,
+            gfx_has_backup,
+            gfx_keep_res_on_import: true,
+            gfx_show_diff: false,
+            audio_cat_idx: 0,
+            audio_donor_search: String::new(),
+            audio_target_search: String::new(),
+            audio_donor_idx: 0,
+            audio_target_idx: 0,
+            crop_modal: None,
+            workshop_library,
+            workshop_selected_idx: 0,
+            workshop_selected_online_idx: None,
+            workshop_local_thumb: (String::new(), None),
+            workshop_missing_deps: initial_ws_deps,
+            workshop_online_items: Vec::new(),
+            workshop_online_loading: false,
+            workshop_online_attempted: false,
+            workshop_online_search: String::new(),
+            workshop_direct_only: false,
+            workshop_source_filter: 0,
+            workshop_sort_mode: 0,
+            cache_ws_key: (String::new(), false, 0, 0, usize::MAX),
+            cached_ws_idxs: Vec::new(),
+            workshop_online_thumbs: HashMap::new(),
+            ws_thumb_order: VecDeque::new(),
+            workshop_online_pending_thumbs: HashSet::new(),
+            workshop_online_failed_thumbs: HashSet::new(),
+            ws_thumb_tx,
+            workshop_dl_progress: None,
+            ws_show_advanced: false,
+            presets,
+            new_preset_name: "Clean Preset".into(),
+            preset_clean_apply: true,
+            health_report: None,
+            swaps_revision: 1,
+            show_reset_modal: false,
+            update_checking: false,
+            update_available: None,
+            show_update_modal: false,
+            update_downloading: false,
+            update_dl_progress: None,
+            update_error: None,
+            rl_running: is_rocket_league_running(),
+            last_proc_check: Instant::now(),
+            dwm_blackout_applied: false,
+            snap_state: std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").map(|d| {
+                let pfx = std::env::var("RL_SWAPPER_SCREENSHOT_PREFIX").unwrap_or_else(|_| "ui".into());
+                (PathBuf::from(d), pfx, 0usize, 0u8)
+            }),
+        };
+        app.sync_rl_exe_patch_guard();
+        app.refresh_health_report();
+        app.sync_studio_from_active(false);
+        if !is_snap_mode {
+            app.trigger_update_check(false);
+        }
+        app
+    }
+
+    fn trigger_update_check(&mut self, manual: bool) {
+        if self.update_checking || self.update_downloading {
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        if manual {
+            self.status_is_error = false;
+            self.status_text = "Checking GitHub for updates...".into();
+        }
+        self.spawn_op_with_repaint(move |tx| {
+            let res = check_latest_github_release();
+            let _ = tx.send(WorkerEvent::UpdateCheckDone { manual, res });
+        });
+    }
+
+    fn trigger_update_download(&mut self, ctx: &egui::Context) {
+        if self.update_downloading {
+            return;
+        }
+        let Some(info) = self.update_available.clone() else {
+            return;
+        };
+        self.update_downloading = true;
+        self.update_error = None;
+        self.update_dl_progress = Some((0, info.asset_size));
+        self.status_is_error = false;
+        self.status_text = format!("Downloading {}...", info.tag_name);
+        let tx = self.tx.clone();
+        let ctx_cl = ctx.clone();
+        thread::spawn(move || {
+            let mut last_sent = 0u64;
+            let res = download_update_binary_with_progress(&info, |dl, tot| {
+                if dl == 0 || dl.saturating_sub(last_sent) >= 65536 {
+                    last_sent = dl;
+                    let _ = tx.send(WorkerEvent::UpdateDownloadProgress {
+                        downloaded: dl,
+                        total: tot,
+                    });
+                    ctx_cl.request_repaint();
+                }
+            });
+            let _ = tx.send(WorkerEvent::UpdateDownloadDone(res));
+            ctx_cl.request_repaint();
+        });
+    }
+
+    fn current_slot(&self) -> &'static str {
+        ORDERED_SLOTS[self.active_slot_idx.min(ORDERED_SLOTS.len() - 1)]
+    }
+
+}
+
+#[cfg(target_os = "windows")]
+fn apply_win32_oled_black_titlebar() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use winapi::shared::minwindef::{BOOL, DWORD};
+    use winapi::um::dwmapi::DwmSetWindowAttribute;
+    use winapi::um::processthreadsapi::GetCurrentProcessId;
+    use winapi::um::winuser::{FindWindowW, GetActiveWindow, GetWindowThreadProcessId};
+
+    unsafe {
+        let my_pid = GetCurrentProcessId();
+        let title: Vec<u16> = std::ffi::OsStr::new("RL Swapper").encode_wide().chain(Some(0)).collect();
+        let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            let mut wpid: DWORD = 0;
+            GetWindowThreadProcessId(hwnd, &mut wpid);
+            if wpid != my_pid {
+                hwnd = std::ptr::null_mut();
+            }
+        }
+        if hwnd.is_null() {
+            let act = GetActiveWindow();
+            if !act.is_null() {
+                let mut wpid: DWORD = 0;
+                GetWindowThreadProcessId(act, &mut wpid);
+                if wpid == my_pid {
+                    hwnd = act;
+                }
+            }
+        }
+        if hwnd.is_null() {
+            return false;
+        }
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
+        const DWMWA_BORDER_COLOR: DWORD = 34;
+        const DWMWA_CAPTION_COLOR: DWORD = 35;
+        const DWMWA_TEXT_COLOR: DWORD = 36;
+
+        let dark: BOOL = 1;
+        let caption_black: DWORD = 0x0000_0000; // pure #000000 OLED pitch black
+        let border_subtle: DWORD = 0x002E_2622; // matches BORDER_SUBTLE (34, 38, 46 in BGR)
+        let text_primary: DWORD = 0x00F6_F2EE; // matches TEXT_PRIMARY (238, 242, 246 in BGR)
+
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as DWORD,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &caption_black as *const DWORD as *const _,
+            std::mem::size_of::<DWORD>() as DWORD,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_subtle as *const DWORD as *const _,
+            std::mem::size_of::<DWORD>() as DWORD,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &text_primary as *const DWORD as *const _,
+            std::mem::size_of::<DWORD>() as DWORD,
+        );
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_win32_oled_black_titlebar() -> bool {
+    true
+}
+
+impl eframe::App for RLSwapperGui {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.egui_ctx.is_none() {
+            self.egui_ctx = Some(ctx.clone());
+        }
+        if !self.dwm_blackout_applied {
+            self.dwm_blackout_applied = apply_win32_oled_black_titlebar();
+        }
+        paint_top_vignette(ctx);
+
+        // Drain worker events
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                WorkerEvent::HealthReady(rep) => {
+                    self.health_report = Some(rep);
+                }
+                WorkerEvent::ColorProfileReady { gen, pkg_key, profile } => {
+                    if gen == self.cooked_dir_gen {
+                        self.pending_color_profiles.remove(&pkg_key);
+                        if let Some(prof) = profile {
+                            self.color_profile_cache.insert(pkg_key, prof);
+                        }
+                    }
+                }
+                WorkerEvent::IconReady { cache_key, rgba } => {
+                    self.pending_icons.remove(&cache_key);
+                    let tex = ctx.load_texture(&cache_key, rgba_to_egui_image(&rgba), TextureOptions::LINEAR);
+                    evict_fifo_insert(
+                        &mut self.gpu_icons,
+                        &mut self.gpu_icon_order,
+                        MAX_GPU_ICONS,
+                        cache_key,
+                        tex,
+                    );
+                }
+                WorkerEvent::CategorySyncDone { slot, local, web } => {
+                    self.is_busy = false;
+                    self.status_is_error = false;
+                    self.gpu_icons.clear();
+                    self.gpu_icon_order.clear();
+                    self.pending_icons.clear();
+                    self.status_text = format!("Synced {}: {} local · {} online", slot, local, web);
+                }
+                WorkerEvent::WorkshopCatalogDone(res) => {
+                    self.workshop_online_loading = false;
+                    match res {
+                        Ok(items) => {
+                            let cnt = items.len();
+                            self.workshop_online_items = items;
+                            self.cache_ws_key.4 = usize::MAX;
+                            self.status_is_error = false;
+                            self.status_text = format!("{} online maps ready", cnt);
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                }
+                WorkerEvent::WorkshopThumbDone { url, rgba } => {
+                    self.workshop_online_pending_thumbs.remove(&url);
+                    if let Some(im) = rgba {
+                        let tex = ctx.load_texture(&format!("ws_{}", url), rgba_to_egui_image(&im), TextureOptions::LINEAR);
+                        evict_fifo_insert(
+                            &mut self.workshop_online_thumbs,
+                            &mut self.ws_thumb_order,
+                            MAX_WS_THUMBS,
+                            url,
+                            tex,
+                        );
+                    } else {
+                        if self.workshop_online_failed_thumbs.len() >= MAX_FAILED_THUMBS {
+                            self.workshop_online_failed_thumbs.clear();
+                        }
+                        self.workshop_online_failed_thumbs.insert(url);
+                    }
+                }
+                WorkerEvent::WorkshopDownloadProgress(prog) => {
+                    self.workshop_dl_progress = Some(prog);
+                }
+                WorkerEvent::WorkshopDownloadDone(res) => {
+                    self.is_busy = false;
+                    self.workshop_dl_progress = None;
+                    match res {
+                        Ok((entry, deps)) => {
+                            self.workshop_library = list_library_maps();
+                            if let Some(pos) = self.workshop_library.iter().position(|e| e.id == entry.id) {
+                                self.workshop_selected_idx = pos;
+                            }
+                            self.workshop_missing_deps = deps;
+                            self.workshop_local_thumb = (String::new(), None);
+                            self.status_is_error = false;
+                            self.status_text = format!("Downloaded '{}'", entry.name);
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                }
+                WorkerEvent::WorkshopTexturesDone(res) => {
+                    self.is_busy = false;
+                    self.workshop_dl_progress = None;
+                    match res {
+                        Ok((copied, _skipped, cached_total)) => {
+                            if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
+                                self.workshop_missing_deps = scan_upk_external_dependencies(
+                                    &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
+                                    Path::new(&self.cooked_dir),
+                                );
+                            }
+                            append_swap_history_log(&format!(
+                                "WORKSHOP TEXTURES: installed {} new packages ({} cached in Hub)",
+                                copied, cached_total
+                            ));
+                            self.status_is_error = false;
+                            self.status_text = format!(
+                                "Workshop Textures installed ({} new in CookedPCConsole · {} cached in Hub)",
+                                copied, cached_total
+                            );
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                }
+                WorkerEvent::WorkshopLoadDone { success, message, rec, missing_deps, workshop_map_id } => {
+                    self.is_busy = false;
+                    self.status_is_error = !success;
+                    self.status_text = message;
+                    self.workshop_missing_deps = missing_deps;
+                    if success {
+                        self.state.active_studio.workshop_map_id = workshop_map_id;
+                    }
+                    if let Some(r) = rec {
+                        self.record_swap(r);
+                    }
+                    self.refresh_health_report();
+                }
+                WorkerEvent::UpdateCheckDone { manual, res } => {
+                    self.update_checking = false;
+                    match res {
+                        Ok(Some(info)) => {
+                            let tag = info.tag_name.clone();
+                            let skipped = self
+                                .state
+                                .skipped_update_tag
+                                .as_deref()
+                                .map_or(false, |s| s.eq_ignore_ascii_case(&tag));
+                            self.update_available = Some(info);
+                            if manual || !skipped {
+                                self.show_update_modal = true;
+                            }
+                            self.status_is_error = false;
+                            self.status_text = format!("Update available: {} (accept to install)", tag);
+                        }
+                        Ok(None) => {
+                            self.update_available = None;
+                            if manual {
+                                self.status_is_error = false;
+                                self.status_text = format!("Up to date (v{})", CURRENT_APP_VERSION);
+                            }
+                        }
+                        Err(e) => {
+                            if manual {
+                                self.status_is_error = true;
+                                self.status_text = e;
+                            }
+                        }
+                    }
+                }
+                WorkerEvent::UpdateDownloadProgress { downloaded, total } => {
+                    self.update_dl_progress = Some((downloaded, total));
+                }
+                WorkerEvent::UpdateDownloadDone(res) => {
+                    self.update_downloading = false;
+                    self.update_dl_progress = None;
+                    match res {
+                        Ok(staged_exe) => match apply_downloaded_update_and_relaunch(&staged_exe) {
+                            Ok(()) => {
+                                self.status_is_error = false;
+                                self.status_text = "Restarting to install update...".into();
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            Err(e) => {
+                                self.update_error = Some(e.clone());
+                                self.status_is_error = true;
+                                self.status_text = e;
+                            }
+                        },
+                        Err(e) => {
+                            self.update_error = Some(e.clone());
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                }
+                WorkerEvent::OperationDone { success, message, swapped_pkgs, cleared_pkgs, studio_delta } => {
+                    self.is_busy = false;
+                    self.status_is_error = !success;
+                    self.status_text = message;
+                    let mut changed = false;
+                    let mut cosmetic_pairs: Vec<(String, String)> = Vec::new();
+                    for pkg in cleared_pkgs {
+                        let key = pkg.to_lowercase();
+                        self.color_profile_cache.remove(&key);
+                        if self.state.active_swaps.remove(&key).is_some() {
+                            self.state.swap_history.retain(|x| x != &key);
+                            changed = true;
+                        }
+                    }
+                    for rec in swapped_pkgs {
+                        self.color_profile_cache.remove(&rec.target_pkg.to_lowercase());
+                        if rec.kind == "ITEM" || rec.kind == "PAINT" {
+                            cosmetic_pairs.push((rec.donor_pkg.clone(), rec.target_pkg.clone()));
+                        }
+                        self.record_swap(rec);
+                        changed = true;
+                    }
+                    if let Some(sd) = studio_delta {
+                        if sd.clean_reset {
+                            self.state.active_studio = ActiveStudioState::default();
+                            self.sync_studio_from_active(true);
+                            changed = true;
+                        }
+                        let had_studio = sd.decal.is_some()
+                            || sd.pfp.is_some()
+                            || sd.banner.is_some()
+                            || sd.ball.is_some()
+                            || sd.hud.is_some();
+                        if let Some(d) = sd.decal {
+                            self.state.active_studio.decal = Some(d);
+                            changed = true;
+                        }
+                        if let Some(p) = sd.pfp {
+                            self.state.active_studio.pfp = Some(p);
+                            self.pfp_preview_dirty = true;
+                            changed = true;
+                        }
+                        if let Some(b) = sd.banner {
+                            self.state.active_studio.banner = Some(b);
+                            changed = true;
+                        }
+                        if let Some(bl) = sd.ball {
+                            self.state.active_studio.ball = Some(bl);
+                            changed = true;
+                        }
+                        if let Some(h) = sd.hud {
+                            self.state.active_studio.hud = Some(h);
+                            changed = true;
+                        }
+                        if let Some(wid) = sd.workshop_map_id {
+                            self.state.active_studio.workshop_map_id = Some(wid);
+                            changed = true;
+                        }
+                        if sd.graphics_synced {
+                            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                let inferred = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                self.gfx_ini_dark_now = cfg.dark_lighting;
+                                self.gfx_inferred_preset = inferred.clone();
+                                self.state.active_graphics_preset = inferred;
+                                self.gfx_ini_readonly_now = ro;
+                                self.gfx_has_backup = bak;
+                                self.gfx_cfg = cfg;
+                                changed = true;
+                            }
+                        }
+                        if had_studio {
+                            self.sync_studio_from_active(false);
+                        }
+                    }
+                    if changed {
+                        self.bump_swaps_revision();
+                        self.save_state();
+                    }
+                    if success && !cosmetic_pairs.is_empty() {
+                        self.reset_cosmetic_after_swap(&cosmetic_pairs);
+                    }
+                    self.refresh_health_report();
+                }
+            }
+        }
+
+        // Global shortcuts & drag-and-drop routing (paused while startup intro plays)
+        if self.intro.is_none() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if self.crop_modal.is_some() {
+                    self.crop_modal = None;
+                } else if self.show_update_modal && !self.update_downloading {
+                    self.show_update_modal = false;
+                } else if self.show_reset_modal {
+                    self.show_reset_modal = false;
+                }
+            }
+            if !ctx.wants_keyboard_input()
+                && self.crop_modal.is_none()
+                && !self.show_reset_modal
+                && !self.show_update_modal
+                && !self.is_busy
+                && self.peek_next_undo_rec().is_some()
+                && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z))
+            {
+                self.undo_last_swap();
+            }
+            if self.crop_modal.is_none()
+                && !self.show_reset_modal
+                && !self.show_update_modal
+                && !self.is_busy
+            {
+                self.handle_dropped_files(ctx);
+            }
+        }
+
+        if self.last_proc_check.elapsed() > Duration::from_secs(2) {
+            self.rl_running = is_rocket_league_running();
+            self.last_proc_check = Instant::now();
+        }
+
+        let swap_cnt = self
+            .health_report
+            .as_ref()
+            .map(|r| r.total_bak_files.max(self.state.active_swaps.len()))
+            .unwrap_or(self.state.active_swaps.len());
+        let cooked_ok = Path::new(&self.cooked_dir).is_dir();
+
+        // Sharp OLED Black Terminal Sidebar
+        egui::SidePanel::left("main_sidebar")
+            .exact_width(188.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SIDEBAR)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(egui::Margin {
+                        left: 10.0,
+                        right: 10.0,
+                        top: 10.0,
+                        bottom: 10.0,
+                    }),
+            )
+            .show(ctx, |ui| {
+                // Crisp 1px vertical rule along right edge
+                let sr = ui.max_rect().expand2(Vec2::new(10.0, 10.0));
+                ui.painter().line_segment(
+                    [egui::pos2(sr.right(), sr.top()), egui::pos2(sr.right(), sr.bottom())],
+                    Stroke::new(1.0_f32, BORDER_SUBTLE),
+                );
+
+                // Compact single-line terminal status (window titlebar already displays app icon & name)
+                let (scol, slbl) = if self.rl_running {
+                    (LEMON, "RL OPEN")
+                } else if cooked_ok {
+                    (MINT, "READY")
+                } else {
+                    (CORAL, "NO DIR")
+                };
+                ui.horizontal(|sui| {
+                    sui.spacing_mut().item_spacing.x = 5.0;
+                    paint_dot(sui, scol, 2.5);
+                    sui.label(RichText::new(slbl).font(FontId::monospace(9.8)).color(scol));
+                });
+
+                ui.add_space(4.0);
+                let footer_h = 102.0;
+                let nav_h = (ui.available_height() - footer_h).max(200.0);
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), nav_h), Layout::top_down(Align::LEFT), |nui| {
+                    nui.spacing_mut().item_spacing.y = 1.0;
+
+                    sidebar_section_label(nui, "SWAP");
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Cosmetics, "COSMETICS", None) {
+                        self.active_tab = ActiveTab::Cosmetics;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Workshop, "WORKSHOP", None) {
+                        self.active_tab = ActiveTab::Workshop;
+                    }
+
+                    sidebar_section_label(nui, "STUDIO");
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Decals, "DECALS", None) {
+                        self.active_tab = ActiveTab::Decals;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::AvatarPfp, "AVATAR", None) {
+                        self.active_tab = ActiveTab::AvatarPfp;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Banner, "BANNER", None) {
+                        self.active_tab = ActiveTab::Banner;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::MatchBall, "BALL", None) {
+                        self.active_tab = ActiveTab::MatchBall;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::HudStudio, "BOOST HUD", None) {
+                        self.active_tab = ActiveTab::HudStudio;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Audio, "AUDIO", None) {
+                        self.active_tab = ActiveTab::Audio;
+                    }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::FlagsAndLoading, "FLAGS/LOAD", None) {
+                        self.active_tab = ActiveTab::FlagsAndLoading;
+                    }
+
+                    sidebar_section_label(nui, "SYSTEM");
+                    let gfx_badge = self
+                        .state
+                        .active_graphics_preset
+                        .as_deref()
+                        .or(self.gfx_inferred_preset.as_deref())
+                        .map(|lbl| {
+                            let short = if lbl.contains("DARK TEXTURES") {
+                                "DARK"
+                            } else if lbl.contains("DARK COMP") {
+                                "COMP"
+                            } else if lbl.contains("POTATO") {
+                                "FPS"
+                            } else if lbl.contains("PRO") {
+                                "PRO"
+                            } else if lbl.contains("ULTRA") {
+                                "4K"
+                            } else {
+                                "INI"
+                            };
+                            (short.to_string(), MINT)
+                        });
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Graphics, "GRAPHICS", gfx_badge) {
+                        if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                            self.gfx_ini_dark_now = cfg.dark_lighting;
+                            self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                            self.gfx_ini_readonly_now = ro;
+                            self.gfx_has_backup = bak;
+                        }
+                        self.active_tab = ActiveTab::Graphics;
+                    }
+                    let pr_badge = if !self.presets.is_empty() {
+                        Some((self.presets.len().to_string(), TEXT_SECONDARY))
+                    } else {
+                        None
+                    };
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Presets, "PRESETS", pr_badge) {
+                        self.active_tab = ActiveTab::Presets;
+                    }
+                    let bk_badge = if swap_cnt > 0 {
+                        Some((swap_cnt.to_string(), MINT))
+                    } else {
+                        None
+                    };
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Health, "BACKUPS", bk_badge) {
+                        self.refresh_health_report();
+                        self.active_tab = ActiveTab::Health;
+                    }
+                });
+
+                // Pinned Sharp Terminal Footer Controls
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |fui| {
+                    fui.spacing_mut().item_spacing.y = 5.0;
+                    let fw = fui.available_width();
+
+                    fui.horizontal(|hui| {
+                        let hw = ((fw - 6.0) * 0.5).max(66.0);
+                        if hui
+                            .add_sized([hw, 24.0], pill_button("HUB", TEXT_SECONDARY))
+                            .on_hover_text(format!("Open saved files:\n{}", get_swapper_hub_dir().display()))
+                            .clicked()
+                        {
+                            let _ = std::process::Command::new("explorer").arg(get_swapper_hub_dir()).spawn();
+                        }
+                        if hui
+                            .add_sized([hw, 24.0], pill_button("DIR", if cooked_ok { TEXT_SECONDARY } else { LEMON }))
+                            .on_hover_text(format!("Game folder:\n{}", self.cooked_dir))
+                            .clicked()
+                        {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                self.apply_cooked_dir(folder);
+                            }
+                        }
+                    });
+
+                    fui.horizontal(|hui| {
+                        let hw = ((fw - 6.0) * 0.5).max(66.0);
+                        let undo_tip = self
+                            .peek_next_undo_rec()
+                            .map(|r| format!("Undo: Restore {} (Ctrl+Z)", r.target_desc))
+                            .unwrap_or_else(|| "Nothing to undo (Ctrl+Z)".into());
+                        if hui
+                            .add_enabled(
+                                self.peek_next_undo_rec().is_some() && !self.is_busy,
+                                egui::Button::new(RichText::new("UNDO").font(FontId::monospace(10.5)).color(TEXT_SECONDARY))
+                                    .fill(BG_CARD)
+                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .rounding(Rounding::ZERO)
+                                    .min_size(Vec2::new(hw, 24.0)),
+                            )
+                            .on_hover_text(undo_tip)
+                            .clicked()
+                        {
+                            self.undo_last_swap();
+                        }
+                        let reset_lbl = if swap_cnt > 0 {
+                            format!("RST({})", swap_cnt)
+                        } else {
+                            "RESET".into()
+                        };
+                        if hui
+                            .add_sized(
+                                [hw, 24.0],
+                                pill_button(&reset_lbl, if swap_cnt > 0 { CORAL } else { TEXT_SECONDARY }),
+                            )
+                            .clicked()
+                        {
+                            self.show_reset_modal = true;
+                        }
+                    });
+
+                    if !self.rl_running && cooked_ok {
+                        let plat = infer_platform_from_cooked_dir(Path::new(&self.cooked_dir));
+                        let tip = format!(
+                            "Launch Rocket League ({})\nRight-click to toggle Steam -noeac ({})",
+                            plat.label(),
+                            if self.state.steam_no_eac { "ON" } else { "OFF" }
+                        );
+                        let btn = egui::Button::new(
+                            RichText::new("LAUNCH RL")
+                                .font(FontId::monospace(11.2))
+                                .color(MINT)
+                                .strong(),
+                        )
+                        .fill(Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 14))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 120)))
+                        .rounding(Rounding::ZERO)
+                        .min_size(Vec2::new(fw, 28.0));
+                        let lresp = fui.add(btn).on_hover_text(tip);
+                        if lresp.clicked() {
+                            match launch_rocket_league(
+                                Path::new(&self.cooked_dir),
+                                Some(plat),
+                                self.state.steam_no_eac,
+                            ) {
+                                Ok(msg) => {
+                                    self.status_is_error = false;
+                                    self.status_text = msg;
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_text = e;
+                                }
+                            }
+                        } else if lresp.secondary_clicked() {
+                            self.state.steam_no_eac = !self.state.steam_no_eac;
+                            self.save_state();
+                            self.status_is_error = false;
+                            self.status_text = format!(
+                                "Steam -noeac launch flag: {}",
+                                if self.state.steam_no_eac { "Enabled" } else { "Disabled" }
+                            );
+                        }
+                    } else if self.rl_running {
+                        let (r, _) = fui.allocate_exact_size(Vec2::new(fw, 28.0), Sense::hover());
+                        if fui.is_rect_visible(r) {
+                            fui.painter().rect_filled(
+                                r,
+                                Rounding::ZERO,
+                                Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 18),
+                            );
+                            fui.painter().rect_stroke(
+                                r,
+                                Rounding::ZERO,
+                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 120)),
+                            );
+                            fui.painter().text(
+                                r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "RL RUNNING",
+                                FontId::monospace(10.8),
+                                LEMON,
+                            );
+                        }
+                    }
+
+                    let (dr, _) = fui.allocate_exact_size(Vec2::new(fw, 4.0), Sense::hover());
+                    fui.painter().line_segment(
+                        [egui::pos2(dr.left(), dr.center().y), egui::pos2(dr.right(), dr.center().y)],
+                        Stroke::new(1.0_f32, BORDER_SUBTLE),
+                    );
+                });
+            });
+
+        // Slim Terminal Status Bar
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(24.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SIDEBAR)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(egui::Margin::symmetric(12.0, 4.0)),
+            )
+            .show(ctx, |ui| {
+                let sr = ui.max_rect().expand2(Vec2::new(12.0, 4.0));
+                ui.painter().line_segment(
+                    [egui::pos2(sr.left(), sr.top()), egui::pos2(sr.right(), sr.top())],
+                    Stroke::new(1.0_f32, BORDER_SUBTLE),
+                );
+                ui.horizontal(|ui| {
+                    let dot_col = if self.is_busy {
+                        WHITE_CTA_BG
+                    } else if self.status_is_error {
+                        CORAL
+                    } else {
+                        MINT
+                    };
+                    paint_dot(ui, dot_col, 2.5);
+                    let col = if self.status_is_error { CORAL } else { TEXT_SECONDARY };
+                    let w = (ui.available_width() - 290.0).max(80.0);
+                    ui.allocate_ui(Vec2::new(w, 16.0), |lui| {
+                        lui.add(egui::Label::new(RichText::new(&self.status_text).font(FontId::monospace(10.5)).color(col)).truncate());
+                    });
+                    let mut req_manual_upd = false;
+                    let mut req_open_upd = false;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        rui.label(
+                            RichText::new(if cooked_ok { "COOKED: OK" } else { "COOKED: NONE" })
+                                .font(FontId::monospace(10.0))
+                                .color(if cooked_ok { TEXT_MUTED } else { LEMON }),
+                        );
+                        rui.label(RichText::new("|").font(FontId::monospace(10.0)).color(BORDER_SUBTLE));
+                        if let Some(ref upd) = self.update_available {
+                            let lbl = format!("[UPD {}]", upd.tag_name);
+                            let resp = rui.add(
+                                egui::Label::new(RichText::new(lbl).font(FontId::monospace(10.0)).color(MINT))
+                                    .sense(Sense::click()),
+                            );
+                            if resp.hovered() {
+                                rui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.on_hover_text("Click to review and accept update").clicked() {
+                                req_open_upd = true;
+                            }
+                        } else {
+                            let lbl = if self.update_checking {
+                                format!("v{} [...]", CURRENT_APP_VERSION)
+                            } else {
+                                format!("v{} [UPD]", CURRENT_APP_VERSION)
+                            };
+                            let resp = rui.add(
+                                egui::Label::new(RichText::new(lbl).font(FontId::monospace(10.0)).color(TEXT_MUTED))
+                                    .sense(Sense::click()),
+                            );
+                            if resp.hovered() {
+                                rui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.on_hover_text("Check GitHub for updates").clicked() {
+                                req_manual_upd = true;
+                            }
+                        }
+                    });
+                    if req_open_upd {
+                        self.show_update_modal = true;
+                    } else if req_manual_upd {
+                        self.trigger_update_check(true);
+                    }
+                });
+            });
+
+        // Main Workspace Canvas (Pure OLED Black)
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::symmetric(14.0, 10.0)))
+            .show(ctx, |ui| {
+                ui.set_max_width(ui.available_width());
+                if !cooked_ok {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(CORAL.r(), CORAL.g(), CORAL.b(), 18))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(CORAL.r(), CORAL.g(), CORAL.b(), 110)))
+                        .rounding(Rounding::ZERO)
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |wui| {
+                            wui.horizontal(|hui| {
+                                hui.label(RichText::new("! COOKED FOLDER NOT FOUND").font(FontId::monospace(11.0)).color(CORAL));
+                                hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                    if rui.add(pill_button("CHOOSE DIR", TEXT_PRIMARY)).clicked() {
+                                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                            self.apply_cooked_dir(folder);
+                                        }
+                                    }
+                                    if rui.add(pill_button("AUTO-FIND", TEXT_SECONDARY)).clicked() {
+                                        if let Some(found) = detect_cooked_dir_checked() {
+                                            self.apply_cooked_dir(found);
+                                        } else {
+                                            self.status_is_error = true;
+                                            self.status_text = "Could not find Rocket League automatically — pick the folder manually.".into();
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(8.0);
+                } else if self.rl_running {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 14))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 100)))
+                        .rounding(Rounding::ZERO)
+                        .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                        .show(ui, |wui| {
+                            wui.label(
+                                RichText::new("! CLOSE ROCKET LEAGUE BEFORE APPLYING FILE CHANGES")
+                                    .font(FontId::monospace(10.8))
+                                    .color(LEMON),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
+                match self.active_tab {
+                    ActiveTab::Cosmetics => self.render_cosmetics_view(ui),
+                    ActiveTab::Workshop => self.render_workshop_maps_studio(ctx, ui),
+                    ActiveTab::Graphics => self.render_graphics_ini_tab(ui),
+                    ActiveTab::Decals => self.render_custom_decal_studio(ctx, ui),
+                    ActiveTab::AvatarPfp => self.render_custom_pfp_studio(ctx, ui),
+                    ActiveTab::Banner => self.render_custom_banner_studio(ctx, ui),
+                    ActiveTab::MatchBall => self.render_custom_ball_studio(ctx, ui),
+                    ActiveTab::HudStudio => self.render_custom_hud_studio(ctx, ui),
+                    ActiveTab::Audio => self.render_audio_swapper_tab(ui),
+                    ActiveTab::FlagsAndLoading => self.render_flags_and_loading_studio(ctx, ui),
+                    ActiveTab::Presets => self.render_presets_tab(ui),
+                    ActiveTab::Health => self.render_active_health_tab(ui),
+                }
+            });
+
+        if self.intro.is_none() {
+            if self.show_reset_modal {
+                self.render_reset_modal(ctx);
+            }
+            if self.show_update_modal {
+                self.render_update_modal(ctx);
+            }
+            if self.crop_modal.is_some() {
+                self.render_image_crop_modal(ctx);
+            }
+        }
+        if let Some(ref mut intro) = self.intro {
+            if !intro.render(ctx) {
+                self.intro = None;
+                if let Some(icon) = build_app_logo_icon_data() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
+                }
+            }
+        }
+
+        self.handle_env_screenshot(ctx);
+    }
+}
+
+impl RLSwapperGui {
+    fn handle_env_screenshot(&mut self, ctx: &egui::Context) {
+        let Some((dir, pfx, idx, phase)) = self.snap_state.clone() else {
+            return;
+        };
+        let shots: [(&str, ActiveTab, bool, Option<CropTarget>); 14] = [
+            ("body", ActiveTab::Cosmetics, false, None),
+            ("workshop", ActiveTab::Workshop, false, None),
+            ("graphics", ActiveTab::Graphics, false, None),
+            ("decal_3d", ActiveTab::Decals, false, None),
+            ("pfp", ActiveTab::AvatarPfp, false, None),
+            ("banner", ActiveTab::Banner, false, None),
+            ("ball", ActiveTab::MatchBall, false, None),
+            ("hud", ActiveTab::HudStudio, false, None),
+            ("flags_loading", ActiveTab::FlagsAndLoading, false, None),
+            ("presets", ActiveTab::Presets, false, None),
+            ("health", ActiveTab::Health, false, None),
+            ("reset_modal", ActiveTab::Cosmetics, true, None),
+            ("crop_pfp", ActiveTab::AvatarPfp, false, Some(CropTarget::Pfp)),
+            ("crop_loading_16x9", ActiveTab::FlagsAndLoading, false, Some(CropTarget::LoadingScreen)),
+        ];
+        let mut saved_now = false;
+        ctx.input(|i| {
+            for ev in &i.events {
+                if let egui::Event::Screenshot { image, .. } = ev {
+                    let _ = fs::create_dir_all(&dir);
+                    if let Some((name, _, _, _)) = shots.get(idx) {
+                        let [w, h] = image.size;
+                        if let Some(rgba) = RgbaImage::from_raw(w as u32, h as u32, image.as_raw().to_vec()) {
+                            let _ = rgba.save(dir.join(format!("{}_{}.png", pfx, name)));
+                        }
+                    }
+                    saved_now = true;
+                }
+            }
+        });
+        let mut next_open_crop: Option<CropTarget> = None;
+        if let Some(ref mut st) = self.snap_state {
+            if saved_now {
+                if st.2 + 1 >= shots.len() {
+                    self.show_reset_modal = false;
+                    self.crop_modal = None;
+                    self.snap_state = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    st.2 += 1;
+                    st.3 = 0;
+                    self.active_tab = shots[st.2].1;
+                    self.show_reset_modal = shots[st.2].2;
+                    next_open_crop = shots[st.2].3;
+                    if next_open_crop.is_none() {
+                        self.crop_modal = None;
+                    }
+                }
+            } else if phase < 6 {
+                st.3 = phase + 1;
+                self.active_tab = shots[idx].1;
+                self.show_reset_modal = shots[idx].2;
+                if let Some(ct) = shots[idx].3 {
+                    if self.crop_modal.as_ref().map(|m| m.target) != Some(ct) {
+                        next_open_crop = Some(ct);
+                    }
+                }
+            } else if phase == 6 {
+                st.3 = 7;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            }
+            ctx.request_repaint();
+        }
+        if let Some(ct) = next_open_crop {
+            let sample = RgbaImage::from_fn(640, 360, |x, y| {
+                let r = ((x as f32 / 640.0) * 210.0) as u8;
+                let g = ((y as f32 / 360.0) * 190.0) as u8;
+                image::Rgba([r.saturating_add(30), g.saturating_add(35), 140, 255])
+            });
+            self.open_image_cropper(ctx, ct, None, sample, "sample_16x9.png".into());
+        }
+    }
+
+}
+
+fn build_app_logo_icon_data() -> Option<egui::IconData> {
+    let logo_bytes = include_bytes!("../../../assets/logo.png");
+    make_rounded_icon_rgba(logo_bytes, 128).map(|rounded_rgba| egui::IconData {
+        rgba: rounded_rgba.into_raw(),
+        width: 128,
+        height: 128,
+    })
+}
+
+fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("RL Swapper")
+        .with_inner_size([1180.0, 740.0])
+        .with_min_inner_size([920.0, 580.0]);
+
+    let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
+    if is_snap_mode {
+        if let Some(icon) = build_app_logo_icon_data() {
+            viewport = viewport.with_icon(Arc::new(icon));
+        }
+    } else {
+        // Hide the top-left titlebar logo until the startup bird intro finishes gliding into place
+        viewport = viewport.with_icon(Arc::new(egui::IconData {
+            rgba: vec![0u8; 16 * 16 * 4],
+            width: 16,
+            height: 16,
+        }));
+    }
+
+    eframe::run_native(
+        "RL Swapper",
+        eframe::NativeOptions { viewport, ..Default::default() },
+        Box::new(|cc| Ok(Box::new(RLSwapperGui::new(cc)))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn ordered_slots_and_catalog_coverage() {
+        let items = load_catalog_items(None);
+        let mut by_slot: HashMap<String, Vec<CatalogItem>> = HashMap::new();
+        for it in items {
+            by_slot.entry(it.slot.clone()).or_default().push(it);
+        }
+        assert_eq!(ORDERED_SLOTS.len(), 12);
+        for &slot in ORDERED_SLOTS {
+            let cnt = by_slot.get(slot).map(|v| v.len()).unwrap_or(0);
+            assert!(cnt > 0, "Slot '{}' must have embedded items", slot);
+        }
+        // Every Body item must resolve cleanly into one of the 6 hitboxes
+        let bodies = &by_slot["Body"];
+        let mut seen_hb = HashSet::new();
+        for b in bodies {
+            seen_hb.insert(body_hitbox_for_item(&b.product, &b.asset_package).label());
+        }
+        assert_eq!(seen_hb.len(), 6, "All 6 hitboxes must appear across Body catalog");
+    }
+
+    #[test]
+    fn cosmetic_filtering_hitbox_search_and_swapped_only() {
+        let dir = std::env::temp_dir().join("rl_gui_test_cosmetic_filter");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let oct = CatalogItem {
+            id: 1,
+            product: "Octane".into(),
+            slot: "Body".into(),
+            asset_package: "Body_Octane_SF.upk".into(),
+            asset_path: "Body_Octane.Body_Octane".into(),
+            quality: "Common".into(),
+        };
+        let fen = CatalogItem {
+            id: 2,
+            product: "Fennec".into(),
+            slot: "Body".into(),
+            asset_package: "body_grain_SF.upk".into(),
+            asset_path: "body_grain.body_grain".into(),
+            quality: "Import".into(),
+        };
+        let merc = CatalogItem {
+            id: 3,
+            product: "Merc".into(),
+            slot: "Body".into(),
+            asset_package: "Body_Vanquish_SF.upk".into(),
+            asset_path: "Body_Vanquish.Body_Vanquish".into(),
+            quality: "Common".into(),
+        };
+        let list = vec![oct.clone(), fen, merc];
+
+        // Hitbox filter Octane -> Octane + Fennec
+        let mut active = HashMap::new();
+        let hb_oct = filter_cosmetic_indices(&list, "", Some(CarHitbox::Octane), false, &active, &dir);
+        assert_eq!(hb_oct, vec![0, 1]);
+
+        // Search filter matches package or name
+        let search_grain = filter_cosmetic_indices(&list, "grain", None, false, &active, &dir);
+        assert_eq!(search_grain, vec![1]);
+
+        // Swapped-only via active_swaps
+        active.insert(
+            "body_octane_sf.upk".into(),
+            ActiveSwapRecord {
+                target_pkg: "Body_Octane_SF.upk".into(),
+                donor_desc: "Fennec".into(),
+                target_desc: "Octane".into(),
+                kind: "ITEM".into(),
+                slot: "Body".into(),
+                donor_pkg: "body_grain_SF.upk".into(),
+                donor_asset_path: String::new(),
+                target_asset_path: String::new(),
+                paint_hex: None,
+                paint_name: None,
+                strip_paint: false,
+                ..Default::default()
+            },
+        );
+        let sw_idxs = filter_cosmetic_indices(&list, "", None, true, &active, &dir);
+        assert_eq!(sw_idxs, vec![0]);
+
+        // Swapped-only via .bak disk detection (even without active_swaps)
+        active.clear();
+        fs::write(dir.join("Body_Vanquish_SF.upk.bak"), b"bak").unwrap();
+        let bak_idxs = filter_cosmetic_indices(&list, "", None, true, &active, &dir);
+        assert_eq!(bak_idxs, vec![2]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fifo_eviction_and_paint_specs() {
+        let mut map = HashMap::new();
+        let mut order = VecDeque::new();
+        for i in 0..5 {
+            evict_fifo_insert(&mut map, &mut order, 3, format!("k{}", i), i);
+        }
+        assert_eq!(map.len(), 3);
+        assert!(!map.contains_key("k0"));
+        assert!(!map.contains_key("k1"));
+        assert!(map.contains_key("k2"));
+        assert!(map.contains_key("k3"));
+        assert!(map.contains_key("k4"));
+
+        let paints = official_paints();
+        assert_eq!(paints.len(), 18);
+        let c = PaintColorSpec::from_custom_hex("#00ffd5");
+        assert_eq!(c.hex_srgb, "#00FFD5");
+        assert_eq!(c.rgb8(), [0x00, 0xFF, 0xD5]);
+    }
+
+    #[test]
+    fn workshop_filtering_sorting_and_counts() {
+        let ws_items = vec![
+            OnlineWorkshopItem {
+                name: "Neon Rings".into(),
+                source: "Lethamyr".into(),
+                download_url: "https://example.com/1.zip".into(),
+                thumb_url: None,
+                direct_download: true,
+                short_desc: "Hard dribble".into(),
+                downloads: 500,
+                likes: 20,
+            },
+            OnlineWorkshopItem {
+                name: "Aim Training".into(),
+                source: "Steam Workshop".into(),
+                download_url: "https://steamcommunity.com/sharedfiles/filedetails/?id=1".into(),
+                thumb_url: None,
+                direct_download: false,
+                short_desc: "Coco aim map".into(),
+                downloads: 90000,
+                likes: 1200,
+            },
+            OnlineWorkshopItem {
+                name: "Bakkes Dribble".into(),
+                source: "BakkesPlugins".into(),
+                download_url: "https://example.com/3.zip".into(),
+                thumb_url: None,
+                direct_download: true,
+                short_desc: "Challenge".into(),
+                downloads: 4200,
+                likes: 85,
+            },
+        ];
+        // Sort by Most Downloaded
+        let by_dl = filter_sort_workshop_indices(&ws_items, "", false, 0, 1);
+        assert_eq!(by_dl, vec![1, 2, 0]);
+        // Sort A-Z + 1-click only
+        let az_dir = filter_sort_workshop_indices(&ws_items, "", true, 0, 2);
+        assert_eq!(az_dir, vec![2, 0]);
+        // Filter source BakkesPlugins
+        let bp = filter_sort_workshop_indices(&ws_items, "", false, 1, 0);
+        assert_eq!(bp, vec![2]);
+        assert_eq!(fmt_compact_count(950), "950");
+        assert_eq!(fmt_compact_count(12500), "12.5k");
+        assert_eq!(fmt_compact_count(2_300_000), "2.3M");
+    }
+
+    #[test]
+    fn dropped_file_classifier_and_preset_json_roundtrip() {
+        let dir = std::env::temp_dir().join("rl_gui_test_drops");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let udk = dir.join("map.udk");
+        fs::write(&udk, b"udk").unwrap();
+        assert_eq!(classify_dropped_file(&udk), DroppedFileKind::WorkshopMap);
+
+        let png = dir.join("skin.png");
+        fs::write(&png, b"png").unwrap();
+        assert_eq!(classify_dropped_file(&png), DroppedFileKind::ImageAsset);
+
+        // Workshop zip containing a .udk entry vs AlphaConsole decal zip
+        let ws_zip_p = dir.join("ws.zip");
+        {
+            let mut z = zip::ZipWriter::new(fs::File::create(&ws_zip_p).unwrap());
+            z.start_file("Course/Map_P.udk", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"data").unwrap();
+            z.finish().unwrap();
+        }
+        assert_eq!(classify_dropped_file(&ws_zip_p), DroppedFileKind::WorkshopMap);
+
+        let ac_zip_p = dir.join("ac.zip");
+        {
+            let mut z = zip::ZipWriter::new(fs::File::create(&ac_zip_p).unwrap());
+            z.start_file("MyDecal/MyDecal.json", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"{}").unwrap();
+            z.finish().unwrap();
+        }
+        assert_eq!(classify_dropped_file(&ac_zip_p), DroppedFileKind::DecalOrBallPack);
+
+        let preset = LoadoutPreset {
+            name: "Main Octane".into(),
+            created_at: "2026-11-17 09:40".into(),
+            item_swaps: vec![],
+            custom_decal: None,
+            custom_pfp: None,
+            custom_banner: None,
+            custom_ball: None,
+            custom_hud: None,
+            workshop_map_id: Some("rings_map".into()),
+            graphics_cfg: Some(GraphicsPresetId::DarkTextures.config()),
+        };
+        let pr_path = dir.join("preset.json");
+        fs::write(&pr_path, serde_json::to_string_pretty(&preset).unwrap()).unwrap();
+        assert_eq!(classify_dropped_file(&pr_path), DroppedFileKind::PresetJson);
+
+        let rlpack_path = dir.join("main_octane.rlpack");
+        export_rlpack_file(&preset, &rlpack_path).expect("Export .rlpack");
+        assert_eq!(classify_dropped_file(&rlpack_path), DroppedFileKind::PresetJson);
+        let imported_pack = import_rlpack_or_json_file(&rlpack_path).expect("Import .rlpack");
+        assert_eq!(imported_pack.name, "Main Octane");
+        assert!(imported_pack.graphics_cfg.is_some());
+
+        let ac_json = dir.join("decal.json");
+        fs::write(&ac_json, r#"{"Decal":{"BodyID":23}}"#).unwrap();
+        assert_eq!(classify_dropped_file(&ac_json), DroppedFileKind::DecalOrBallPack);
+
+        let txt = dir.join("notes.txt");
+        fs::write(&txt, b"hello").unwrap();
+        assert_eq!(classify_dropped_file(&txt), DroppedFileKind::Unsupported);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn make_test_gui(dir: &Path) -> RLSwapperGui {
+        let catalog = load_catalog_items(None);
+        let mut items_by_slot: HashMap<String, Vec<CatalogItem>> = HashMap::new();
+        for it in catalog {
+            if !it.slot.is_empty() {
+                items_by_slot.entry(it.slot.clone()).or_default().push(it);
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let (icon_job_tx, _) = mpsc::channel();
+        let (ws_thumb_tx, _) = mpsc::channel();
+        let loading_targets = Vec::new();
+        RLSwapperGui {
+            cooked_dir: dir.to_string_lossy().to_string(),
+            state: AppPersistentState::default(),
+            active_tab: ActiveTab::Cosmetics,
+            active_slot_idx: 1, // Decal (3300+ items)
+            items_by_slot,
+            avatar_borders: Vec::new(),
+            player_banners: Vec::new(),
+            paints: official_paints(),
+            selected_paint_idx: Some(0), // Titanium White
+            custom_hex_color: [0, 229, 255],
+            use_custom_hex: false,
+            strip_owned_paint: false,
+            second_paint_enabled: false,
+            second_channel_idx: 0,
+            second_paint_idx: None,
+            second_use_custom_hex: false,
+            second_custom_hex_color: [255, 80, 120],
+            paint_glow_scale: 1.0,
+            color_profile_cache: HashMap::new(),
+            pending_color_profiles: HashSet::new(),
+            cooked_dir_gen: 1,
+            last_want_pkg: String::new(),
+            intro: None,
+            want_search: "z".into(),
+            have_search: "w".into(),
+            selected_want_idx: 0,
+            selected_have_idx: 0,
+            body_hitbox_filter: None,
+            cosmetic_swapped_only: false,
+            cache_slot_key: (String::new(), None, "\x01".into()),
+            cached_want_idxs: Vec::new(),
+            cache_have_key: (String::new(), None, "\x01".into(), false, 0),
+            cached_have_idxs: Vec::new(),
+            egui_ctx: None,
+            icon_mgr: Arc::new(IconCacheManager::new()),
+            icon_job_tx,
+            tx,
+            rx,
+            gpu_icons: HashMap::new(),
+            gpu_icon_order: VecDeque::new(),
+            pending_icons: HashSet::new(),
+            is_busy: false,
+            status_text: String::new(),
+            status_is_error: false,
+            decal_car_label: "Octane",
+            decal_filter_car_only: true,
+            decal_target_idx: 0,
+            decal_target_search: String::new(),
+            cache_decal_key: None,
+            cached_decal_idxs: Vec::new(),
+            ac_decal_packs: Vec::new(),
+            ac_decal_idx: 0,
+            decal_diffuse_base_img: None,
+            decal_custom_img: None,
+            decal_mask_img: None,
+            decal_custom_path: String::new(),
+            decal_primary_rgb: [30, 64, 175],
+            decal_accent_rgb: [56, 189, 248],
+            decal_preview_tex: None,
+            decal_preview_dirty: true,
+            decal_initialized: false,
+            decal_3d_mode: true,
+            decal_yaw: 36.0,
+            decal_pitch: 18.0,
+            decal_zoom: 1.05,
+            decal_meshes: HashMap::new(),
+            decal_finish_override: None,
+            decal_cover_glass: false,
+            decal_sticker_view: StickerProjectionView::Top,
+            decal_sticker_mirror: true,
+            decal_show_advanced: false,
+            pfp_border_idx: 0,
+            pfp_search: String::new(),
+            cache_pfp_q: None,
+            cached_pfp_idxs: Vec::new(),
+            pfp_custom_img: None,
+            pfp_composited_img: None,
+            pfp_custom_path: String::new(),
+            pfp_source_path: None,
+            pfp_preview_tex: None,
+            pfp_preview_pkg: None,
+            pfp_preview_dirty: true,
+            banner_target_idx: 0,
+            banner_search: String::new(),
+            cache_banner_q: None,
+            cached_banner_idxs: Vec::new(),
+            banner_custom_img: None,
+            banner_custom_path: String::new(),
+            banner_source_path: None,
+            banner_player_name: String::new(),
+            banner_bake_name: false,
+            banner_preview_tex: None,
+            banner_preview_dirty: true,
+            banner_initialized: false,
+            ac_ball_packs: Vec::new(),
+            ac_ball_idx: 0,
+            ball_custom_img: None,
+            ball_normal_img: None,
+            ball_mask_img: None,
+            ball_custom_path: String::new(),
+            ball_orb_tex: None,
+            ball_norm_tex: None,
+            ball_mask_tex: None,
+            ball_orb_dirty: true,
+            ball_initialized: false,
+            ball_include_mutators: true,
+            ball_show_advanced: false,
+            hud_cfg: HudStudioConfig::default(),
+            hud_preview_tex: None,
+            hud_preview_dirty: true,
+            fl_loading_mode: false,
+            flag_target_idx: 0,
+            flag_search: String::new(),
+            flag_custom_img: None,
+            flag_custom_label: String::new(),
+            flag_source_path: None,
+            flag_preview_tex: None,
+            flag_preview_dirty: true,
+            loading_targets,
+            loading_target_idx: 0,
+            loading_custom_img: None,
+            loading_custom_label: "Neon Synth Sunset (Built-in)".into(),
+            loading_source_path: None,
+            loading_preview_tex: None,
+            loading_preview_dirty: true,
+            gfx_selected_preset: GraphicsPresetId::DarkTextures,
+            gfx_cfg: GraphicsPresetId::DarkTextures.config(),
+            gfx_lock_readonly: true,
+            gfx_ini_readonly_now: false,
+            gfx_ini_dark_now: false,
+            gfx_inferred_preset: None,
+            gfx_has_backup: false,
+            gfx_keep_res_on_import: true,
+            gfx_show_diff: false,
+            audio_cat_idx: 0,
+            audio_donor_search: String::new(),
+            audio_target_search: String::new(),
+            audio_donor_idx: 0,
+            audio_target_idx: 0,
+            crop_modal: None,
+            workshop_library: Vec::new(),
+            workshop_selected_idx: 0,
+            workshop_selected_online_idx: None,
+            workshop_local_thumb: (String::new(), None),
+            workshop_missing_deps: Vec::new(),
+            workshop_online_items: Vec::new(),
+            workshop_online_loading: false,
+            workshop_online_attempted: false,
+            workshop_online_search: String::new(),
+            workshop_direct_only: false,
+            workshop_source_filter: 0,
+            workshop_sort_mode: 0,
+            cache_ws_key: (String::new(), false, 0, 0, usize::MAX),
+            cached_ws_idxs: Vec::new(),
+            workshop_online_thumbs: HashMap::new(),
+            ws_thumb_order: VecDeque::new(),
+            workshop_online_pending_thumbs: HashSet::new(),
+            workshop_online_failed_thumbs: HashSet::new(),
+            ws_thumb_tx,
+            workshop_dl_progress: None,
+            ws_show_advanced: false,
+            presets: Vec::new(),
+            new_preset_name: String::new(),
+            preset_clean_apply: true,
+            health_report: None,
+            swaps_revision: 1,
+            show_reset_modal: false,
+            update_checking: false,
+            update_available: None,
+            show_update_modal: false,
+            update_downloading: false,
+            update_dl_progress: None,
+            update_error: None,
+            rl_running: false,
+            last_proc_check: Instant::now(),
+            dwm_blackout_applied: true,
+            snap_state: None,
+        }
+    }
+
+    #[test]
+    fn slot_switch_with_active_search_never_panics_and_post_swap_resets_paint_and_search() {
+        let dir = std::env::temp_dir().join("rl_gui_test_slot_switch_and_reset");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut app = make_test_gui(&dir);
+
+        // 1. Reproduce exact crash setup: search in huge slot (Decal, len > 3000) -> high raw indices
+        app.sync_cosmetic_caches();
+        assert!(app.cached_want_idxs.iter().any(|&idx| idx > 200));
+
+        // 2. Switch immediately to smallest slot (Paint Finish, index 8, ~153 items)
+        let pf_idx = ORDERED_SLOTS.iter().position(|&s| s == "Paint Finish").unwrap();
+        app.switch_cosmetic_slot(pf_idx);
+        assert!(app.want_search.is_empty());
+        assert!(app.have_search.is_empty());
+        let pf_len = app.items_by_slot["Paint Finish"].len();
+        assert!(app.cached_want_idxs.iter().all(|&i| i < pf_len));
+        assert!(app.cached_have_idxs.iter().all(|&i| i < pf_len));
+
+        // 3. Test post-swap reset: switches Paint back to Default & resets search bars cleanly
+        app.switch_cosmetic_slot(0); // Body
+        app.want_search = "Fennec".into();
+        app.have_search = "Octane".into();
+        app.selected_paint_idx = Some(3);
+        app.use_custom_hex = true;
+        app.reset_cosmetic_after_swap(&[("body_grain_SF.upk".into(), "Body_Octane_SF.upk".into())]);
+        assert_eq!(app.selected_paint_idx, None);
+        assert!(!app.use_custom_hex);
+        assert!(app.want_search.is_empty());
+        assert!(app.have_search.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicking_exact_item_text_selects_row_via_egui() {
+        let ctx = egui::Context::default();
+        let run_frame = |events: Vec<egui::Event>, time: f64| -> (egui::Rect, (bool, bool)) {
+            let mut row_rect = egui::Rect::NOTHING;
+            let mut res = (false, false);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 200.0))),
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let top_before = ui.cursor().min;
+                    let avail = ui.available_width();
+                    res = minimal_row_ex(ui, false, 44.0, None, 32.0, "Titanium White Octane", Some(("MINT", MINT)));
+                    row_rect = egui::Rect::from_min_size(top_before, egui::vec2(avail, 44.0));
+                });
+            });
+            (row_rect, res)
+        };
+
+        let (row_rect, res0) = run_frame(vec![], 0.0);
+        assert_eq!(res0, (false, false));
+        let text_pt = egui::pos2(row_rect.left() + 62.0, row_rect.center().y);
+
+        let _ = run_frame(
+            vec![
+                egui::Event::PointerMoved(text_pt),
+                egui::Event::PointerButton {
+                    pos: text_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.05,
+        );
+        let (_, res2) = run_frame(
+            vec![
+                egui::Event::PointerMoved(text_pt),
+                egui::Event::PointerButton {
+                    pos: text_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.10,
+        );
+        assert!(res2.0, "clicking exact item text inside minimal_row_ex must select the row");
+    }
+
+    #[test]
+    fn presets_save_and_restore_custom_studio_decal_pfp_banner_ball() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join("rl_gui_test_studio_preset");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let make_img = |w: u32, h: u32, rgba: [u8; 4]| -> RgbaImage {
+            RgbaImage::from_pixel(w, h, image::Rgba(rgba))
+        };
+
+        let tmp_files = [
+            "test_preset_decal_skin.png",
+            "test_preset_decal_base.png",
+            "test_preset_decal_mask.png",
+            "test_preset_pfp.png",
+            "test_preset_banner.png",
+            "test_preset_ball_diff.png",
+            "test_preset_ball_norm.png",
+            "test_preset_ball_mask.png",
+        ];
+
+        let mut app = make_test_gui(&dir);
+        app.state.active_studio = ActiveStudioState {
+            decal: Some(ActiveCustomDecalRef {
+                name: "RLCS Custom".into(),
+                target_pkg: "Skin_Octane_Flames_SF.upk".into(),
+                target_desc: "Flames".into(),
+                target_asset_path: "Skin_Octane_Flames.Body_Octane_Flames".into(),
+                preferred_donor_pkg: None,
+                skin_file: save_studio_png_file(tmp_files[0], &make_img(16, 16, [255, 20, 40, 255]), 1024),
+                diffuse_base_file: save_studio_png_file(tmp_files[1], &make_img(16, 16, [20, 20, 30, 255]), 1024),
+                mask_file: save_studio_png_file(tmp_files[2], &make_img(16, 16, [0, 255, 0, 255]), 1024),
+                finish_id: Some("anodized".into()),
+                cover_glass: true,
+            }),
+            pfp: Some(ActiveCustomPfpRef {
+                border_pkg: "AvatarBorder_Season1_SF.upk".into(),
+                border_desc: "Season 1 Border".into(),
+                image_file: save_studio_png_file(tmp_files[3], &make_img(24, 24, [10, 200, 255, 255]), 512).unwrap(),
+            }),
+            banner: Some(ActiveCustomBannerRef {
+                banner_pkg: "PlayerBanner_RLCS_SF.upk".into(),
+                banner_desc: "RLCS Banner".into(),
+                image_file: save_studio_png_file(tmp_files[4], &make_img(42, 10, [250, 180, 0, 255]), 840).unwrap(),
+                player_name: "ProPlayer".into(),
+                bake_name: true,
+            }),
+            ball: Some(ActiveCustomBallRef {
+                name: "Gold Orb".into(),
+                diffuse_file: save_studio_png_file(tmp_files[5], &make_img(32, 32, [255, 215, 0, 255]), 1024).unwrap(),
+                normal_file: save_studio_png_file(tmp_files[6], &make_img(16, 16, [128, 128, 255, 255]), 1024),
+                mask_file: save_studio_png_file(tmp_files[7], &make_img(16, 16, [255, 255, 255, 255]), 1024),
+                include_mutators: true,
+            }),
+            hud: None,
+            workshop_map_id: Some("leth_rings".into()),
+        };
+
+        let built = app.build_preset_from_active("Full Custom Loadout");
+        let summary = format_preset_summary(&built);
+        assert!(summary.contains("Decal: Flames"));
+        assert!(summary.contains("PFP: Season 1 Border"));
+        assert!(summary.contains("Banner: RLCS Banner"));
+        assert!(summary.contains("Custom Ball"));
+        assert!(summary.contains("Workshop"));
+
+        let json = serde_json::to_string(&built).unwrap();
+        let loaded: LoadoutPreset = serde_json::from_str(&json).unwrap();
+
+        let dec = loaded.custom_decal.as_ref().unwrap();
+        assert_eq!(dec.name, "RLCS Custom");
+        assert_eq!(decode_b64_png_to_rgba(dec.skin_png_b64.as_ref().unwrap()).unwrap().dimensions(), (16, 16));
+        assert_eq!(decode_b64_png_to_rgba(dec.diffuse_base_png_b64.as_ref().unwrap()).unwrap().dimensions(), (16, 16));
+        assert_eq!(decode_b64_png_to_rgba(dec.mask_png_b64.as_ref().unwrap()).unwrap().dimensions(), (16, 16));
+
+        let pfp = loaded.custom_pfp.as_ref().unwrap();
+        assert_eq!(pfp.border_pkg, "AvatarBorder_Season1_SF.upk");
+        assert_eq!(decode_b64_png_to_rgba(&pfp.image_png_b64).unwrap().dimensions(), (24, 24));
+
+        let ban = loaded.custom_banner.as_ref().unwrap();
+        assert_eq!(ban.player_name, "ProPlayer");
+        assert!(ban.bake_name);
+        assert_eq!(decode_b64_png_to_rgba(&ban.image_png_b64).unwrap().dimensions(), (42, 10));
+
+        let ball = loaded.custom_ball.as_ref().unwrap();
+        assert_eq!(ball.name, "Gold Orb");
+        assert_eq!(decode_b64_png_to_rgba(&ball.diffuse_png_b64).unwrap().dimensions(), (32, 32));
+        assert_eq!(decode_b64_png_to_rgba(ball.normal_png_b64.as_ref().unwrap()).unwrap().dimensions(), (16, 16));
+        assert_eq!(decode_b64_png_to_rgba(ball.mask_png_b64.as_ref().unwrap()).unwrap().dimensions(), (16, 16));
+
+        assert_eq!(loaded.workshop_map_id.as_deref(), Some("leth_rings"));
+
+        for f in tmp_files {
+            let _ = fs::remove_file(active_studio_dir().join(f));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    static TEST_HUB_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn sync_studio_from_active_reloads_and_resets_studio_widgets() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join("rl_gui_test_sync_studio");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let test_files = ["test_sync_decal.png", "test_sync_pfp.png", "test_sync_banner.png", "test_sync_ball.png"];
+        let px = RgbaImage::from_pixel(32, 32, image::Rgba([50, 140, 240, 255]));
+        let mut app = make_test_gui(&dir);
+        app.state.active_studio = ActiveStudioState {
+            decal: Some(ActiveCustomDecalRef {
+                name: "Synced Decal".into(),
+                target_pkg: "Skin_Octane_Stripes_SF.upk".into(),
+                target_desc: "Octane: Stripes".into(),
+                target_asset_path: String::new(),
+                preferred_donor_pkg: None,
+                skin_file: save_studio_png_file(test_files[0], &px, 512),
+                diffuse_base_file: None,
+                mask_file: None,
+                finish_id: None,
+                cover_glass: false,
+            }),
+            pfp: Some(ActiveCustomPfpRef {
+                border_pkg: "AvatarBorder_Default_SF.upk".into(),
+                border_desc: "Default".into(),
+                image_file: save_studio_png_file(test_files[1], &px, 512).unwrap(),
+            }),
+            banner: Some(ActiveCustomBannerRef {
+                banner_pkg: "PlayerBanner_RLCS_SF.upk".into(),
+                banner_desc: "RLCS".into(),
+                image_file: save_studio_png_file(test_files[2], &RgbaImage::from_pixel(84, 20, image::Rgba([20, 20, 20, 255])), 840).unwrap(),
+                player_name: "c1ya".into(),
+                bake_name: true,
+            }),
+            ball: Some(ActiveCustomBallRef {
+                name: "Synced Ball".into(),
+                diffuse_file: save_studio_png_file(test_files[3], &px, 512).unwrap(),
+                normal_file: None,
+                mask_file: None,
+                include_mutators: false,
+            }),
+            hud: None,
+            workshop_map_id: None,
+        };
+
+        app.sync_studio_from_active(false);
+        assert!(app.decal_initialized && app.decal_custom_img.is_some());
+        assert_eq!(app.decal_custom_path, "Synced Decal (Active)");
+        assert!(app.pfp_custom_img.is_some());
+        assert_eq!(app.pfp_custom_path, "Active: Default");
+        assert!(app.banner_initialized && app.banner_bake_name);
+        assert_eq!(app.banner_player_name, "c1ya");
+        assert!(app.ball_initialized && app.ball_custom_img.is_some());
+        assert_eq!(app.ball_custom_path, "Synced Ball (Active)");
+
+        app.state.active_studio = ActiveStudioState::default();
+        app.sync_studio_from_active(true);
+        assert!(!app.decal_initialized);
+        assert!(app.pfp_custom_img.is_none());
+        assert!(!app.banner_initialized);
+        assert!(!app.ball_initialized);
+
+        for f in test_files {
+            let _ = fs::remove_file(active_studio_dir().join(f));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crop_target_and_apply_crop_result_produce_exact_aspect_assets() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join("rl_gui_test_crop_apply");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let src = RgbaImage::from_pixel(1920, 1080, image::Rgba([100, 180, 250, 255]));
+        let (_, _, rw_p, _) = compute_crop_rect(src.width(), src.height(), CropTarget::Pfp.aspect(), 1.5, 0.25, -0.25);
+        let (pw, ph) = CropTarget::Pfp.output_dims(rw_p);
+        let pfp_cut = crop_and_resize_rgba(&src, CropTarget::Pfp.aspect(), 1.5, 0.25, -0.25, pw, ph);
+        assert_eq!(pfp_cut.dimensions().0, pfp_cut.dimensions().1);
+        assert!((128..=512).contains(&pfp_cut.dimensions().0));
+
+        let (_, _, rw_b, _) = compute_crop_rect(src.width(), src.height(), CropTarget::Banner.aspect(), 1.0, 0.0, 0.0);
+        let (bw, bh) = CropTarget::Banner.output_dims(rw_b);
+        assert_eq!((bw, bh), (840, 200));
+        let ban_cut = crop_and_resize_rgba(&src, CropTarget::Banner.aspect(), 1.0, 0.0, 0.0, bw, bh);
+        assert_eq!(ban_cut.dimensions(), (840, 200));
+
+        let (_, _, rw_f, _) = compute_crop_rect(src.width(), src.height(), CropTarget::Flag.aspect(), 1.0, 0.0, 0.0);
+        let (fw, fh) = CropTarget::Flag.output_dims(rw_f);
+        assert_eq!((fw, fh), (732, 512));
+        let flag_cut = crop_and_resize_rgba(&src, CropTarget::Flag.aspect(), 1.0, 0.0, 0.0, fw, fh);
+        assert_eq!(flag_cut.dimensions(), (732, 512));
+
+        let mut app = make_test_gui(&dir);
+        app.apply_crop_result(CropTarget::Pfp, pfp_cut, "test_crop_avatar.png".into(), None);
+        assert!(app.pfp_custom_img.is_some());
+        assert!(app.pfp_preview_dirty);
+        let _ = fs::remove_file(get_custom_items_dir("PFP").join("test_crop_avatar.png"));
+
+        app.apply_crop_result(CropTarget::Banner, ban_cut, "test_crop_banner.png".into(), None);
+        assert!(app.banner_custom_img.is_some());
+        assert!(app.banner_preview_dirty);
+        let _ = fs::remove_file(get_custom_items_dir("Banners").join("test_crop_banner.png"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hub_dir_preset_folders_custom_library_and_favorites_work() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hub = std::env::temp_dir().join("rl_gui_test_hub_v8");
+        let _ = fs::remove_dir_all(&hub);
+        std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &hub);
+
+        assert_eq!(get_swapper_hub_dir(), hub);
+        assert!(get_presets_dir().is_dir());
+        assert!(get_custom_items_dir("Decals").is_dir());
+        assert!(get_custom_items_dir("PFP").is_dir());
+        assert!(get_custom_items_dir("Banners").is_dir());
+        assert!(get_custom_items_dir("Balls").is_dir());
+        assert!(get_workshop_library_dir().is_dir());
+        assert!(rl_swapper::workshop::get_workshop_textures_dir().is_dir());
+        assert_eq!(count_cached_workshop_textures(), 0);
+
+        // 1. Preset folder round-trip with live PNG editing
+        let red_img = RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]));
+        let blue_img = RgbaImage::from_pixel(32, 32, image::Rgba([0, 120, 255, 255]));
+        let pr = LoadoutPreset {
+            name: "Tournament Setup".into(),
+            created_at: "2026-11-18 01:30".into(),
+            item_swaps: vec![],
+            custom_decal: None,
+            custom_pfp: Some(PresetCustomPfp {
+                border_pkg: "AvatarBorder_Season1_SF.upk".into(),
+                border_desc: "Season 1".into(),
+                image_png_b64: encode_rgba_to_b64_png(&red_img).unwrap(),
+            }),
+            custom_banner: None,
+            custom_ball: None,
+            custom_hud: None,
+            workshop_map_id: None,
+            graphics_cfg: None,
+        };
+        let folder = save_preset_to_folder(&pr).expect("preset folder created");
+        assert!(folder.join("preset.json").is_file());
+        assert!(folder.join("pfp.png").is_file());
+
+        // Overwrite pfp.png directly in the preset folder and verify load_preset_from_folder picks up the new dimensions
+        blue_img.save(folder.join("pfp.png")).unwrap();
+        let reloaded = load_preset_from_folder(&folder).expect("preset loaded from folder");
+        let loaded_pfp = decode_b64_png_to_rgba(&reloaded.custom_pfp.unwrap().image_png_b64).unwrap();
+        assert_eq!(loaded_pfp.dimensions(), (32, 32));
+
+        // 2. Custom Items Library persistence
+        save_custom_image_to_library("PFP", "My_Avatar.png", &blue_img).unwrap();
+        assert!(!list_saved_custom_images("PFP").is_empty());
+
+        // 3. Favorites sorting
+        let items = vec![
+            CatalogItem {
+                id: 1,
+                product: "Aftershock".into(),
+                slot: "Body".into(),
+                asset_package: "Body_Aftershock_SF.upk".into(),
+                asset_path: String::new(),
+                quality: String::new(),
+            },
+            CatalogItem {
+                id: 2,
+                product: "Octane".into(),
+                slot: "Body".into(),
+                asset_package: "Body_Octane_SF.upk".into(),
+                asset_path: String::new(),
+                quality: String::new(),
+            },
+        ];
+        let mut idxs = vec![0usize, 1usize];
+        let mut favs = HashSet::new();
+        favs.insert("body_octane_sf.upk".to_string());
+        sort_cosmetic_indices_with_favorites(&mut idxs, &items, &favs);
+        assert_eq!(idxs, vec![1, 0], "Favorited Octane must sort before Aftershock");
+
+        std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
+        let _ = fs::remove_dir_all(&hub);
+    }
+
+    #[test]
+    fn ascii_bird_intro_flaps_cleanly_from_logo_silhouette() {
+        let intro = AsciiBirdIntro::new(include_bytes!("../../../assets/logo.png"))
+            .expect("AsciiBirdIntro must decode embedded logo.png");
+        let count_lit = |t: f32| -> (usize, Vec<bool>) {
+            let mut mask = Vec::with_capacity(56 * 32);
+            let mut n = 0usize;
+            for r in 0..32 {
+                for c in 0..56 {
+                    let hit = intro.sample_ascii_cell(c, r, t).is_some();
+                    if hit {
+                        n += 1;
+                    }
+                    mask.push(hit);
+                }
+            }
+            (n, mask)
+        };
+        let (n_up, mask_up) = count_lit(0.0);
+        let (n_down, mask_down) = count_lit(0.59);
+        assert!(n_up > 200, "Upstroke bird must render rich ASCII silhouette, got {}", n_up);
+        assert!(n_down > 200, "Downstroke bird must render rich ASCII silhouette, got {}", n_down);
+        let diff = mask_up.iter().zip(mask_down.iter()).filter(|(a, b)| a != b).count();
+        assert!(diff > 80, "Flapping downstroke must move wings visibly across grid, diff={}", diff);
+
+        // Verify big-to-small glide to top-left corner
+        let (s0, g0) = AsciiBirdIntro::motion_params(0.0);
+        let (sm, gm) = AsciiBirdIntro::motion_params(2.0);
+        let (s1, g1) = AsciiBirdIntro::motion_params(2.9);
+        assert!((s0 - 1.0).abs() < 0.01 && g0 == 0.0);
+        assert!(sm < 0.95 && sm > 0.2 && gm > 0.1 && gm < 0.9);
+        assert!(s1 <= 0.18 && g1 >= 0.99);
+
+        if let Ok(dump_path) = std::env::var("RL_SWAPPER_DUMP_INTRO") {
+            let cell_w = 8u32;
+            let cell_h = 14u32;
+            let frame_w = 56 * cell_w;
+            let frame_h = 32 * cell_h;
+            let times = [0.0f32, 0.30, 0.59];
+            let mut sheet = RgbaImage::from_pixel(frame_w * times.len() as u32, frame_h, image::Rgba([0, 0, 0, 255]));
+            for (fi, &t) in times.iter().enumerate() {
+                let ox = fi as u32 * frame_w;
+                for r in 0..32 {
+                    for c in 0..56 {
+                        if let Some((ch, cr, cg, cb)) = intro.sample_ascii_cell(c, r, t) {
+                            let s = ch.to_string();
+                            rl_swapper::templates::draw_text_5x7(
+                                &mut sheet,
+                                &s,
+                                ox + c as u32 * cell_w + 1,
+                                r as u32 * cell_h + 3,
+                                1,
+                                image::Rgba([cr, cg, cb, 255]),
+                            );
+                        }
+                    }
+                }
+            }
+            let _ = sheet.save(dump_path);
+        }
+    }
+}

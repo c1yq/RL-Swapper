@@ -1,0 +1,1655 @@
+//! Non-rendering `RLSwapperGui` operations: cache syncing, background worker polling, restores, presets & drag-drop.
+
+use crate::*;
+
+impl RLSwapperGui {
+    /// Recomputes `cached_want_idxs` & `cached_have_idxs` for the active slot/filters and clamps selections.
+    pub(crate) fn sync_cosmetic_caches(&mut self) {
+        let slot = self.current_slot();
+        let is_body_slot = slot == "Body";
+        let hb_filter = if is_body_slot { self.body_hitbox_filter } else { None };
+        let cooked_p = Path::new(&self.cooked_dir);
+
+        let want_key = (slot.to_string(), hb_filter, self.want_search.to_lowercase());
+        if self.cache_slot_key != want_key {
+            let empty_map = HashMap::new();
+            let mut idxs = self
+                .items_by_slot
+                .get(slot)
+                .map(|list| {
+                    let mut v = filter_cosmetic_indices(list, &want_key.2, hb_filter, false, &empty_map, cooked_p);
+                    sort_cosmetic_indices_with_favorites(&mut v, list, &self.state.favorite_pkgs);
+                    v
+                })
+                .unwrap_or_default();
+            idxs.shrink_to_fit();
+            self.cached_want_idxs = idxs;
+            self.cache_slot_key = want_key;
+        }
+
+        let have_key = (
+            slot.to_string(),
+            hb_filter,
+            self.have_search.to_lowercase(),
+            self.cosmetic_swapped_only,
+            self.swaps_revision,
+        );
+        if self.cache_have_key != have_key {
+            let mut idxs = self
+                .items_by_slot
+                .get(slot)
+                .map(|list| {
+                    let mut v = filter_cosmetic_indices(
+                        list,
+                        &have_key.2,
+                        hb_filter,
+                        have_key.3,
+                        &self.state.active_swaps,
+                        cooked_p,
+                    );
+                    sort_cosmetic_indices_with_favorites(&mut v, list, &self.state.favorite_pkgs);
+                    v
+                })
+                .unwrap_or_default();
+            idxs.shrink_to_fit();
+            self.cached_have_idxs = idxs;
+            self.cache_have_key = have_key;
+        }
+
+        if self.selected_want_idx >= self.cached_want_idxs.len() {
+            self.selected_want_idx = 0;
+        }
+        if self.selected_have_idx >= self.cached_have_idxs.len() {
+            self.selected_have_idx = 0;
+        }
+    }
+
+    /// Switches the active Cosmetics slot, clears search queries, and immediately resyncs index caches.
+    pub(crate) fn switch_cosmetic_slot(&mut self, next_slot: usize) {
+        self.active_slot_idx = next_slot.min(ORDERED_SLOTS.len() - 1);
+        self.state.last_slot_idx = self.active_slot_idx;
+        self.selected_want_idx = 0;
+        self.selected_have_idx = 0;
+        self.second_paint_enabled = false;
+        self.second_channel_idx = 0;
+        self.paint_glow_scale = 1.0;
+        self.want_search.clear();
+        self.have_search.clear();
+        self.sync_cosmetic_caches();
+        self.save_state();
+    }
+
+    /// Resets selected Paint back to Default and clears Cosmetic search bars after each swap.
+    pub(crate) fn reset_cosmetic_after_swap(&mut self, swapped: &[(String, String)]) {
+        self.selected_paint_idx = None;
+        self.use_custom_hex = false;
+        self.strip_owned_paint = false;
+        self.second_paint_enabled = false;
+        self.second_channel_idx = 0;
+        self.paint_glow_scale = 1.0;
+        self.want_search.clear();
+        self.have_search.clear();
+        self.sync_cosmetic_caches();
+        if let Some((last_donor_pkg, last_target_pkg)) = swapped.last() {
+            let slot = self.current_slot();
+            if let Some(list) = self.items_by_slot.get(slot) {
+                if let Some(w_pos) = self.cached_want_idxs.iter().position(|&raw_i| {
+                    list.get(raw_i)
+                        .map_or(false, |it| it.asset_package.eq_ignore_ascii_case(last_donor_pkg))
+                }) {
+                    self.selected_want_idx = w_pos;
+                }
+                if let Some(h_pos) = self.cached_have_idxs.iter().position(|&raw_i| {
+                    list.get(raw_i)
+                        .map_or(false, |it| it.asset_package.eq_ignore_ascii_case(last_target_pkg))
+                }) {
+                    self.selected_have_idx = h_pos;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn save_state(&self) {
+        let state_path = get_appdata_dir().join("swapper_state_v4.json");
+        if let Ok(json) = serde_json::to_string_pretty(&self.state) {
+            let _ = fs::write(state_path, json);
+        }
+    }
+
+    pub(crate) fn save_presets(&self) {
+        if let Ok(json) = serde_json::to_string_pretty(&self.presets) {
+            let _ = fs::write(presets_file_path(), json);
+        }
+        let mut active_dirs = HashSet::new();
+        for pr in &self.presets {
+            if let Some(dir) = save_preset_to_folder(pr) {
+                if let Some(nm) = dir.file_name().and_then(|s| s.to_str()) {
+                    active_dirs.insert(nm.to_lowercase());
+                }
+            }
+        }
+        if let Ok(entries) = fs::read_dir(get_presets_dir()) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() && p.join("preset.json").is_file() {
+                    let nm = e.file_name().to_string_lossy().to_lowercase();
+                    if !active_dirs.contains(&nm) {
+                        let _ = fs::remove_dir_all(p);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn toggle_favorite_pkg(&mut self, pkg_name: &str, item_label: &str) {
+        let key = pkg_name.to_lowercase();
+        let added = if self.state.favorite_pkgs.contains(&key) {
+            self.state.favorite_pkgs.remove(&key);
+            false
+        } else {
+            self.state.favorite_pkgs.insert(key);
+            true
+        };
+        self.cache_slot_key.2.push('!');
+        self.cache_have_key.2.push('!');
+        self.sync_cosmetic_caches();
+        self.save_state();
+        self.status_is_error = false;
+        self.status_text = if added {
+            format!("Pinned '{}' to top of list", item_label)
+        } else {
+            format!("Unpinned '{}'", item_label)
+        };
+    }
+
+    pub(crate) fn refresh_health_report(&mut self) {
+        let cdir = PathBuf::from(&self.cooked_dir);
+        self.spawn_op_with_repaint(move |tx| {
+            let _ = tx.send(WorkerEvent::HealthReady(inspect_cooked_health(&cdir)));
+        });
+    }
+
+    pub(crate) fn invalidate_caches(&mut self) {
+        self.cache_slot_key.2.push('!');
+        self.cache_have_key.2.push('!');
+        self.cache_decal_key = None;
+        self.cache_pfp_q = None;
+        self.cache_banner_q = None;
+        self.cache_ws_key.4 = usize::MAX;
+        self.decal_initialized = false;
+        self.decal_preview_dirty = true;
+        self.pfp_preview_dirty = true;
+        self.banner_initialized = false;
+        self.banner_preview_dirty = true;
+        self.ball_initialized = false;
+        self.ball_orb_dirty = true;
+        self.gpu_icons.clear();
+        self.gpu_icon_order.clear();
+        self.pending_icons.clear();
+        self.cooked_dir_gen = self.cooked_dir_gen.wrapping_add(1);
+        self.color_profile_cache.clear();
+        self.pending_color_profiles.clear();
+        self.pfp_preview_pkg = None;
+        if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
+            self.workshop_missing_deps = scan_upk_external_dependencies(
+                &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
+                Path::new(&self.cooked_dir),
+            );
+        }
+    }
+
+    pub(crate) fn apply_cooked_dir(&mut self, folder: PathBuf) {
+        self.cooked_dir = folder.to_string_lossy().to_string();
+        self.state.cooked_dir = self.cooked_dir.clone();
+        self.icon_mgr.index_cooked_dir(&folder);
+        let studio_cat: Vec<CatalogItem> = self
+            .items_by_slot
+            .iter()
+            .filter(|(s, _)| s.as_str() == "Avatar Border" || s.as_str() == "Player Banner")
+            .flat_map(|(_, v)| v.iter().cloned())
+            .collect();
+        self.avatar_borders = list_avatar_border_packages_with_catalog(&folder, &studio_cat);
+        self.player_banners = list_player_banner_packages_with_catalog(&folder, &studio_cat);
+        self.loading_targets = list_loading_screen_targets(&folder);
+        self.decal_meshes.clear();
+        // Refresh RocketLeague.exe fingerprint for the newly selected folder so switching Epic <-> Steam
+        // never triggers a false-positive patch wipe on next launch.
+        if let Some(rl_exe) = folder
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|r| r.join("Binaries").join("Win64").join("RocketLeague.exe"))
+        {
+            if let Ok(meta) = rl_exe.metadata() {
+                self.state.rl_exe_size = meta.len();
+                self.state.rl_exe_mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+            }
+        }
+        self.invalidate_caches();
+        self.refresh_health_report();
+        self.save_state();
+        self.status_is_error = !folder.is_dir();
+        self.status_text = format!("Game folder: {}", self.cooked_dir);
+    }
+
+    pub(crate) fn sync_rl_exe_patch_guard(&mut self) {
+        let cooked = Path::new(&self.cooked_dir);
+        let Some(rl_exe) = cooked
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|r| r.join("Binaries").join("Win64").join("RocketLeague.exe"))
+        else {
+            return;
+        };
+        let Ok(meta) = rl_exe.metadata() else { return };
+        let cur_size = meta.len();
+        let cur_mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        if self.state.rl_exe_size != 0
+            && (self.state.rl_exe_size != cur_size || self.state.rl_exe_mtime != cur_mtime)
+        {
+            // Do NOT overwrite freshly patched game files with old-patch .bak backups;
+            // remove stale .bak & pristine vault copies for tracked swaps cleanly instead.
+            for rec in self.state.active_swaps.values() {
+                let p = cooked.join(&rec.target_pkg);
+                let _ = fs::remove_file(bak_path_for(&p));
+                let _ = fs::remove_file(vault_backup_path(&p));
+            }
+            self.state.active_swaps.clear();
+            self.state.swap_history.clear();
+            self.state.active_studio = ActiveStudioState::default();
+            self.state.active_preset_name = None;
+            self.bump_swaps_revision();
+            self.status_text = "Rocket League updated — cleared stale swap backups safely".into();
+        }
+        self.state.rl_exe_size = cur_size;
+        self.state.rl_exe_mtime = cur_mtime;
+        self.save_state();
+    }
+
+    pub(crate) fn spawn_op_with_repaint<F>(&self, work: F)
+    where
+        F: FnOnce(Sender<WorkerEvent>) + Send + 'static,
+    {
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        thread::spawn(move || {
+            work(tx);
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
+    }
+
+    pub(crate) fn sync_studio_from_active(&mut self, clear_unsaved: bool) {
+        if let Some(d) = self.state.active_studio.decal.clone() {
+            let loaded_skin = d.skin_file.as_deref().and_then(load_studio_png_rgba);
+            let base_im = d.diffuse_base_file.as_deref().and_then(load_studio_png_rgba);
+            let mask_im = d.mask_file.as_deref().and_then(load_studio_png_rgba);
+            if loaded_skin.is_some() || base_im.is_some() {
+                if let Some(lbl) = detect_car_uv_label(&format!("{} {}", d.target_desc, d.target_pkg)) {
+                    self.decal_car_label = lbl;
+                }
+                let seed_pack = AlphaConsoleDecalPack {
+                    name: if d.name.trim().is_empty() { d.target_desc.clone() } else { d.name.clone() },
+                    body_id: None,
+                    skin_id: None,
+                    diffuse_base_img: base_im.clone(),
+                    skin_img: loaded_skin.clone(),
+                    mask_img: mask_im.clone(),
+                    chassis_diffuse_img: None,
+                    source_label: "Active".into(),
+                };
+                save_custom_decal_to_library(&seed_pack, self.decal_car_label);
+                self.ac_decal_packs.clear();
+                self.ac_decal_idx = 0;
+                self.decal_diffuse_base_img = base_im.clone();
+                self.decal_custom_img = loaded_skin.or(base_im);
+                self.decal_mask_img = mask_im;
+                self.decal_finish_override = d.finish_id.as_deref().map(DecalPaintFinish::from_id);
+                self.decal_cover_glass = d.cover_glass;
+                self.decal_custom_path = format!("{} (Active)", d.name);
+                self.decal_target_search.clear();
+                self.cache_decal_key = None;
+                self.ensure_decal_target_cache();
+                if let Some(decal_list) = self.items_by_slot.get("Decal") {
+                    if let Some(pos) = self.cached_decal_idxs.iter().position(|&ri| {
+                        decal_list
+                            .get(ri)
+                            .map_or(false, |it| it.asset_package.eq_ignore_ascii_case(&d.target_pkg))
+                    }) {
+                        self.decal_target_idx = pos;
+                    }
+                }
+                self.decal_preview_dirty = true;
+                self.decal_initialized = true;
+            }
+        } else if clear_unsaved {
+            self.decal_initialized = false;
+            self.ac_decal_packs.clear();
+            self.ac_decal_idx = 0;
+            self.decal_diffuse_base_img = None;
+            self.decal_mask_img = None;
+            self.decal_custom_path = format!("{} UV", self.decal_car_label);
+            self.decal_preview_dirty = true;
+        }
+
+        if let Some(ref p) = self.state.active_studio.pfp {
+            if let Some(im) = load_studio_png_rgba(&p.image_file) {
+                let _ = save_custom_image_to_library("PFP", &p.border_desc, &im);
+                self.pfp_custom_img = Some(im);
+                self.pfp_custom_path = format!("Active: {}", p.border_desc);
+                self.pfp_search.clear();
+                self.cache_pfp_q = None;
+                if let Some(pos) = self
+                    .avatar_borders
+                    .iter()
+                    .position(|(_, pkg)| pkg.eq_ignore_ascii_case(&p.border_pkg))
+                {
+                    self.pfp_border_idx = pos;
+                }
+                self.pfp_preview_dirty = true;
+            }
+        } else if clear_unsaved {
+            self.pfp_custom_img = None;
+            self.pfp_composited_img = None;
+            self.pfp_custom_path.clear();
+            self.pfp_source_path = None;
+            self.pfp_preview_dirty = true;
+        }
+
+        if let Some(ref b) = self.state.active_studio.banner {
+            if let Some(im) = load_studio_png_rgba(&b.image_file) {
+                let _ = save_custom_image_to_library("Banners", &b.banner_desc, &im);
+                self.banner_custom_img = Some(im);
+                self.banner_player_name = b.player_name.clone();
+                self.banner_bake_name = b.bake_name;
+                self.banner_custom_path = format!("Active: {}", b.banner_desc);
+                self.banner_search.clear();
+                self.cache_banner_q = None;
+                if let Some(pos) = self
+                    .player_banners
+                    .iter()
+                    .position(|(_, pkg)| pkg.eq_ignore_ascii_case(&b.banner_pkg))
+                {
+                    self.banner_target_idx = pos;
+                }
+                self.banner_preview_dirty = true;
+                self.banner_initialized = true;
+            }
+        } else if clear_unsaved {
+            self.banner_initialized = false;
+            self.banner_source_path = None;
+            self.banner_preview_dirty = true;
+        }
+
+        if let Some(ref bl) = self.state.active_studio.ball {
+            if let Some(diff) = load_studio_png_rgba(&bl.diffuse_file) {
+                let norm = bl.normal_file.as_deref().and_then(load_studio_png_rgba);
+                let mask = bl.mask_file.as_deref().and_then(load_studio_png_rgba);
+                save_custom_ball_to_library(&AlphaConsoleBallPack {
+                    name: bl.name.clone(),
+                    group: String::new(),
+                    diffuse_img: diff.clone(),
+                    normal_img: norm.clone(),
+                    mask_img: mask.clone(),
+                    source_label: "Active".into(),
+                });
+                self.ac_ball_packs.clear();
+                self.ac_ball_idx = 0;
+                self.ball_custom_img = Some(diff);
+                self.ball_normal_img = norm;
+                self.ball_mask_img = mask;
+                self.ball_include_mutators = bl.include_mutators;
+                self.ball_custom_path = format!("{} (Active)", bl.name);
+                self.ball_orb_dirty = true;
+                self.ball_initialized = true;
+            }
+        } else if clear_unsaved {
+            self.ball_initialized = false;
+            self.ac_ball_packs.clear();
+            self.ac_ball_idx = 0;
+            self.ball_normal_img = None;
+            self.ball_mask_img = None;
+            self.ball_mask_tex = None;
+            self.ball_custom_path = "Vanilla Match Ball".into();
+            self.ball_orb_dirty = true;
+        }
+
+        if let Some(ref hud) = self.state.active_studio.hud {
+            self.hud_cfg = hud.clone();
+            self.hud_preview_dirty = true;
+        } else if clear_unsaved {
+            self.hud_cfg = HudStudioConfig::default();
+            self.hud_preview_dirty = true;
+        }
+    }
+
+    pub(crate) fn open_image_cropper(
+        &mut self,
+        ctx: &egui::Context,
+        target: CropTarget,
+        source_path: Option<PathBuf>,
+        raw_img: RgbaImage,
+        filename: String,
+    ) {
+        let max_src = 2048u32;
+        let source_img = if raw_img.width() > max_src || raw_img.height() > max_src {
+            let (sw, sh) = (raw_img.width(), raw_img.height());
+            let (nw, nh) = if sw >= sh {
+                (max_src, (sh as u64 * max_src as u64 / sw as u64).max(1) as u32)
+            } else {
+                ((sw as u64 * max_src as u64 / sh as u64).max(1) as u32, max_src)
+            };
+            imageops::resize(&raw_img, nw, nh, FilterType::Lanczos3)
+        } else {
+            raw_img
+        };
+
+        let max_prev = 1024u32;
+        let prev_img = if source_img.width() > max_prev || source_img.height() > max_prev {
+            let (sw, sh) = (source_img.width(), source_img.height());
+            let (nw, nh) = if sw >= sh {
+                (max_prev, (sh as u64 * max_prev as u64 / sw as u64).max(1) as u32)
+            } else {
+                ((sw as u64 * max_prev as u64 / sh as u64).max(1) as u32, max_prev)
+            };
+            imageops::resize(&source_img, nw, nh, FilterType::Triangle)
+        } else {
+            source_img.clone()
+        };
+        let preview_tex = ctx.load_texture("crop_modal_source", rgba_to_egui_image(&prev_img), TextureOptions::LINEAR);
+        self.crop_modal = Some(ImageCropModal {
+            target,
+            filename,
+            source_path,
+            source_img,
+            preview_tex,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+        });
+    }
+
+    pub(crate) fn apply_crop_result(
+        &mut self,
+        target: CropTarget,
+        cropped: RgbaImage,
+        filename: String,
+        source_path: Option<PathBuf>,
+    ) {
+        match target {
+            CropTarget::Pfp => {
+                let _ = save_custom_image_to_library("PFP", &filename, &cropped);
+                self.pfp_custom_img = Some(cropped);
+                self.pfp_custom_path = filename.clone();
+                if source_path.is_some() {
+                    self.pfp_source_path = source_path;
+                }
+                self.pfp_preview_dirty = true;
+                self.banner_preview_dirty = true;
+                self.status_is_error = false;
+                self.status_text = format!("Cut 1:1 avatar '{}' (saved to Custom Items/PFP)", filename);
+            }
+            CropTarget::Banner => {
+                let _ = save_custom_image_to_library("Banners", &filename, &cropped);
+                self.banner_custom_img = Some(cropped);
+                self.banner_custom_path = filename.clone();
+                if source_path.is_some() {
+                    self.banner_source_path = source_path;
+                }
+                self.banner_preview_dirty = true;
+                self.status_is_error = false;
+                self.status_text = format!("Cut 14:3 banner '{}' (saved to Custom Items/Banners)", filename);
+            }
+            CropTarget::Flag => {
+                let _ = save_custom_image_to_library("Flags", &filename, &cropped);
+                self.flag_custom_img = Some(cropped);
+                self.flag_custom_label = filename.clone();
+                if source_path.is_some() {
+                    self.flag_source_path = source_path;
+                }
+                self.flag_preview_dirty = true;
+                self.status_is_error = false;
+                self.status_text = format!("Cut 10:7 flag '{}' (saved to Custom Items/Flags)", filename);
+            }
+            CropTarget::LoadingScreen => {
+                let _ = save_custom_image_to_library("Loading Screens", &filename, &cropped);
+                self.loading_custom_img = Some(cropped);
+                self.loading_custom_label = filename.clone();
+                if source_path.is_some() {
+                    self.loading_source_path = source_path;
+                }
+                self.loading_preview_dirty = true;
+                self.status_is_error = false;
+                self.status_text = format!("Cut 16:9 loading screen '{}' (saved to Custom Items/Loading Screens)", filename);
+            }
+        }
+    }
+
+    pub(crate) fn is_pkg_swapped(&self, pkg_name: &str) -> bool {
+        is_pkg_swapped_in_state(pkg_name, &self.state.active_swaps, Path::new(&self.cooked_dir))
+    }
+
+    pub(crate) fn bump_swaps_revision(&mut self) {
+        self.swaps_revision = self.swaps_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn mark_package_restored_side_effects(&mut self, pkg_name: &str) {
+        let low = pkg_name.to_lowercase();
+        self.color_profile_cache.remove(&low);
+        if self.state.active_studio.decal.as_ref().map_or(false, |d| d.target_pkg.eq_ignore_ascii_case(pkg_name)) {
+            self.state.active_studio.decal = None;
+            self.decal_initialized = false;
+            self.ac_decal_packs.clear();
+            self.ac_decal_idx = 0;
+            self.decal_diffuse_base_img = None;
+            self.decal_mask_img = None;
+            self.decal_custom_path = format!("{} UV", self.decal_car_label);
+            self.decal_preview_dirty = true;
+        }
+        if self.state.active_studio.pfp.as_ref().map_or(false, |p| p.border_pkg.eq_ignore_ascii_case(pkg_name)) {
+            self.state.active_studio.pfp = None;
+            self.pfp_custom_img = None;
+            self.pfp_composited_img = None;
+            self.pfp_custom_path.clear();
+            self.pfp_source_path = None;
+            self.pfp_preview_dirty = true;
+        }
+        if self.state.active_studio.banner.as_ref().map_or(false, |b| b.banner_pkg.eq_ignore_ascii_case(pkg_name)) {
+            self.state.active_studio.banner = None;
+            self.banner_initialized = false;
+            self.banner_source_path = None;
+            self.banner_preview_dirty = true;
+        }
+        if low.starts_with("avatarborder_") {
+            self.pfp_preview_dirty = true;
+        }
+        if low == "gameinfo_soccar_sf.upk" {
+            self.state.active_studio.ball = None;
+            self.ac_ball_packs.clear();
+            self.ac_ball_idx = 0;
+            if self.ball_initialized {
+                let cooked = Path::new(&self.cooked_dir);
+                if self.ac_ball_packs.is_empty() {
+                    self.ball_custom_img = Some(extract_ball_texture_preview(cooked).unwrap_or_else(|| generate_ball_template(None)));
+                    self.ball_normal_img = None;
+                    self.ball_mask_img = None;
+                    self.ball_mask_tex = None;
+                    self.ball_custom_path = "Vanilla Match Ball".into();
+                    self.ball_orb_dirty = true;
+                }
+            }
+        }
+        if HUD_PACKAGES.iter().any(|h| h.eq_ignore_ascii_case(pkg_name)) {
+            self.state.active_studio.hud = None;
+        }
+        if low == WORKSHOP_SAFE_SLOT.to_lowercase() {
+            self.state.active_studio.workshop_map_id = None;
+            self.workshop_missing_deps.clear();
+        }
+    }
+
+    /// Restores a single target package to vanilla, updates persisted state, clears RL cache, and refreshes views.
+    pub(crate) fn restore_target_pkg(&mut self, pkg_name: &str, display_label: &str) {
+        if self.is_busy {
+            return;
+        }
+        let cdir = Path::new(&self.cooked_dir);
+        if let Err(e) = ensure_rl_closed_for_write(cdir) {
+            self.status_is_error = true;
+            self.status_text = e;
+            return;
+        }
+        let target_p = cdir.join(pkg_name);
+        let bak_existed = bak_path_for(&target_p).exists();
+        let ok = restore_single_package(&target_p);
+        if !ok && bak_existed {
+            self.status_is_error = true;
+            self.status_text = format!("Failed restoring {} — make sure Rocket League is closed", display_label);
+            return;
+        }
+        clear_rl_texture_cache();
+        let low = pkg_name.to_lowercase();
+        self.state.active_swaps.remove(&low);
+        self.state.swap_history.retain(|x| x != &low);
+        self.mark_package_restored_side_effects(pkg_name);
+        append_swap_history_log(&format!("RESTORE {} ({})", display_label, pkg_name));
+        self.bump_swaps_revision();
+        self.save_state();
+        self.refresh_health_report();
+        self.status_is_error = false;
+        self.status_text = format!("Restored {}", display_label);
+    }
+
+    pub(crate) fn active_paint_spec(&self) -> Option<PaintColorSpec> {
+        if self.use_custom_hex {
+            let hex = format!(
+                "#{:02X}{:02X}{:02X}",
+                self.custom_hex_color[0], self.custom_hex_color[1], self.custom_hex_color[2]
+            );
+            Some(PaintColorSpec::from_custom_hex(&hex))
+        } else {
+            self.selected_paint_idx.and_then(|i| self.paints.get(i).cloned())
+        }
+    }
+
+    pub(crate) fn active_second_paint_spec(&self) -> Option<PaintColorSpec> {
+        if !self.second_paint_enabled {
+            return None;
+        }
+        if self.second_use_custom_hex {
+            let hex = format!(
+                "#{:02X}{:02X}{:02X}",
+                self.second_custom_hex_color[0], self.second_custom_hex_color[1], self.second_custom_hex_color[2]
+            );
+            Some(PaintColorSpec::from_custom_hex(&hex))
+        } else {
+            self.second_paint_idx.and_then(|i| self.paints.get(i).cloned())
+        }
+    }
+
+    pub(crate) fn active_multitone_paint_options(&self, profile: Option<&ItemColorProfile>) -> MultiTonePaintOptions {
+        if self.strip_owned_paint {
+            return MultiTonePaintOptions::default();
+        }
+        let primary = self.active_paint_spec();
+        let secondary = profile
+            .and_then(|prof| {
+                if !self.second_paint_enabled || prof.secondary_channels.is_empty() {
+                    return None;
+                }
+                let idx = self.second_channel_idx.min(prof.secondary_channels.len() - 1);
+                let ch = &prof.secondary_channels[idx];
+                let col = self.active_second_paint_spec()?;
+                Some(PaintChannelOverride {
+                    param_name: ch.param_name.clone(),
+                    label: ch.label.clone(),
+                    color: col,
+                })
+            });
+        let glow_scale = if profile.map_or(false, |p| p.supports_glow) {
+            self.paint_glow_scale.clamp(0.25, 2.5)
+        } else {
+            1.0
+        };
+        MultiTonePaintOptions {
+            primary,
+            secondary,
+            glow_scale,
+        }
+    }
+
+    pub(crate) fn queue_color_profile(&mut self, pkg_name: &str) {
+        if pkg_name.is_empty() || !Path::new(&self.cooked_dir).is_dir() {
+            return;
+        }
+        let key = pkg_name.to_lowercase();
+        if self.color_profile_cache.contains_key(&key)
+            || self.pending_color_profiles.contains(&key)
+            || self.pending_color_profiles.len() >= 4
+        {
+            return;
+        }
+        if self.color_profile_cache.len() > 256 {
+            self.color_profile_cache.clear();
+        }
+        self.pending_color_profiles.insert(key.clone());
+        let cdir = PathBuf::from(&self.cooked_dir);
+        let pkg = pkg_name.to_string();
+        let gen = self.cooked_dir_gen;
+        self.spawn_op_with_repaint(move |tx| {
+            let profile = inspect_item_color_profile_opt(&cdir, &pkg);
+            let _ = tx.send(WorkerEvent::ColorProfileReady {
+                gen,
+                pkg_key: key,
+                profile,
+            });
+        });
+    }
+
+    pub(crate) fn queue_item_icon(
+        icon_job_tx: &Sender<IconJob>,
+        cooked_dir: &str,
+        gpu_icons: &HashMap<String, TextureHandle>,
+        pending_icons: &mut HashSet<String>,
+        item: &CatalogItem,
+        paint: Option<&PaintColorSpec>,
+        sz: u32,
+    ) -> String {
+        let base_key = format!("{}_{}", IconCacheManager::cache_key(item), sz);
+        let full_key = match paint {
+            Some(p) => format!("{}_{}", base_key, p.hex_srgb),
+            None => base_key,
+        };
+        if gpu_icons.contains_key(&full_key)
+            || pending_icons.contains(&full_key)
+            || pending_icons.len() >= MAX_INFLIGHT_ICONS
+        {
+            return full_key;
+        }
+        pending_icons.insert(full_key.clone());
+        let _ = icon_job_tx.send(IconJob {
+            cache_key: full_key.clone(),
+            cooked_dir: PathBuf::from(cooked_dir),
+            item: item.clone(),
+            paint: paint.cloned(),
+            sz,
+        });
+        full_key
+    }
+
+    pub(crate) fn record_swap(&mut self, rec: ActiveSwapRecord) {
+        let k = rec.target_pkg.to_lowercase();
+        let paint_tag = rec
+            .paint_name
+            .as_deref()
+            .map(|p| format!(" [{}]", p))
+            .unwrap_or_default();
+        append_swap_history_log(&format!(
+            "{}: {}{} -> {} ({})",
+            rec.kind, rec.donor_desc, paint_tag, rec.target_desc, rec.target_pkg
+        ));
+        self.state.active_swaps.insert(k.clone(), rec);
+        self.state.swap_history.retain(|x| x != &k);
+        self.state.swap_history.push(k);
+        self.bump_swaps_revision();
+        self.save_state();
+    }
+
+    pub(crate) fn peek_next_undo_rec(&self) -> Option<&ActiveSwapRecord> {
+        self.state
+            .swap_history
+            .iter()
+            .rev()
+            .find_map(|k| self.state.active_swaps.get(k))
+    }
+
+    pub(crate) fn undo_last_swap(&mut self) {
+        if self.is_busy {
+            return;
+        }
+        let cdir = Path::new(&self.cooked_dir);
+        if let Err(e) = ensure_rl_closed_for_write(cdir) {
+            self.status_is_error = true;
+            self.status_text = e;
+            return;
+        }
+        while let Some(last_key) = self.state.swap_history.pop() {
+            if let Some(rec) = self.state.active_swaps.get(&last_key).cloned() {
+                let target_p = cdir.join(&rec.target_pkg);
+                let bak_existed = bak_path_for(&target_p).exists();
+                let ok = restore_single_package(&target_p);
+                if !ok && bak_existed {
+                    // Put key back so undo isn't lost on locked file
+                    self.state.swap_history.push(last_key);
+                    self.status_is_error = true;
+                    self.status_text = format!("Failed restoring {} — make sure Rocket League is closed", rec.target_desc);
+                    return;
+                }
+                self.state.active_swaps.remove(&last_key);
+                clear_rl_texture_cache();
+                self.mark_package_restored_side_effects(&rec.target_pkg);
+                append_swap_history_log(&format!("UNDO {} ({})", rec.target_desc, rec.target_pkg));
+                self.bump_swaps_revision();
+                self.save_state();
+                self.refresh_health_report();
+                self.status_is_error = false;
+                self.status_text = format!("Restored {}", rec.target_desc);
+                return;
+            }
+        }
+        self.status_text = "Nothing to undo".into();
+    }
+
+    pub(crate) fn reset_all_swaps(&mut self) {
+        if self.is_busy {
+            return;
+        }
+        let cdir = PathBuf::from(&self.cooked_dir);
+        if let Err(e) = ensure_rl_closed_for_write(&cdir) {
+            self.status_is_error = true;
+            self.status_text = e;
+            return;
+        }
+        let mut failed_pkgs: Vec<String> = Vec::new();
+        let active_keys: Vec<(String, String)> = self
+            .state
+            .active_swaps
+            .iter()
+            .map(|(k, r)| (k.clone(), r.target_pkg.clone()))
+            .collect();
+        for (k, pkg) in active_keys {
+            let tp = cdir.join(&pkg);
+            let bak_ex = bak_path_for(&tp).exists();
+            if restore_single_package(&tp) || !bak_ex {
+                self.state.active_swaps.remove(&k);
+                self.state.swap_history.retain(|x| x != &k);
+                self.mark_package_restored_side_effects(&pkg);
+            } else {
+                failed_pkgs.push(pkg);
+            }
+        }
+        let fresh_rep = inspect_cooked_health(&cdir);
+        for pkg in &fresh_rep.bak_filenames {
+            if !restore_single_package(&cdir.join(pkg)) {
+                if !failed_pkgs.iter().any(|f| f.eq_ignore_ascii_case(pkg)) {
+                    failed_pkgs.push(pkg.clone());
+                }
+            }
+        }
+        clear_rl_texture_cache();
+        if failed_pkgs.is_empty() {
+            self.state.active_swaps.clear();
+            self.state.swap_history.clear();
+            self.state.active_studio = ActiveStudioState::default();
+            self.state.active_preset_name = None;
+            self.sync_studio_from_active(true);
+            self.workshop_missing_deps.clear();
+            append_swap_history_log("RESET ALL VANILLA");
+            self.status_is_error = false;
+            self.status_text = "Restored all files to vanilla".into();
+        } else {
+            self.status_is_error = true;
+            self.status_text = format!(
+                "Could not restore {} locked file(s) (e.g. {}) — close Rocket League and retry",
+                failed_pkgs.len(),
+                failed_pkgs[0]
+            );
+        }
+        self.bump_swaps_revision();
+        self.save_state();
+        self.refresh_health_report();
+    }
+
+    pub(crate) fn trigger_workshop_load(&mut self, sel: WorkshopMapEntry) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        self.status_is_error = false;
+        self.status_text = format!("Loading '{}' into Underpass...", sel.name);
+        let cdir = PathBuf::from(&self.cooked_dir);
+        self.spawn_op_with_repaint(move |tx| {
+            let ws_id = sel.id.clone();
+            match load_workshop_map_into_underpass(&cdir, &sel) {
+                Ok((msg, missing_deps)) => {
+                    let rec = ActiveSwapRecord {
+                        target_pkg: WORKSHOP_SAFE_SLOT.into(),
+                        donor_desc: sel.name,
+                        target_desc: "Underpass".into(),
+                        kind: "WORKSHOP".into(),
+                        slot: String::new(),
+                        donor_pkg: String::new(),
+                        donor_asset_path: String::new(),
+                        target_asset_path: String::new(),
+                        paint_hex: None,
+                        paint_name: None,
+                        strip_paint: false,
+                        ..Default::default()
+                    };
+                    let _ = tx.send(WorkerEvent::WorkshopLoadDone {
+                        success: true,
+                        message: msg,
+                        rec: Some(rec),
+                        missing_deps,
+                        workshop_map_id: Some(ws_id),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::WorkshopLoadDone {
+                        success: false,
+                        message: e,
+                        rec: None,
+                        missing_deps: Vec::new(),
+                        workshop_map_id: None,
+                    });
+                }
+            }
+        });
+    }
+
+    pub(crate) fn trigger_workshop_textures_download(&mut self, ctx: &egui::Context, force_redownload: bool) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        self.status_is_error = false;
+        self.workshop_dl_progress = Some(WorkshopDownloadProgress {
+            name: "Workshop Textures".into(),
+            downloaded: 0,
+            total: None,
+            phase: "Connecting...".into(),
+        });
+        self.status_text = "Downloading & installing Workshop Textures...".into();
+        let tx_dl = self.tx.clone();
+        let ctx_cl = ctx.clone();
+        let cdir_dl = PathBuf::from(&self.cooked_dir);
+        thread::spawn(move || {
+            let mut last_sent = 0u64;
+            let mut last_phase = String::new();
+            let res = download_and_install_workshop_textures_with_progress(&cdir_dl, force_redownload, |dl, tot, phase| {
+                if dl == 0 || phase != last_phase || dl.saturating_sub(last_sent) >= 65536 {
+                    last_sent = dl;
+                    last_phase = phase.to_string();
+                    let _ = tx_dl.send(WorkerEvent::WorkshopDownloadProgress(WorkshopDownloadProgress {
+                        name: "Workshop Textures".into(),
+                        downloaded: dl,
+                        total: tot,
+                        phase: phase.to_string(),
+                    }));
+                    ctx_cl.request_repaint();
+                }
+            });
+            let _ = tx_dl.send(WorkerEvent::WorkshopTexturesDone(res));
+            ctx_cl.request_repaint();
+        });
+    }
+
+    pub(crate) fn build_preset_from_active(&self, name: &str) -> LoadoutPreset {
+        let item_swaps: Vec<ActiveSwapRecord> = self
+            .state
+            .active_swaps
+            .values()
+            .filter(|r| !r.donor_pkg.is_empty() && !r.target_pkg.is_empty())
+            .cloned()
+            .collect();
+
+        let custom_decal = self.state.active_studio.decal.as_ref().map(|d| PresetCustomDecal {
+            name: d.name.clone(),
+            target_pkg: d.target_pkg.clone(),
+            target_desc: d.target_desc.clone(),
+            target_asset_path: d.target_asset_path.clone(),
+            preferred_donor_pkg: d.preferred_donor_pkg.clone(),
+            skin_png_b64: d.skin_file.as_deref().and_then(load_studio_png_b64),
+            diffuse_base_png_b64: d.diffuse_base_file.as_deref().and_then(load_studio_png_b64),
+            mask_png_b64: d.mask_file.as_deref().and_then(load_studio_png_b64),
+            finish_id: d.finish_id.clone(),
+            cover_glass: d.cover_glass,
+        });
+
+        let custom_pfp = self.state.active_studio.pfp.as_ref().and_then(|p| {
+            load_studio_png_b64(&p.image_file).map(|b64| PresetCustomPfp {
+                border_pkg: p.border_pkg.clone(),
+                border_desc: p.border_desc.clone(),
+                image_png_b64: b64,
+            })
+        });
+
+        let custom_banner = self.state.active_studio.banner.as_ref().and_then(|b| {
+            load_studio_png_b64(&b.image_file).map(|b64| PresetCustomBanner {
+                banner_pkg: b.banner_pkg.clone(),
+                banner_desc: b.banner_desc.clone(),
+                image_png_b64: b64,
+                player_name: b.player_name.clone(),
+                bake_name: b.bake_name,
+            })
+        });
+
+        let custom_ball = self.state.active_studio.ball.as_ref().and_then(|b| {
+            load_studio_png_b64(&b.diffuse_file).map(|diff_b64| PresetCustomBall {
+                name: b.name.clone(),
+                diffuse_png_b64: diff_b64,
+                normal_png_b64: b.normal_file.as_deref().and_then(load_studio_png_b64),
+                mask_png_b64: b.mask_file.as_deref().and_then(load_studio_png_b64),
+                include_mutators: b.include_mutators,
+            })
+        });
+
+        LoadoutPreset {
+            name: name.trim().to_string(),
+            created_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            item_swaps,
+            custom_decal,
+            custom_pfp,
+            custom_banner,
+            custom_ball,
+            custom_hud: self.state.active_studio.hud.clone(),
+            workshop_map_id: self.state.active_studio.workshop_map_id.clone(),
+            graphics_cfg: self
+                .state
+                .active_graphics_preset
+                .as_ref()
+                .and_then(|_| read_current_graphics_settings().map(|(c, _, _)| c))
+                .or_else(|| self.state.active_graphics_preset.as_ref().map(|_| self.gfx_cfg.clone())),
+        }
+    }
+
+    pub(crate) fn apply_preset(&mut self, pr_raw: LoadoutPreset, clean_first: bool) {
+        if self.is_busy {
+            return;
+        }
+        let cdir = PathBuf::from(&self.cooked_dir);
+        if let Err(e) = ensure_rl_closed_for_write(&cdir) {
+            self.status_is_error = true;
+            self.status_text = e;
+            return;
+        }
+        // Reload from per-preset folder if present so direct edits to .png files inside `Presets\<Name>\` take effect immediately
+        let pr_cl = load_preset_from_folder(&preset_folder_for_name(&pr_raw.name)).unwrap_or(pr_raw);
+        self.state.active_preset_name = Some(pr_cl.name.clone());
+        let stale_pkgs: Vec<String> = if clean_first {
+            let mut set: HashSet<String> = self
+                .state
+                .active_swaps
+                .values()
+                .map(|r| r.target_pkg.clone())
+                .collect();
+            if let Some(ref rep) = self.health_report {
+                for pkg in &rep.bak_filenames {
+                    set.insert(pkg.clone());
+                }
+            }
+            set.into_iter().collect()
+        } else {
+            Vec::new()
+        };
+
+        if clean_first {
+            self.state.active_studio = ActiveStudioState::default();
+        }
+        self.is_busy = true;
+        self.status_is_error = false;
+        self.status_text = format!("Applying preset '{}'...", pr_cl.name);
+        self.spawn_op_with_repaint(move |tx| {
+            let mut actually_cleared = Vec::new();
+            for pkg in &stale_pkgs {
+                let p = cdir.join(pkg);
+                let bak_ex = bak_path_for(&p).exists();
+                if restore_single_package(&p) || !bak_ex {
+                    actually_cleared.push(pkg.clone());
+                }
+            }
+            let mut applied_recs = Vec::new();
+            let mut err_list = Vec::new();
+            let mut studio_delta = StudioStateDelta {
+                clean_reset: clean_first,
+                ..Default::default()
+            };
+
+            for item_rec in &pr_cl.item_swaps {
+                if item_rec.kind == "AUDIO"
+                    && matches!(item_rec.slot.as_str(), "Rocket Boost" | "Goal Explosion")
+                {
+                    match swap_item_audio_only(&cdir, &item_rec.donor_pkg, &item_rec.target_pkg) {
+                        Ok(_) => applied_recs.push(item_rec.clone()),
+                        Err(e) => err_list.push(e),
+                    }
+                    continue;
+                }
+                let donor = CatalogItem {
+                    id: 0,
+                    product: item_rec.donor_desc.clone(),
+                    slot: item_rec.slot.clone(),
+                    asset_package: item_rec.donor_pkg.clone(),
+                    asset_path: item_rec.donor_asset_path.clone(),
+                    quality: String::new(),
+                };
+                let target = CatalogItem {
+                    id: 0,
+                    product: item_rec.target_desc.clone(),
+                    slot: item_rec.slot.clone(),
+                    asset_package: item_rec.target_pkg.clone(),
+                    asset_path: item_rec.target_asset_path.clone(),
+                    quality: String::new(),
+                };
+                let primary = item_rec.paint_hex.as_deref().map(|hx| PaintColorSpec {
+                    name: item_rec.paint_name.clone().unwrap_or_else(|| hx.to_string()),
+                    hex_srgb: hx.to_string(),
+                    linear_rgb: PaintColorSpec::srgb_hex_to_linear(hx).1,
+                    is_custom: true,
+                });
+                let secondary = match (item_rec.second_param.as_deref(), item_rec.second_paint_hex.as_deref()) {
+                    (Some(param), Some(hx)) => Some(PaintChannelOverride {
+                        param_name: param.to_string(),
+                        label: item_rec.second_label.clone().unwrap_or_else(|| param.to_string()),
+                        color: PaintColorSpec {
+                            name: item_rec.second_paint_name.clone().unwrap_or_else(|| hx.to_string()),
+                            hex_srgb: hx.to_string(),
+                            linear_rgb: PaintColorSpec::srgb_hex_to_linear(hx).1,
+                            is_custom: true,
+                        },
+                    }),
+                    _ => None,
+                };
+                let paint_opts = MultiTonePaintOptions {
+                    primary,
+                    secondary,
+                    glow_scale: item_rec.glow_scale.unwrap_or(1.0),
+                };
+                match swap_item_packages_with_paint_options(&cdir, &donor, &target, &paint_opts, item_rec.strip_paint) {
+                    Ok(_) => applied_recs.push(item_rec.clone()),
+                    Err(e) => err_list.push(e),
+                }
+            }
+
+            if let Some(ref dec) = pr_cl.custom_decal {
+                let pack = AlphaConsoleDecalPack {
+                    name: dec.name.clone(),
+                    body_id: None,
+                    skin_id: None,
+                    diffuse_base_img: dec.diffuse_base_png_b64.as_deref().and_then(decode_b64_png_to_rgba),
+                    skin_img: dec.skin_png_b64.as_deref().and_then(decode_b64_png_to_rgba),
+                    mask_img: dec.mask_png_b64.as_deref().and_then(decode_b64_png_to_rgba),
+                    chassis_diffuse_img: None,
+                    source_label: "Preset".into(),
+                };
+                let ap = if dec.target_asset_path.is_empty() { None } else { Some(dec.target_asset_path.as_str()) };
+                let fin_opt = dec.finish_id.as_deref().map(DecalPaintFinish::from_id);
+                match inject_alphaconsole_decal_with_options(&cdir, &dec.target_pkg, ap, &pack, dec.preferred_donor_pkg.as_deref(), fin_opt, dec.cover_glass) {
+                    Ok(_) => {
+                        applied_recs.push(ActiveSwapRecord {
+                            target_pkg: dec.target_pkg.clone(),
+                            donor_desc: dec.name.clone(),
+                            target_desc: dec.target_desc.clone(),
+                            kind: "DECAL".into(),
+                            slot: "Decal".into(),
+                            donor_pkg: String::new(),
+                            donor_asset_path: String::new(),
+                            target_asset_path: dec.target_asset_path.clone(),
+                            paint_hex: None,
+                            paint_name: fin_opt.map(|f| f.label().to_string()),
+                            strip_paint: false,
+                            ..Default::default()
+                        });
+                        studio_delta.decal = Some(ActiveCustomDecalRef {
+                            name: dec.name.clone(),
+                            target_pkg: dec.target_pkg.clone(),
+                            target_desc: dec.target_desc.clone(),
+                            target_asset_path: dec.target_asset_path.clone(),
+                            preferred_donor_pkg: dec.preferred_donor_pkg.clone(),
+                            skin_file: pack.skin_img.as_ref().and_then(|im| save_studio_png_file("decal_skin.png", im, 1024)),
+                            diffuse_base_file: pack.diffuse_base_img.as_ref().and_then(|im| save_studio_png_file("decal_base.png", im, 1024)),
+                            mask_file: pack.mask_img.as_ref().and_then(|im| save_studio_png_file("decal_mask.png", im, 1024)),
+                            finish_id: dec.finish_id.clone(),
+                            cover_glass: dec.cover_glass,
+                        });
+                    }
+                    Err(e) => err_list.push(e),
+                }
+            }
+
+            if let Some(ref pfp) = pr_cl.custom_pfp {
+                if let Some(img) = decode_b64_png_to_rgba(&pfp.image_png_b64) {
+                    match inject_custom_pfp(&cdir, &pfp.border_pkg, &img) {
+                        Ok(_) => {
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: pfp.border_pkg.clone(),
+                                donor_desc: "Custom PFP".into(),
+                                target_desc: pfp.border_desc.clone(),
+                                kind: "PFP".into(),
+                                slot: "Avatar Border".into(),
+                                donor_pkg: String::new(),
+                                donor_asset_path: String::new(),
+                                target_asset_path: String::new(),
+                                paint_hex: None,
+                                paint_name: None,
+                                strip_paint: false,
+                                ..Default::default()
+                            });
+                            if let Some(f) = save_studio_png_file("pfp.png", &img, 512) {
+                                studio_delta.pfp = Some(ActiveCustomPfpRef {
+                                    border_pkg: pfp.border_pkg.clone(),
+                                    border_desc: pfp.border_desc.clone(),
+                                    image_file: f,
+                                });
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            if let Some(ref ban) = pr_cl.custom_banner {
+                if let Some(img) = decode_b64_png_to_rgba(&ban.image_png_b64) {
+                    let final_img = if ban.bake_name {
+                        bake_name_onto_banner(&img, &ban.player_name)
+                    } else {
+                        img.clone()
+                    };
+                    match inject_custom_banner(&cdir, &ban.banner_pkg, &final_img) {
+                        Ok(_) => {
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: ban.banner_pkg.clone(),
+                                donor_desc: "Custom Banner".into(),
+                                target_desc: ban.banner_desc.clone(),
+                                kind: "BANNER".into(),
+                                slot: "Player Banner".into(),
+                                donor_pkg: String::new(),
+                                donor_asset_path: String::new(),
+                                target_asset_path: String::new(),
+                                paint_hex: None,
+                                paint_name: None,
+                                strip_paint: false,
+                                ..Default::default()
+                            });
+                            if let Some(f) = save_studio_png_file("banner.png", &img, 840) {
+                                studio_delta.banner = Some(ActiveCustomBannerRef {
+                                    banner_pkg: ban.banner_pkg.clone(),
+                                    banner_desc: ban.banner_desc.clone(),
+                                    image_file: f,
+                                    player_name: ban.player_name.clone(),
+                                    bake_name: ban.bake_name,
+                                });
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            if let Some(ref ball) = pr_cl.custom_ball {
+                if let Some(diff_img) = decode_b64_png_to_rgba(&ball.diffuse_png_b64) {
+                    let pack = AlphaConsoleBallPack {
+                        name: ball.name.clone(),
+                        group: String::new(),
+                        diffuse_img: diff_img,
+                        normal_img: ball.normal_png_b64.as_deref().and_then(decode_b64_png_to_rgba),
+                        mask_img: ball.mask_png_b64.as_deref().and_then(decode_b64_png_to_rgba),
+                        source_label: "Preset".into(),
+                    };
+                    match inject_custom_ball_all_modes(&cdir, &pack, ball.include_mutators) {
+                        Ok((_, mod_pkgs)) => {
+                            for mpkg in mod_pkgs {
+                                applied_recs.push(ActiveSwapRecord {
+                                    target_pkg: mpkg.clone(),
+                                    donor_desc: ball.name.clone(),
+                                    target_desc: if mpkg.contains("Mutator") { "Mutator Balls".into() } else { "Match Ball".into() },
+                                    kind: "BALL".into(),
+                                    slot: String::new(),
+                                    donor_pkg: String::new(),
+                                    donor_asset_path: String::new(),
+                                    target_asset_path: String::new(),
+                                    paint_hex: None,
+                                    paint_name: None,
+                                    strip_paint: false,
+                                    ..Default::default()
+                                });
+                            }
+                            if let Some(df) = save_studio_png_file("ball_diffuse.png", &pack.diffuse_img, 1024) {
+                                studio_delta.ball = Some(ActiveCustomBallRef {
+                                    name: ball.name.clone(),
+                                    diffuse_file: df,
+                                    normal_file: pack.normal_img.as_ref().and_then(|im| save_studio_png_file("ball_normal.png", im, 1024)),
+                                    mask_file: pack.mask_img.as_ref().and_then(|im| save_studio_png_file("ball_mask.png", im, 1024)),
+                                    include_mutators: ball.include_mutators,
+                                });
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            if let Some(ref hud) = pr_cl.custom_hud {
+                match build_custom_hud(&cdir, hud) {
+                    Ok((_, pkgs)) => {
+                        for hp in pkgs {
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: hp.clone(),
+                                donor_desc: hud.preset_name.clone(),
+                                target_desc: hp,
+                                kind: "HUD".into(),
+                                slot: String::new(),
+                                donor_pkg: String::new(),
+                                donor_asset_path: String::new(),
+                                target_asset_path: String::new(),
+                                paint_hex: None,
+                                paint_name: None,
+                                strip_paint: false,
+                                ..Default::default()
+                            });
+                        }
+                        studio_delta.hud = Some(hud.clone());
+                    }
+                    Err(e) => err_list.push(e),
+                }
+            }
+
+            if let Some(ref gcfg) = pr_cl.graphics_cfg {
+                match apply_graphics_ini_settings(gcfg, true) {
+                    Ok(_) => {
+                        studio_delta.graphics_synced = true;
+                    }
+                    Err(e) => err_list.push(e),
+                }
+            }
+
+            if let Some(ref wid) = pr_cl.workshop_map_id {
+                if let Some(entry) = find_library_map_by_id_or_slug(wid) {
+                    match load_workshop_map_into_underpass(&cdir, &entry) {
+                        Ok(_) => {
+                            let canonical_id = entry.id.clone();
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: WORKSHOP_SAFE_SLOT.into(),
+                                donor_desc: entry.name,
+                                target_desc: "Underpass".into(),
+                                kind: "WORKSHOP".into(),
+                                slot: String::new(),
+                                donor_pkg: String::new(),
+                                donor_asset_path: String::new(),
+                                target_asset_path: String::new(),
+                                paint_hex: None,
+                                paint_name: None,
+                                strip_paint: false,
+                                ..Default::default()
+                            });
+                            studio_delta.workshop_map_id = Some(canonical_id);
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            clear_rl_texture_cache();
+            let _ = tx.send(WorkerEvent::OperationDone {
+                success: err_list.is_empty(),
+                message: if err_list.is_empty() {
+                    format!("Applied '{}'", pr_cl.name)
+                } else {
+                    err_list.join("; ")
+                },
+                swapped_pkgs: applied_recs,
+                cleared_pkgs: actually_cleared,
+                studio_delta: Some(studio_delta),
+            });
+        });
+    }
+
+    pub(crate) fn import_preset_file(&mut self, p: &Path) {
+        match import_rlpack_or_json_file(p) {
+            Ok(pr) => {
+                let name = pr.name.clone();
+                self.presets.retain(|existing| !existing.name.eq_ignore_ascii_case(&pr.name));
+                self.presets.push(pr);
+                self.save_presets();
+                self.active_tab = ActiveTab::Presets;
+                self.status_is_error = false;
+                self.status_text = format!("Imported loadout pack '{}'", name);
+            }
+            Err(e) => {
+                self.status_is_error = true;
+                self.status_text = e;
+            }
+        }
+    }
+
+    pub(crate) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|df| df.path.clone())
+                .collect()
+        });
+        for p in dropped {
+            match classify_dropped_file(&p) {
+                DroppedFileKind::WorkshopMap => match import_workshop_file_or_zip(&p, None, None) {
+                    Ok(entry) => {
+                        self.workshop_library = list_library_maps();
+                        if let Some(pos) = self.workshop_library.iter().position(|e| e.id == entry.id) {
+                            self.workshop_selected_idx = pos;
+                        }
+                        self.workshop_missing_deps = scan_upk_external_dependencies(
+                            &get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel),
+                            Path::new(&self.cooked_dir),
+                        );
+                        self.active_tab = ActiveTab::Workshop;
+                        self.status_is_error = false;
+                        self.status_text = format!("Imported Workshop map '{}'", entry.name);
+                    }
+                    Err(e) => {
+                        self.status_is_error = true;
+                        self.status_text = e;
+                    }
+                },
+                DroppedFileKind::PresetJson => self.import_preset_file(&p),
+                DroppedFileKind::DecalOrBallPack => {
+                    let is_rldecal = p
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map_or(false, |e| e.eq_ignore_ascii_case("rldecal"));
+                    if is_rldecal {
+                        self.active_tab = ActiveTab::Decals;
+                        self.import_decal_file(&p);
+                    } else if self.active_tab == ActiveTab::MatchBall {
+                        self.import_ball_file(&p);
+                    } else if parse_alphaconsole_decal_source(&p).is_ok() {
+                        self.active_tab = ActiveTab::Decals;
+                        self.import_decal_file(&p);
+                    } else if parse_alphaconsole_ball_source(&p).is_ok() {
+                        self.active_tab = ActiveTab::MatchBall;
+                        self.import_ball_file(&p);
+                    } else {
+                        self.active_tab = ActiveTab::Decals;
+                        self.import_decal_file(&p);
+                    }
+                }
+                DroppedFileKind::ImageAsset => match self.active_tab {
+                    ActiveTab::AvatarPfp => {
+                        if let Ok(im) = image::open(&p) {
+                            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            self.open_image_cropper(ctx, CropTarget::Pfp, Some(p), im.to_rgba8(), fname);
+                        }
+                    }
+                    ActiveTab::Banner => {
+                        if let Ok(im) = image::open(&p) {
+                            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            self.open_image_cropper(ctx, CropTarget::Banner, Some(p), im.to_rgba8(), fname);
+                        }
+                    }
+                    ActiveTab::MatchBall => self.import_ball_file(&p),
+                    ActiveTab::FlagsAndLoading => {
+                        if let Ok(im) = image::open(&p) {
+                            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            let ct = if self.fl_loading_mode { CropTarget::LoadingScreen } else { CropTarget::Flag };
+                            self.open_image_cropper(ctx, ct, Some(p), im.to_rgba8(), fname);
+                        }
+                    }
+                    _ => {
+                        self.active_tab = ActiveTab::Decals;
+                        self.import_decal_file(&p);
+                    }
+                },
+                DroppedFileKind::Unsupported => {
+                    self.status_is_error = true;
+                    self.status_text = format!(
+                        "Unsupported dropped file: {}",
+                        p.file_name().unwrap_or_default().to_string_lossy()
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn ensure_decal_target_cache(&mut self) {
+        let q_low = self.decal_target_search.to_lowercase();
+        let key = (q_low.clone(), self.decal_car_label, self.decal_filter_car_only);
+        if self.cache_decal_key.as_ref() == Some(&key) {
+            return;
+        }
+        let mut matches: Vec<(u8, usize)> = self
+            .items_by_slot
+            .get("Decal")
+            .map(|list| {
+                list.iter()
+                    .enumerate()
+                    .filter(|(_, d)| {
+                        let car_ok = !self.decal_filter_car_only
+                            || detect_car_uv_label(&format!("{} {}", d.product, d.asset_package))
+                                == Some(self.decal_car_label);
+                        let q_ok = q_low.is_empty()
+                            || d.product.to_lowercase().contains(&q_low)
+                            || d.asset_package.to_lowercase().contains(&q_low);
+                        car_ok && q_ok
+                    })
+                    .map(|(i, d)| {
+                        let pkg_low = d.asset_package.to_lowercase();
+                        let prod_low = d.product.to_lowercase();
+                        let tier = if pkg_low.ends_with("_stripes_sf.upk") {
+                            0u8
+                        } else if prod_low.ends_with(": stripes")
+                            || prod_low.ends_with(": flames")
+                            || prod_low.ends_with(": lightning")
+                            || prod_low.ends_with(": stars")
+                            || prod_low.ends_with(": wings")
+                            || prod_low.ends_with(": tech")
+                            || prod_low.ends_with(": skulls")
+                        {
+                            1u8
+                        } else if pkg_low.starts_with("skin_") {
+                            2u8
+                        } else {
+                            3u8
+                        };
+                        (tier, i)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        matches.sort_by_key(|&(tier, idx)| (tier, idx));
+        self.cached_decal_idxs = matches.into_iter().map(|(_, i)| i).collect();
+        self.cache_decal_key = Some(key);
+    }
+
+    pub(crate) fn apply_selected_ac_decal_pack(&mut self) {
+        if let Some(pack) = self.ac_decal_packs.get(self.ac_decal_idx).cloned() {
+            self.decal_diffuse_base_img = pack.diffuse_base_img.clone();
+            self.decal_custom_img = pack.skin_img.or(pack.diffuse_base_img);
+            self.decal_mask_img = pack.mask_img;
+            self.decal_custom_path = format!("{} ({})", pack.name, pack.source_label);
+
+            if let Some(bid) = pack.body_id {
+                if let Some(body_item) = find_item_by_id_in_slots(&self.items_by_slot, bid) {
+                    if let Some(lbl) = detect_car_uv_label(&format!("{} {}", body_item.product, body_item.asset_package)) {
+                        self.decal_car_label = lbl;
+                    }
+                }
+            }
+            if let Some(sid) = pack.skin_id {
+                if let Some(skin_item) = find_item_by_id_in_slots(&self.items_by_slot, sid) {
+                    if let Some(lbl) = detect_car_uv_label(&format!("{} {}", skin_item.product, skin_item.asset_package)) {
+                        self.decal_car_label = lbl;
+                    }
+                    self.decal_target_search.clear();
+                    self.cache_decal_key = None;
+                    self.ensure_decal_target_cache();
+                    let decal_list = self.items_by_slot.get("Decal");
+                    if let Some(pos) = self.cached_decal_idxs.iter().position(|&raw_i| {
+                        decal_list.and_then(|l| l.get(raw_i)).map_or(false, |d| {
+                            d.id == sid || d.asset_package.eq_ignore_ascii_case(&skin_item.asset_package)
+                        })
+                    }) {
+                        self.decal_target_idx = pos;
+                    } else {
+                        self.decal_target_idx = 0;
+                    }
+                }
+            } else {
+                self.cache_decal_key = None;
+                self.ensure_decal_target_cache();
+                self.decal_target_idx = 0;
+            }
+            self.decal_preview_dirty = true;
+            save_custom_decal_to_library(&self.ac_decal_packs[self.ac_decal_idx], self.decal_car_label);
+            self.status_is_error = false;
+            self.status_text = format!("Loaded decal '{}' (saved to Custom Items/Decals)", pack.name);
+        }
+    }
+
+    pub(crate) fn apply_selected_ac_ball_pack(&mut self) {
+        if let Some(pack) = self.ac_ball_packs.get(self.ac_ball_idx).cloned() {
+            save_custom_ball_to_library(&pack);
+            self.ball_custom_img = Some(pack.diffuse_img);
+            self.ball_normal_img = pack.normal_img;
+            self.ball_mask_img = pack.mask_img;
+            self.ball_custom_path = format!("{} ({})", pack.name, pack.source_label);
+            self.ball_orb_dirty = true;
+            self.status_is_error = false;
+            self.status_text = format!("Loaded ball '{}' (saved to Custom Items/Balls)", pack.name);
+        }
+    }
+
+    pub(crate) fn ensure_car_mesh_loaded(&mut self, car_label: &str) {
+        if self.decal_meshes.contains_key(car_label) {
+            return;
+        }
+        if let Ok(m) = load_car_body_mesh(Path::new(&self.cooked_dir), car_label) {
+            self.decal_meshes.insert(car_label.to_string(), m);
+        }
+    }
+
+    pub(crate) fn import_decal_file(&mut self, p: &Path) {
+        if p.extension()
+            .and_then(|s| s.to_str())
+            .map_or(false, |e| e.eq_ignore_ascii_case("rldecal"))
+        {
+            let car = self.decal_car_label;
+            self.ensure_car_mesh_loaded(car);
+            let mesh_ref = self.decal_meshes.get(car);
+            match import_decal_project(p, mesh_ref) {
+                Ok((design, uv_opt)) => {
+                    self.ac_decal_packs.clear();
+                    if let Some(lbl) = detect_car_uv_label(&design.body) {
+                        self.decal_car_label = lbl;
+                        self.cache_decal_key = None;
+                    }
+                    self.decal_finish_override = Some(DecalPaintFinish::from_id(&design.finish));
+                    self.decal_cover_glass = design.cover_glass;
+                    self.decal_primary_rgb = design.base_color;
+                    self.decal_accent_rgb = design.accent_color;
+                    if let Some(uv) = uv_opt {
+                        self.decal_custom_img = Some(uv);
+                    }
+                    self.decal_diffuse_base_img = None;
+                    self.decal_mask_img = None;
+                    self.decal_custom_path = design.name.clone();
+                    self.decal_preview_dirty = true;
+                    self.status_is_error = false;
+                    self.status_text = format!("Loaded decal project '{}'", design.name);
+                }
+                Err(e) => {
+                    self.status_is_error = true;
+                    self.status_text = e;
+                }
+            }
+            return;
+        }
+
+        match parse_alphaconsole_decal_source(p) {
+            Ok(packs) => {
+                self.ac_decal_packs = packs;
+                self.ac_decal_idx = 0;
+                self.apply_selected_ac_decal_pack();
+            }
+            Err(e) => {
+                self.status_is_error = true;
+                self.status_text = e;
+            }
+        }
+    }
+
+    pub(crate) fn import_ball_file(&mut self, p: &Path) {
+        match parse_alphaconsole_ball_source(p) {
+            Ok(packs) => {
+                self.ac_ball_packs = packs;
+                self.ac_ball_idx = 0;
+                self.apply_selected_ac_ball_pack();
+            }
+            Err(e) => {
+                self.status_is_error = true;
+                self.status_text = e;
+            }
+        }
+    }
+}
+
