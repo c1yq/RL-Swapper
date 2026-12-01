@@ -770,17 +770,34 @@ pub fn match_catalog_item_to_bnk<'a>(
         "Goal Explosion" => "GOAL",
         _ => return None,
     };
-    let stem = item
+    let mut stem = item
         .asset_package
         .strip_suffix(".upk")
         .or_else(|| item.asset_package.strip_suffix(".UPK"))
         .unwrap_or(&item.asset_package);
+    if let Some(s) = stem.strip_suffix("_SF").or_else(|| stem.strip_suffix("_sf")) {
+        stem = s;
+    }
     let trimmed_pkg = stem
         .strip_prefix("Boost_")
+        .or_else(|| stem.strip_prefix("boost_"))
         .or_else(|| stem.strip_prefix("Explosion_"))
+        .or_else(|| stem.strip_prefix("explosion_"))
         .or_else(|| stem.strip_prefix("GoalExplosion_"))
         .unwrap_or(stem);
+    let mut trimmed_base = trimmed_pkg;
+    for col in [
+        "_TitaniumWhite", "_SkyBlue", "_ForestGreen", "_BurntSienna", "_Crimson", "_Cobalt",
+        "_Saffron", "_Purple", "_Orange", "_Yellow", "_Green", "_Black", "_White", "_Grey",
+        "_Pink", "_Blue", "_Lime", "_Red",
+    ] {
+        if let Some(rest) = trimmed_base.strip_suffix(col) {
+            trimmed_base = rest;
+            break;
+        }
+    }
     let pkg_norm = norm_alnum(trimmed_pkg);
+    let base_norm = norm_alnum(trimmed_base);
     let prod_norm = norm_alnum(&item.product);
 
     let bank_stem = |b: &BnkBankSummary| -> String {
@@ -792,30 +809,61 @@ pub fn match_catalog_item_to_bnk<'a>(
         norm_alnum(stripped)
     };
 
-    if !pkg_norm.is_empty() {
-        if let Some(exact) = banks
-            .iter()
-            .find(|b| b.category == want_cat && bank_stem(b) == pkg_norm)
-        {
-            return Some(exact);
-        }
-    }
-    if !prod_norm.is_empty() {
-        if let Some(exact) = banks
-            .iter()
-            .find(|b| b.category == want_cat && bank_stem(b) == prod_norm)
-        {
-            return Some(exact);
-        }
-    }
-    if pkg_norm.len() >= 4 {
-        if let Some(part) = banks.iter().find(|b| {
-            b.category == want_cat && {
-                let bs = bank_stem(b);
-                bs.len() >= 4 && (bs.contains(&pkg_norm) || pkg_norm.contains(&bs))
+    for candidate in [&pkg_norm, &base_norm, &prod_norm] {
+        if !candidate.is_empty() {
+            if let Some(exact) = banks
+                .iter()
+                .find(|b| b.category == want_cat && bank_stem(b) == *candidate)
+            {
+                return Some(exact);
             }
-        }) {
-            return Some(part);
+        }
+    }
+    for candidate in [&base_norm, &pkg_norm] {
+        if candidate.len() >= 4 {
+            if let Some(part) = banks.iter().find(|b| {
+                b.category == want_cat && {
+                    let bs = bank_stem(b);
+                    bs.len() >= 4 && (bs.contains(candidate.as_str()) || candidate.contains(&bs))
+                }
+            }) {
+                return Some(part);
+            }
+        }
+    }
+    None
+}
+
+/// Inspects a Boost or Goal Explosion `.upk` (`AkBank` export) to resolve its exact `.bnk` filename on disk.
+pub fn resolve_upk_primary_bnk_filename(cooked_dir: &Path, upk_pkg_name: &str) -> Option<String> {
+    if upk_pkg_name.is_empty() {
+        return None;
+    }
+    let live = cooked_dir.join(upk_pkg_name);
+    let bak = bak_path_for(&live);
+    let src = if bak.is_file() {
+        bak
+    } else if live.is_file() {
+        live
+    } else {
+        return None;
+    };
+    let (upk, _) = unpack_upk_from_disk(&src).ok()?;
+    let cue = inspect_primary_audio_cue(&upk)?;
+    let bnk = if cue.bank_name.to_ascii_lowercase().ends_with(".bnk") {
+        cue.bank_name
+    } else {
+        format!("{}.bnk", cue.bank_name)
+    };
+    if cooked_dir.join(&bnk).is_file() {
+        return Some(bnk);
+    }
+    if let Ok(entries) = fs::read_dir(cooked_dir) {
+        for e in entries.flatten() {
+            let nm = e.file_name().to_string_lossy().to_string();
+            if nm.eq_ignore_ascii_case(&bnk) && e.path().is_file() {
+                return Some(nm);
+            }
         }
     }
     None
@@ -846,6 +894,86 @@ pub fn build_standard_pcm_wav(sample_rate: u32, channels: u16, samples: &[i16]) 
         out.extend_from_slice(&s.to_le_bytes());
     }
     out
+}
+
+/// Downmixes multi-channel surround audio (`3ch`..`8ch`) to stereo and resamples uncommon rates
+/// (e.g. `6000`..`36000` Hz) to `48000 Hz` so Win32 `PlaySoundW` plays every decoded sound reliably.
+pub fn build_playable_stereo_wav(pcm: &DecodedPcmAudio) -> Vec<u8> {
+    let ch = pcm.channels.max(1) as usize;
+    let (out_ch, stereo_or_mono): (u16, Vec<f32>) = if ch <= 2 {
+        (ch as u16, pcm.samples_i16.iter().map(|&s| s as f32).collect())
+    } else {
+        let frames = pcm.samples_i16.len() / ch;
+        let mut st = Vec::with_capacity(frames * 2);
+        for fr in pcm.samples_i16.chunks_exact(ch) {
+            let (l, r) = match ch {
+                4 => (
+                    0.5 * (fr[0] as f32 + fr[2] as f32),
+                    0.5 * (fr[1] as f32 + fr[3] as f32),
+                ),
+                5 => (
+                    (fr[0] as f32 + 0.707 * fr[1] as f32 + 0.707 * fr[3] as f32) / 2.2,
+                    (fr[2] as f32 + 0.707 * fr[1] as f32 + 0.707 * fr[4] as f32) / 2.2,
+                ),
+                6 => (
+                    (fr[0] as f32 + 0.707 * fr[1] as f32 + 0.707 * fr[3] as f32 + 0.5 * fr[5] as f32) / 2.5,
+                    (fr[2] as f32 + 0.707 * fr[1] as f32 + 0.707 * fr[4] as f32 + 0.5 * fr[5] as f32) / 2.5,
+                ),
+                _ => {
+                    let mut sl = 0.0f32;
+                    let mut sr = 0.0f32;
+                    let mut cl = 0.0f32;
+                    let mut cr = 0.0f32;
+                    for (idx, &v) in fr.iter().enumerate() {
+                        if idx % 2 == 0 {
+                            sl += v as f32;
+                            cl += 1.0;
+                        } else {
+                            sr += v as f32;
+                            cr += 1.0;
+                        }
+                    }
+                    (sl / cl.max(1.0), sr / cr.max(1.0))
+                }
+            };
+            st.push(l);
+            st.push(r);
+        }
+        (2u16, st)
+    };
+
+    let target_sr = if pcm.sample_rate == 44100 || pcm.sample_rate == 48000 {
+        pcm.sample_rate
+    } else {
+        48000
+    };
+    let c = out_ch as usize;
+    let frames = stereo_or_mono.len() / c;
+    let out_samples: Vec<i16> = if target_sr == pcm.sample_rate || frames < 2 {
+        stereo_or_mono
+            .into_iter()
+            .map(|v| v.clamp(-32768.0, 32767.0).round() as i16)
+            .collect()
+    } else {
+        let out_frames = ((frames as u64 * target_sr as u64) / pcm.sample_rate.max(1) as u64).max(2) as usize;
+        let ratio = (frames - 1) as f64 / (out_frames - 1) as f64;
+        let mut resampled = Vec::with_capacity(out_frames * c);
+        for of in 0..out_frames {
+            let pos = of as f64 * ratio;
+            let i0 = (pos.floor() as usize).min(frames - 1);
+            let i1 = (i0 + 1).min(frames - 1);
+            let frac = (pos - i0 as f64) as f32;
+            for k in 0..c {
+                let s0 = stereo_or_mono[i0 * c + k];
+                let s1 = stereo_or_mono[i1 * c + k];
+                let v = s0 * (1.0 - frac) + s1 * frac;
+                resampled.push(v.clamp(-32768.0, 32767.0).round() as i16);
+            }
+        }
+        resampled
+    };
+
+    build_standard_pcm_wav(target_sr, out_ch, &out_samples)
 }
 
 fn decode_symphonia_bytes(bytes: Vec<u8>, ext_hint: &str) -> Result<DecodedPcmAudio, String> {
@@ -933,22 +1061,39 @@ fn decode_symphonia_bytes(bytes: Vec<u8>, ext_hint: &str) -> Result<DecodedPcmAu
 }
 
 fn convert_wwise_vorbis_to_ogg(wem: &[u8]) -> Result<Vec<u8>, String> {
-    let try_books = |use_aotuv: bool| -> Result<Vec<u8>, String> {
+    use ww2ogg::{CodebookLibrary, ForcePacketFormat, WwiseRiffVorbis};
+
+    let try_variant = |use_aotuv: bool,
+                       force_fmt: ForcePacketFormat,
+                       require_validate: bool|
+     -> Result<Vec<u8>, String> {
         let codebooks = if use_aotuv {
-            ww2ogg::CodebookLibrary::aotuv_codebooks()
+            CodebookLibrary::aotuv_codebooks()
         } else {
-            ww2ogg::CodebookLibrary::default_codebooks()
+            CodebookLibrary::default_codebooks()
         }
         .map_err(|e| format!("Codebook load failed: {e}"))?;
-        let mut conv = ww2ogg::WwiseRiffVorbis::new(std::io::Cursor::new(wem), codebooks)
+        let mut conv = WwiseRiffVorbis::builder(std::io::Cursor::new(wem), codebooks)
+            .inline_codebooks(false)
+            .full_setup(false)
+            .force_packet_format(force_fmt)
+            .build()
             .map_err(|e| format!("Wwise Vorbis parse failed: {e}"))?;
         let mut ogg_buf = Vec::with_capacity(wem.len() + 4096);
         conv.generate_ogg(&mut ogg_buf)
             .map_err(|e| format!("Ogg Vorbis rebuild failed: {e}"))?;
-        ww2ogg::validate(&ogg_buf).map_err(|e| format!("Vorbis validation failed: {e}"))?;
+        if require_validate {
+            ww2ogg::validate(&ogg_buf).map_err(|e| format!("Vorbis validation failed: {e}"))?;
+        }
         Ok(ogg_buf)
     };
-    try_books(true).or_else(|_| try_books(false))
+
+    try_variant(true, ForcePacketFormat::NoForce, true)
+        .or_else(|_| try_variant(false, ForcePacketFormat::NoForce, true))
+        .or_else(|_| try_variant(true, ForcePacketFormat::NoForce, false))
+        .or_else(|_| try_variant(false, ForcePacketFormat::NoForce, false))
+        .or_else(|_| try_variant(true, ForcePacketFormat::ForceNoModPackets, false))
+        .or_else(|_| try_variant(false, ForcePacketFormat::ForceNoModPackets, false))
 }
 
 /// Decodes a Wwise `.wem` byte buffer (`0xFFFF` Vorbis or `0xFFFE`/`0x0001` PCM) into PCM samples.
@@ -1005,7 +1150,7 @@ pub fn decode_user_audio_file(path: &Path) -> Result<(DecodedPcmAudio, Option<Ve
     Ok((pcm, None))
 }
 
-/// Extracts stream `stream_idx` from a live `.bnk` file and decodes it to playable PCM WAV + duration.
+/// Extracts stream `stream_idx` from a live `.bnk` file and decodes it to playable stereo 44.1/48 kHz PCM WAV + duration.
 pub fn extract_and_decode_bnk_stream_to_wav(
     cooked_dir: &Path,
     bnk_filename: &str,
@@ -1019,8 +1164,27 @@ pub fn extract_and_decode_bnk_stream_to_wav(
         .get(stream_idx)
         .ok_or_else(|| format!("Stream #{} not found in {}", stream_idx + 1, bnk_filename))?;
     let pcm = decode_wem_bytes_to_pcm(wem)?;
-    let wav = build_standard_pcm_wav(pcm.sample_rate, pcm.channels, &pcm.samples_i16);
+    let wav = build_playable_stereo_wav(&pcm);
     Ok((wav, pcm.duration_secs))
+}
+
+/// Resolves either a direct `.bnk` or a `.upk`'s `AkBank` reference and decodes stream `stream_idx` to playable WAV.
+pub fn extract_and_decode_item_or_bnk_preview(
+    cooked_dir: &Path,
+    bnk_filename_opt: Option<&str>,
+    upk_pkg_opt: Option<&str>,
+    stream_idx: usize,
+) -> Result<(Vec<u8>, f32, String), String> {
+    let bnk_name = if let Some(b) = bnk_filename_opt.filter(|s| !s.is_empty()) {
+        b.to_string()
+    } else if let Some(upk) = upk_pkg_opt.filter(|s| !s.is_empty()) {
+        resolve_upk_primary_bnk_filename(cooked_dir, upk)
+            .ok_or_else(|| format!("No playable .bnk soundbank linked in {}", upk))?
+    } else {
+        return Err("No soundbank available to preview".into());
+    };
+    let (wav, dur) = extract_and_decode_bnk_stream_to_wav(cooked_dir, &bnk_name, stream_idx)?;
+    Ok((wav, dur, bnk_name))
 }
 
 /// Converts any decoded PCM audio into a Rocket League Wwise-compatible 48 kHz mono 16-bit PCM `.wem`
@@ -1377,6 +1541,93 @@ mod bnk_tests {
     }
 
     #[test]
+    fn build_playable_stereo_wav_downmixes_surround_and_resamples_odd_rates() {
+        let frames = 2400usize; // 0.10s at 24 kHz
+        let mut samples = Vec::with_capacity(frames * 6);
+        for i in 0..frames {
+            let v = ((i as f32 * 440.0 * std::f32::consts::TAU / 24000.0).sin() * 8000.0) as i16;
+            samples.extend_from_slice(&[v, v / 2, v / 3, v / 4, v / 5, v / 6]);
+        }
+        let pcm = DecodedPcmAudio {
+            sample_rate: 24000,
+            channels: 6,
+            samples_i16: samples,
+            duration_secs: 0.1,
+        };
+        let wav = build_playable_stereo_wav(&pcm);
+        assert!(wav.starts_with(b"RIFF") && &wav[8..12] == b"WAVE");
+        let wfmt = u16::from_le_bytes([wav[20], wav[21]]);
+        let ch = u16::from_le_bytes([wav[22], wav[23]]);
+        let sr = crate::upk_engine::read_u32_le(&wav, 24);
+        assert_eq!(wfmt, 1);
+        assert_eq!(ch, 2);
+        assert_eq!(sr, 48000);
+        // 0.1s * 48000 * 2ch * 2bytes = 19200 bytes data + 44 header
+        assert!((wav.len() as isize - 19244).abs() <= 16, "len={}", wav.len());
+    }
+
+    #[test]
+    fn match_catalog_item_strips_sf_and_colors() {
+        let mk = |fname: &str, cat: &'static str| BnkBankSummary {
+            filename: fname.into(),
+            label: fname.into(),
+            category: cat,
+            size_bytes: 1000,
+            streams: vec![BnkStreamInfo {
+                wem_id: 1,
+                offset: 0,
+                size: 100,
+                duration_secs: 1.0,
+                sample_rate: 48000,
+                channels: 2,
+                format_tag: 0xFFFF,
+            }],
+            primary_duration_secs: 1.0,
+        };
+        let banks = vec![
+            mk("SFX_Boost_Alpha.bnk", "BOOST"),
+            mk("SFX_Boost_Plasma.bnk", "BOOST"),
+            mk("SFX_GoalExplosion_DuelingDragons.bnk", "GOAL"),
+        ];
+        let it1 = CatalogItem {
+            id: 1,
+            product: "Gold Rush".into(),
+            slot: "Rocket Boost".into(),
+            asset_package: "Boost_Alpha_SF.upk".into(),
+            asset_path: "".into(),
+            quality: "".into(),
+        };
+        assert_eq!(
+            match_catalog_item_to_bnk(&it1, "Rocket Boost", &banks).map(|b| b.filename.as_str()),
+            Some("SFX_Boost_Alpha.bnk")
+        );
+        let it2 = CatalogItem {
+            id: 2,
+            product: "Plasma Sky Blue".into(),
+            slot: "Rocket Boost".into(),
+            asset_package: "Boost_Plasma_SkyBlue_SF.upk".into(),
+            asset_path: "".into(),
+            quality: "".into(),
+        };
+        assert_eq!(
+            match_catalog_item_to_bnk(&it2, "Rocket Boost", &banks).map(|b| b.filename.as_str()),
+            Some("SFX_Boost_Plasma.bnk")
+        );
+        let it3 = CatalogItem {
+            id: 3,
+            product: "Dueling Dragons".into(),
+            slot: "Goal Explosion".into(),
+            asset_package: "Explosion_DuelingDragons_SF.upk".into(),
+            asset_path: "".into(),
+            quality: "".into(),
+        };
+        assert_eq!(
+            match_catalog_item_to_bnk(&it3, "Goal Explosion", &banks).map(|b| b.filename.as_str()),
+            Some("SFX_GoalExplosion_DuelingDragons.bnk")
+        );
+    }
+
+    #[test]
     fn live_rl_bnk_decode_if_installed() {
         let cooked = Path::new(r"C:\Program Files\Epic Games\rocketleague\TAGame\CookedPCConsole");
         if !cooked.join("VO_ScoreGoal.bnk").is_file() {
@@ -1387,5 +1638,45 @@ mod bnk_tests {
         assert!(wav.starts_with(b"RIFF") && &wav[8..12] == b"WAVE");
         assert!(wav.len() > 100_000);
         assert!((dur - 2.67).abs() < 0.25, "expected ~2.67s got {dur}");
+    }
+
+    #[test]
+    fn live_rl_multichannel_and_diverse_bnks_decode_to_playable_wav() {
+        let cooked = Path::new(r"C:\Program Files\Epic Games\rocketleague\TAGame\CookedPCConsole");
+        if !cooked.is_dir() {
+            return;
+        }
+        let summaries = scan_all_bnk_summaries(cooked);
+        assert!(!summaries.is_empty());
+
+        let mut picked: Vec<String> = Vec::new();
+        for cat in ["BOOST", "GOAL", "ANNOUNCER", "CROWD_UI"] {
+            for b in summaries.iter().filter(|b| b.category == cat && !b.streams.is_empty()).take(8) {
+                picked.push(b.filename.clone());
+            }
+        }
+        // Explicitly include a multi-channel or low-rate stream if present
+        for b in &summaries {
+            if b.streams.iter().any(|s| s.channels >= 5 || s.sample_rate < 44100)
+                && !picked.contains(&b.filename)
+            {
+                picked.push(b.filename.clone());
+                if picked.len() >= 40 {
+                    break;
+                }
+            }
+        }
+        assert!(picked.len() >= 25);
+        for bn in &picked {
+            let (wav, dur) = extract_and_decode_bnk_stream_to_wav(cooked, bn, 0)
+                .unwrap_or_else(|e| panic!("failed decoding {bn}: {e}"));
+            assert!(dur >= 0.0, "{bn} invalid dur");
+            let wfmt = u16::from_le_bytes([wav[20], wav[21]]);
+            let ch = u16::from_le_bytes([wav[22], wav[23]]);
+            let sr = crate::upk_engine::read_u32_le(&wav, 24);
+            assert_eq!(wfmt, 1, "{bn} must be PCM");
+            assert!(ch <= 2 && ch >= 1, "{bn} expected <=2 channels got {ch}");
+            assert!(sr == 44100 || sr == 48000, "{bn} expected 44.1/48k got {sr}");
+        }
     }
 }

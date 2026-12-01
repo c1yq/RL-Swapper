@@ -43,16 +43,20 @@ impl RLSwapperGui {
                 ui.separator();
                 ui.add_space(4.0);
                 let disk_baks = self.health_report.as_ref().map(|r| r.bak_filenames.as_slice()).unwrap_or(&[]);
-                if self.state.active_swaps.is_empty() && disk_baks.is_empty() {
+                let extra_ini_bak = (self.inp_has_backup && !self.state.active_swaps.contains_key("tainput.ini"))
+                    || (self.gfx_has_backup && !self.state.active_swaps.contains_key("tasystemsettings.ini"));
+                if self.state.active_swaps.is_empty() && disk_baks.is_empty() && !extra_ini_bak {
                     paint_empty_preview(ui, Vec2::new(ui.available_width(), 190.0), "No Active Changes", "Everything is original");
                 } else {
+                    let mut sorted_swaps: Vec<&ActiveSwapRecord> = self.state.active_swaps.values().collect();
+                    sorted_swaps.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.target_desc.cmp(&b.target_desc)));
                     list_frame().show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("min_reset_modal_list")
                             .auto_shrink([false, false])
                             .max_height(176.0)
                             .show(ui, |ui| {
-                                for rec in self.state.active_swaps.values() {
+                                for rec in &sorted_swaps {
                                     ui.horizontal(|ui| {
                                         ui.add_space(2.0);
                                         status_badge(ui, &rec.kind, TEXT_SECONDARY, false);
@@ -67,6 +71,36 @@ impl RLSwapperGui {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                             if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
                                                 restore_k = Some((rec.target_pkg.clone(), rec.target_desc.clone()));
+                                            }
+                                        });
+                                    });
+                                }
+                                if self.inp_has_backup && !self.state.active_swaps.contains_key("tainput.ini") {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(2.0);
+                                        status_badge(ui, "CONTROLS", TEXT_MUTED, false);
+                                        let w = (ui.available_width() - 94.0).max(80.0);
+                                        ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |lui| {
+                                            lui.add(egui::Label::new(RichText::new("TAInput.ini backup").color(TEXT_SECONDARY)).truncate().selectable(false));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                            if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                                restore_k = Some(("TAInput.ini".into(), "Controls (TAInput.ini)".into()));
+                                            }
+                                        });
+                                    });
+                                }
+                                if self.gfx_has_backup && !self.state.active_swaps.contains_key("tasystemsettings.ini") {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(2.0);
+                                        status_badge(ui, "GRAPHICS", TEXT_MUTED, false);
+                                        let w = (ui.available_width() - 94.0).max(80.0);
+                                        ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |lui| {
+                                            lui.add(egui::Label::new(RichText::new("TASystemSettings.ini backup").color(TEXT_SECONDARY)).truncate().selectable(false));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                            if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                                restore_k = Some(("TASystemSettings.ini".into(), "Graphics (TASystemSettings.ini)".into()));
                                             }
                                         });
                                     });

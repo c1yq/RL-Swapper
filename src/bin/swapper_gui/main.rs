@@ -33,14 +33,15 @@ pub(crate) use rl_swapper::mesh_3d::{
     DecalPaintFinish, StickerProjectionView,
 };
 pub(crate) use rl_swapper::studio_builders::{
-    build_custom_hud, build_standard_pcm_wav, decode_user_audio_file, export_decal_project,
-    extract_and_decode_bnk_stream_to_wav, format_duration_short,
-    generate_builtin_ball_look_for_cooked, generate_procedural_sky, import_decal_project,
-    inject_custom_antenna_flag, inject_custom_ball_all_modes, inject_custom_loading_screen,
-    inject_custom_sound_into_bnk, inject_custom_splash_bmp, is_splash_swapped,
-    list_loading_screen_targets, load_pristine_vanilla_ball_1024, match_catalog_item_to_bnk,
-    mute_bnk_bank, render_flag_preview, render_hud_live_preview, render_loading_screen_preview,
-    reset_custom_hud, restore_custom_splash_bmp, scan_all_bnk_summaries, splash_bmp_path,
+    build_custom_hud, build_playable_stereo_wav, decode_user_audio_file, export_decal_project,
+    extract_and_decode_item_or_bnk_preview,
+    format_duration_short, generate_builtin_ball_look_for_cooked, generate_procedural_sky,
+    import_decal_project, inject_custom_antenna_flag, inject_custom_ball_all_modes,
+    inject_custom_loading_screen, inject_custom_sound_into_bnk, inject_custom_splash_bmp,
+    is_splash_swapped, list_loading_screen_targets, load_pristine_vanilla_ball_1024,
+    match_catalog_item_to_bnk, mute_bnk_bank, render_flag_preview, render_hud_live_preview,
+    render_loading_screen_preview, reset_custom_hud, restore_custom_splash_bmp,
+    resolve_upk_primary_bnk_filename, scan_all_bnk_summaries, splash_bmp_path,
     swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary, HudStudioConfig,
     BUILTIN_BALL_LOOKS, HUD_PACKAGES,
 };
@@ -287,6 +288,9 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_custom_label: String,
     pub(crate) audio_custom_wav: Option<Vec<u8>>,
     pub(crate) audio_custom_duration: f32,
+    pub(crate) audio_custom_filter_cat: usize,
+    pub(crate) audio_pkg_bnk_cache: HashMap<String, Option<String>>,
+    pub(crate) audio_pkg_resolving: HashSet<String>,
 
     // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
     pub(crate) crop_modal: Option<ImageCropModal>,
@@ -624,6 +628,9 @@ impl RLSwapperGui {
             audio_custom_label: String::new(),
             audio_custom_wav: None,
             audio_custom_duration: 0.0,
+            audio_custom_filter_cat: 0,
+            audio_pkg_bnk_cache: HashMap::new(),
+            audio_pkg_resolving: HashSet::new(),
             crop_modal: None,
             workshop_library,
             workshop_selected_idx: 0,
@@ -977,13 +984,25 @@ impl eframe::App for RLSwapperGui {
                         self.audio_bnk_cache_key = (cooked_dir, revision);
                     }
                 }
+                WorkerEvent::AudioPkgBnkResolved { gen, pkg_key, bnk_name } => {
+                    self.audio_pkg_resolving.remove(&pkg_key);
+                    if gen == self.cooked_dir_gen {
+                        self.audio_pkg_bnk_cache.insert(pkg_key, bnk_name);
+                    }
+                }
                 WorkerEvent::AudioPreviewReady { key, res } => {
                     if self.audio_loading_preview_key.as_deref() == Some(key.as_str()) {
                         self.audio_loading_preview_key = None;
                     }
                     match res {
-                        Ok((wav, dur)) => {
-                            self.audio_player.play_wav(key, wav, dur);
+                        Ok((wav, dur, resolved_pair)) => {
+                            if let Some((pkg_k, bnk_n)) = resolved_pair {
+                                self.audio_pkg_bnk_cache.insert(pkg_k, Some(bnk_n));
+                            }
+                            if let Err(e) = self.audio_player.play_wav(key, wav, dur) {
+                                self.status_is_error = true;
+                                self.status_text = e;
+                            }
                         }
                         Err(e) => {
                             self.status_is_error = true;
@@ -1321,11 +1340,20 @@ impl eframe::App for RLSwapperGui {
             self.last_proc_check = Instant::now();
         }
 
-        let swap_cnt = self
-            .health_report
-            .as_ref()
-            .map(|r| r.total_bak_files.max(self.state.active_swaps.len()))
-            .unwrap_or(self.state.active_swaps.len());
+        let mut swap_cnt = self.state.active_swaps.len();
+        if let Some(ref rep) = self.health_report {
+            for pkg in &rep.bak_filenames {
+                if !self.state.active_swaps.contains_key(&pkg.to_lowercase()) {
+                    swap_cnt += 1;
+                }
+            }
+        }
+        if self.inp_has_backup && !self.state.active_swaps.contains_key("tainput.ini") {
+            swap_cnt += 1;
+        }
+        if self.gfx_has_backup && !self.state.active_swaps.contains_key("tasystemsettings.ini") {
+            swap_cnt += 1;
+        }
         let cooked_ok = Path::new(&self.cooked_dir).is_dir();
 
         // Sharp OLED Black Terminal Sidebar
@@ -2363,6 +2391,9 @@ mod tests {
             audio_custom_label: String::new(),
             audio_custom_wav: None,
             audio_custom_duration: 0.0,
+            audio_custom_filter_cat: 0,
+            audio_pkg_bnk_cache: HashMap::new(),
+            audio_pkg_resolving: HashSet::new(),
             crop_modal: None,
             workshop_library: Vec::new(),
             workshop_selected_idx: 0,

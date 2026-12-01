@@ -22,14 +22,22 @@ impl RLSwapperGui {
                             } else {
                                 self.gfx_selected_preset.short_badge().to_string()
                             };
-                            self.state.active_graphics_preset = Some(applied_tag);
+                            self.state.active_graphics_preset = Some(applied_tag.clone());
                             if let Some((c, ro, bak)) = read_current_graphics_settings() {
                                 self.gfx_ini_dark_now = c.dark_lighting;
                                 self.gfx_inferred_preset = infer_graphics_preset_badge(&c).map(|s| s.to_string());
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
                             }
-                            self.save_state();
+                            self.record_swap(ActiveSwapRecord {
+                                target_pkg: "TASystemSettings.ini".into(),
+                                donor_desc: applied_tag,
+                                target_desc: "Graphics (TASystemSettings.ini)".into(),
+                                kind: "GRAPHICS".into(),
+                                slot: "Config".into(),
+                                ..Default::default()
+                            });
+                            self.refresh_health_report();
                             self.status_is_error = false;
                             self.status_text = msg;
                         }
@@ -56,7 +64,7 @@ impl RLSwapperGui {
                                     .map(|s| s.chars().take(16).collect::<String>().to_ascii_uppercase())
                                     .filter(|s| !s.is_empty())
                                     .unwrap_or_else(|| "IMPORTED INI".into());
-                                self.state.active_graphics_preset = Some(imp_name);
+                                self.state.active_graphics_preset = Some(imp_name.clone());
                                 if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                                     self.gfx_ini_dark_now = cfg.dark_lighting;
                                     self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
@@ -64,7 +72,15 @@ impl RLSwapperGui {
                                     self.gfx_ini_readonly_now = ro;
                                     self.gfx_has_backup = bak;
                                 }
-                                self.save_state();
+                                self.record_swap(ActiveSwapRecord {
+                                    target_pkg: "TASystemSettings.ini".into(),
+                                    donor_desc: imp_name,
+                                    target_desc: "Graphics (TASystemSettings.ini)".into(),
+                                    kind: "GRAPHICS".into(),
+                                    slot: "Config".into(),
+                                    ..Default::default()
+                                });
+                                self.refresh_health_report();
                                 self.status_is_error = false;
                                 self.status_text = msg;
                             }
@@ -91,8 +107,13 @@ impl RLSwapperGui {
                                 self.gfx_has_backup = bak;
                             } else {
                                 self.gfx_inferred_preset = None;
+                                self.gfx_has_backup = false;
                             }
+                            self.state.active_swaps.remove("tasystemsettings.ini");
+                            self.state.swap_history.retain(|x| x != "tasystemsettings.ini");
+                            self.bump_swaps_revision();
                             self.save_state();
+                            self.refresh_health_report();
                             self.status_is_error = false;
                             self.status_text = msg;
                         }

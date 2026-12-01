@@ -343,10 +343,10 @@ impl AudioPreviewPlayer {
         self.duration_secs = 0.0;
     }
 
-    pub(crate) fn play_wav(&mut self, key: String, wav: Vec<u8>, duration_secs: f32) {
+    pub(crate) fn play_wav(&mut self, key: String, wav: Vec<u8>, duration_secs: f32) -> Result<(), String> {
         self.stop();
         if wav.len() < 44 {
-            return;
+            return Err("Decoded WAV buffer was too small".into());
         }
         let boxed = wav.into_boxed_slice();
         #[cfg(target_os = "windows")]
@@ -358,13 +358,14 @@ impl AudioPreviewPlayer {
                 0x0001 | 0x0002 | 0x0004,
             );
             if ok == 0 {
-                return;
+                return Err("Windows PlaySoundW rejected WAV playback format".into());
             }
         }
         self.active_wav = Some(boxed);
         self.playing_key = Some(key);
         self.started_at = Some(std::time::Instant::now());
         self.duration_secs = duration_secs.max(0.05);
+        Ok(())
     }
 
     pub(crate) fn poll_is_playing(&mut self) -> bool {
@@ -392,9 +393,14 @@ pub(crate) enum WorkerEvent {
         revision: u64,
         banks: Vec<BnkBankSummary>,
     },
+    AudioPkgBnkResolved {
+        gen: u64,
+        pkg_key: String,
+        bnk_name: Option<String>,
+    },
     AudioPreviewReady {
         key: String,
-        res: Result<(Vec<u8>, f32), String>,
+        res: Result<(Vec<u8>, f32, Option<(String, String)>), String>,
     },
     CustomAudioLoaded {
         path: PathBuf,
@@ -900,6 +906,47 @@ pub(crate) fn save_custom_ball_to_library(pack: &AlphaConsoleBallPack) {
     if let Some(ref im) = pack.mask_img {
         let _ = im.save(sub.join("mask.png"));
     }
+}
+
+pub(crate) fn save_custom_audio_to_library(src: &Path) -> PathBuf {
+    let dir = get_custom_items_dir("Audio");
+    let fname = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("custom_sound.wav");
+    let dst = dir.join(fname);
+    if !src.eq(&dst) {
+        let _ = fs::copy(src, &dst);
+    }
+    if dst.is_file() {
+        dst
+    } else {
+        src.to_path_buf()
+    }
+}
+
+pub(crate) fn list_saved_custom_audio() -> Vec<(String, PathBuf)> {
+    let dir = get_custom_items_dir("Audio");
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "wav" | "mp3" | "ogg" | "flac" | "wem") {
+                let nm = e.file_name().to_string_lossy().to_string();
+                out.push((nm, p));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out
 }
 
 pub(crate) fn list_saved_custom_balls() -> Vec<(String, PathBuf)> {

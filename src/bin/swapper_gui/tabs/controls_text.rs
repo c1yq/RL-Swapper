@@ -24,11 +24,21 @@ impl RLSwapperGui {
                 if white_cta_button(rui, !self.is_busy && ini_exists, "Apply Controls", 124.0) {
                     match apply_input_ini_settings(&self.inp_cfg, self.inp_lock_readonly) {
                         Ok(msg) => {
+                            let label = self.inp_cfg.preset_label.clone();
                             if let Some((cfg, ro, bak)) = read_current_input_settings() {
                                 self.inp_cfg = cfg;
                                 self.inp_ini_readonly_now = ro;
                                 self.inp_has_backup = bak;
                             }
+                            self.record_swap(ActiveSwapRecord {
+                                target_pkg: "TAInput.ini".into(),
+                                donor_desc: label,
+                                target_desc: "Controls (TAInput.ini)".into(),
+                                kind: "CONTROLS".into(),
+                                slot: "Config".into(),
+                                ..Default::default()
+                            });
+                            self.refresh_health_report();
                             self.status_is_error = false;
                             self.status_text = msg;
                         }
@@ -49,6 +59,11 @@ impl RLSwapperGui {
                                 self.inp_has_backup = false;
                                 self.inp_ini_readonly_now = false;
                             }
+                            self.state.active_swaps.remove("tainput.ini");
+                            self.state.swap_history.retain(|x| x != "tainput.ini");
+                            self.bump_swaps_revision();
+                            self.save_state();
+                            self.refresh_health_report();
                             self.status_is_error = false;
                             self.status_text = msg;
                         }
@@ -62,11 +77,25 @@ impl RLSwapperGui {
                     if let Some(p) = rfd::FileDialog::new().add_filter("INI", &["ini"]).pick_file() {
                         match import_custom_input_ini(&p, self.inp_lock_readonly) {
                             Ok(msg) => {
+                                let imp_nm = p
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("Imported TAInput.ini")
+                                    .to_string();
                                 if let Some((cfg, ro, bak)) = read_current_input_settings() {
                                     self.inp_cfg = cfg;
                                     self.inp_ini_readonly_now = ro;
                                     self.inp_has_backup = bak;
                                 }
+                                self.record_swap(ActiveSwapRecord {
+                                    target_pkg: "TAInput.ini".into(),
+                                    donor_desc: imp_nm,
+                                    target_desc: "Controls (TAInput.ini)".into(),
+                                    kind: "CONTROLS".into(),
+                                    slot: "Config".into(),
+                                    ..Default::default()
+                                });
+                                self.refresh_health_report();
                                 self.status_is_error = false;
                                 self.status_text = msg;
                             }

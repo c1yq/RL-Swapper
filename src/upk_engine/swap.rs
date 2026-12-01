@@ -1475,7 +1475,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         for entry in entries.flatten() {
             let nm = entry.file_name().to_string_lossy().to_string();
             let low = nm.to_lowercase();
-            if low.ends_with(".upk.bak") {
+            if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
                 rep.total_bak_files += 1;
                 let base_pkg = nm[..nm.len() - 4].to_string();
                 if base_pkg.eq_ignore_ascii_case("Labs_Underpass_P.upk") {
@@ -1495,6 +1495,14 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
                     rep.damaged_avatar_borders.push(nm);
                 }
             }
+        }
+    }
+
+    if let Some(tagame_dir) = cooked_dir.parent() {
+        let splash_bak = tagame_dir.join("Splash").join("PCConsole").join("Splash.bmp.bak");
+        if splash_bak.is_file() {
+            rep.total_bak_files += 1;
+            rep.bak_filenames.push("Splash.bmp".to_string());
         }
     }
 
@@ -1519,8 +1527,12 @@ pub fn repair_cooked_health(cooked_dir: &Path) -> (usize, usize) {
     let mut repaired_borders = 0usize;
     let rep = inspect_cooked_health(cooked_dir);
     for pkg in &rep.missing_vault_backups {
+        if pkg.eq_ignore_ascii_case("Splash.bmp") {
+            continue;
+        }
         let bak = bak_path_for(&cooked_dir.join(pkg));
-        if bak.exists() && !is_avatar_border_modified(&bak) {
+        let is_upk = pkg.to_ascii_lowercase().ends_with(".upk");
+        if bak.exists() && (!is_upk || !is_avatar_border_modified(&bak)) {
             if fs::copy(&bak, vault_backup_path(Path::new(pkg))).is_ok() {
                 synced_vault += 1;
             }
@@ -1912,6 +1924,35 @@ pub fn launch_rocket_league(
             cmd.spawn().map_err(|e| format!("Failed starting RocketLeague.exe: {e}"))?;
             Ok("Launched RocketLeague.exe".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn inspect_cooked_health_detects_upk_bnk_bin_and_splash_backups() {
+        let root = std::env::temp_dir().join("rl_test_health_all_baks");
+        let _ = fs::remove_dir_all(&root);
+        let cooked = root.join("TAGame").join("CookedPCConsole");
+        let splash = root.join("TAGame").join("Splash").join("PCConsole");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::create_dir_all(&splash).unwrap();
+
+        fs::write(cooked.join("Boost_Alpha_SF.upk.bak"), b"upk").unwrap();
+        fs::write(cooked.join("VO_ScoreGoal.bnk.bak"), b"bnk").unwrap();
+        fs::write(cooked.join("Coalesced_INT.bin.bak"), b"bin").unwrap();
+        fs::write(splash.join("Splash.bmp.bak"), b"bmp").unwrap();
+
+        let rep = inspect_cooked_health(&cooked);
+        assert_eq!(rep.total_bak_files, 4);
+        assert!(rep.bak_filenames.iter().any(|s| s == "Boost_Alpha_SF.upk"));
+        assert!(rep.bak_filenames.iter().any(|s| s == "VO_ScoreGoal.bnk"));
+        assert!(rep.bak_filenames.iter().any(|s| s == "Coalesced_INT.bin"));
+        assert!(rep.bak_filenames.iter().any(|s| s == "Splash.bmp"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

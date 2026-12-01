@@ -195,6 +195,9 @@ impl RLSwapperGui {
         self.coalesced_archive = None;
         self.coalesced_langs.clear();
         self.coalesced_dirty = false;
+        self.audio_pkg_bnk_cache.clear();
+        self.audio_pkg_resolving.clear();
+        self.audio_player.stop();
         if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
             self.workshop_missing_deps = scan_upk_external_dependencies(
                 &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
@@ -650,6 +653,62 @@ impl RLSwapperGui {
                     self.state.swap_history.retain(|x| x != "splash.bmp");
                     self.bump_swaps_revision();
                     self.save_state();
+                    self.refresh_health_report();
+                    self.status_is_error = false;
+                    self.status_text = msg;
+                }
+                Err(e) => {
+                    self.status_is_error = true;
+                    self.status_text = e;
+                }
+            }
+            return;
+        }
+        if pkg_name.eq_ignore_ascii_case("TAInput.ini") {
+            match restore_input_ini_backup() {
+                Ok(msg) => {
+                    if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                        self.inp_cfg = cfg;
+                        self.inp_ini_readonly_now = ro;
+                        self.inp_has_backup = bak;
+                    } else {
+                        self.inp_has_backup = false;
+                        self.inp_ini_readonly_now = false;
+                    }
+                    self.state.active_swaps.remove("tainput.ini");
+                    self.state.swap_history.retain(|x| x != "tainput.ini");
+                    self.bump_swaps_revision();
+                    self.save_state();
+                    self.refresh_health_report();
+                    self.status_is_error = false;
+                    self.status_text = msg;
+                }
+                Err(e) => {
+                    self.status_is_error = true;
+                    self.status_text = e;
+                }
+            }
+            return;
+        }
+        if pkg_name.eq_ignore_ascii_case("TASystemSettings.ini") {
+            match restore_graphics_ini_backup() {
+                Ok(msg) => {
+                    self.state.active_graphics_preset = None;
+                    if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                        self.gfx_ini_dark_now = cfg.dark_lighting;
+                        self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                        self.gfx_cfg = cfg;
+                        self.gfx_ini_readonly_now = ro;
+                        self.gfx_has_backup = bak;
+                    } else {
+                        self.gfx_inferred_preset = None;
+                        self.gfx_has_backup = false;
+                    }
+                    self.state.active_swaps.remove("tasystemsettings.ini");
+                    self.state.swap_history.retain(|x| x != "tasystemsettings.ini");
+                    self.bump_swaps_revision();
+                    self.save_state();
+                    self.refresh_health_report();
                     self.status_is_error = false;
                     self.status_text = msg;
                 }
@@ -847,6 +906,62 @@ impl RLSwapperGui {
                             self.state.active_swaps.remove(&last_key);
                             self.bump_swaps_revision();
                             self.save_state();
+                            self.refresh_health_report();
+                            self.status_is_error = false;
+                            self.status_text = msg;
+                        }
+                        Err(e) => {
+                            self.state.swap_history.push(last_key);
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                    return;
+                }
+                if rec.target_pkg.eq_ignore_ascii_case("TAInput.ini") {
+                    match restore_input_ini_backup() {
+                        Ok(msg) => {
+                            if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                                self.inp_cfg = cfg;
+                                self.inp_ini_readonly_now = ro;
+                                self.inp_has_backup = bak;
+                            } else {
+                                self.inp_has_backup = false;
+                                self.inp_ini_readonly_now = false;
+                            }
+                            self.state.active_swaps.remove(&last_key);
+                            self.bump_swaps_revision();
+                            self.save_state();
+                            self.refresh_health_report();
+                            self.status_is_error = false;
+                            self.status_text = msg;
+                        }
+                        Err(e) => {
+                            self.state.swap_history.push(last_key);
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                    return;
+                }
+                if rec.target_pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
+                    match restore_graphics_ini_backup() {
+                        Ok(msg) => {
+                            self.state.active_graphics_preset = None;
+                            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                self.gfx_ini_dark_now = cfg.dark_lighting;
+                                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                self.gfx_cfg = cfg;
+                                self.gfx_ini_readonly_now = ro;
+                                self.gfx_has_backup = bak;
+                            } else {
+                                self.gfx_inferred_preset = None;
+                                self.gfx_has_backup = false;
+                            }
+                            self.state.active_swaps.remove(&last_key);
+                            self.bump_swaps_revision();
+                            self.save_state();
+                            self.refresh_health_report();
                             self.status_is_error = false;
                             self.status_text = msg;
                         }
@@ -887,6 +1002,7 @@ impl RLSwapperGui {
         if self.is_busy {
             return;
         }
+        self.audio_player.stop();
         let cdir = PathBuf::from(&self.cooked_dir);
         if let Err(e) = ensure_rl_closed_for_write(&cdir) {
             self.status_is_error = true;
@@ -910,6 +1026,24 @@ impl RLSwapperGui {
                 }
                 continue;
             }
+            if pkg.eq_ignore_ascii_case("TAInput.ini") {
+                if restore_input_ini_backup().is_ok() {
+                    self.state.active_swaps.remove(&k);
+                    self.state.swap_history.retain(|x| x != &k);
+                } else {
+                    failed_pkgs.push(pkg);
+                }
+                continue;
+            }
+            if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
+                if restore_graphics_ini_backup().is_ok() {
+                    self.state.active_swaps.remove(&k);
+                    self.state.swap_history.retain(|x| x != &k);
+                } else {
+                    failed_pkgs.push(pkg);
+                }
+                continue;
+            }
             let tp = cdir.join(&pkg);
             let bak_ex = bak_path_for(&tp).exists();
             if restore_single_package(&tp) || !bak_ex {
@@ -922,12 +1056,45 @@ impl RLSwapperGui {
         }
         let fresh_rep = inspect_cooked_health(&cdir);
         for pkg in &fresh_rep.bak_filenames {
+            if pkg.eq_ignore_ascii_case("Splash.bmp") {
+                if restore_custom_splash_bmp(&cdir).is_err() && is_splash_swapped(&cdir) {
+                    failed_pkgs.push(pkg.clone());
+                }
+                continue;
+            }
             if !restore_single_package(&cdir.join(pkg)) {
                 if !failed_pkgs.iter().any(|f| f.eq_ignore_ascii_case(pkg)) {
                     failed_pkgs.push(pkg.clone());
                 }
             }
         }
+        if self.inp_has_backup {
+            let _ = restore_input_ini_backup();
+            if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                self.inp_cfg = cfg;
+                self.inp_ini_readonly_now = ro;
+                self.inp_has_backup = bak;
+            } else {
+                self.inp_has_backup = false;
+                self.inp_ini_readonly_now = false;
+            }
+        }
+        if self.gfx_has_backup {
+            let _ = restore_graphics_ini_backup();
+            self.state.active_graphics_preset = None;
+            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                self.gfx_ini_dark_now = cfg.dark_lighting;
+                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                self.gfx_cfg = cfg;
+                self.gfx_ini_readonly_now = ro;
+                self.gfx_has_backup = bak;
+            } else {
+                self.gfx_inferred_preset = None;
+                self.gfx_has_backup = false;
+            }
+        }
+        self.coalesced_archive = None;
+        self.coalesced_dirty = false;
         clear_rl_texture_cache();
         if failed_pkgs.is_empty() {
             self.state.active_swaps.clear();
