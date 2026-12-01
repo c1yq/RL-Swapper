@@ -302,8 +302,105 @@ pub(crate) struct StudioStateDelta {
     pub(crate) clean_reset: bool,
 }
 
+pub(crate) struct AudioPreviewPlayer {
+    active_wav: Option<Box<[u8]>>,
+    pub(crate) playing_key: Option<String>,
+    pub(crate) started_at: Option<std::time::Instant>,
+    pub(crate) duration_secs: f32,
+}
+
+impl Default for AudioPreviewPlayer {
+    fn default() -> Self {
+        Self {
+            active_wav: None,
+            playing_key: None,
+            started_at: None,
+            duration_secs: 0.0,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "winmm")]
+extern "system" {
+    fn PlaySoundW(
+        pszSound: *const u16,
+        hmod: *mut std::ffi::c_void,
+        fdwSound: u32,
+    ) -> i32;
+}
+
+impl AudioPreviewPlayer {
+    pub(crate) fn stop(&mut self) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            // Stop playback BEFORE dropping the boxed WAV buffer in memory.
+            let _ = PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+        }
+        self.active_wav = None;
+        self.playing_key = None;
+        self.started_at = None;
+        self.duration_secs = 0.0;
+    }
+
+    pub(crate) fn play_wav(&mut self, key: String, wav: Vec<u8>, duration_secs: f32) {
+        self.stop();
+        if wav.len() < 44 {
+            return;
+        }
+        let boxed = wav.into_boxed_slice();
+        #[cfg(target_os = "windows")]
+        unsafe {
+            // SND_ASYNC (0x0001) | SND_NODEFAULT (0x0002) | SND_MEMORY (0x0004)
+            let ok = PlaySoundW(
+                boxed.as_ptr() as *const u16,
+                std::ptr::null_mut(),
+                0x0001 | 0x0002 | 0x0004,
+            );
+            if ok == 0 {
+                return;
+            }
+        }
+        self.active_wav = Some(boxed);
+        self.playing_key = Some(key);
+        self.started_at = Some(std::time::Instant::now());
+        self.duration_secs = duration_secs.max(0.05);
+    }
+
+    pub(crate) fn poll_is_playing(&mut self) -> bool {
+        if let (Some(_), Some(started)) = (&self.playing_key, self.started_at) {
+            if started.elapsed().as_secs_f32() >= self.duration_secs + 0.15 {
+                self.stop();
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+}
+
+impl Drop for AudioPreviewPlayer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 pub(crate) enum WorkerEvent {
     HealthReady(CookedHealthReport),
+    AudioBnkIndexReady {
+        cooked_dir: String,
+        revision: u64,
+        banks: Vec<BnkBankSummary>,
+    },
+    AudioPreviewReady {
+        key: String,
+        res: Result<(Vec<u8>, f32), String>,
+    },
+    CustomAudioLoaded {
+        path: PathBuf,
+        name: String,
+        res: Result<(Vec<u8>, f32), String>,
+    },
     ColorProfileReady {
         gen: u64,
         pkg_key: String,

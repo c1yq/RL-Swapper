@@ -33,14 +33,16 @@ pub(crate) use rl_swapper::mesh_3d::{
     DecalPaintFinish, StickerProjectionView,
 };
 pub(crate) use rl_swapper::studio_builders::{
-    build_custom_hud, export_decal_project, generate_builtin_ball_look_for_cooked,
-    generate_procedural_sky, import_decal_project, inject_custom_antenna_flag,
-    inject_custom_ball_all_modes, inject_custom_loading_screen, inject_custom_splash_bmp,
-    is_splash_swapped, list_bnk_banks, list_loading_screen_targets,
-    load_pristine_vanilla_ball_1024, mute_bnk_bank, render_flag_preview, render_hud_live_preview,
-    render_loading_screen_preview, reset_custom_hud, restore_custom_splash_bmp, splash_bmp_path,
-    swap_bnk_audio_streams, swap_item_audio_only, HudStudioConfig, BUILTIN_BALL_LOOKS,
-    HUD_PACKAGES,
+    build_custom_hud, build_standard_pcm_wav, decode_user_audio_file, export_decal_project,
+    extract_and_decode_bnk_stream_to_wav, format_duration_short,
+    generate_builtin_ball_look_for_cooked, generate_procedural_sky, import_decal_project,
+    inject_custom_antenna_flag, inject_custom_ball_all_modes, inject_custom_loading_screen,
+    inject_custom_sound_into_bnk, inject_custom_splash_bmp, is_splash_swapped,
+    list_loading_screen_targets, load_pristine_vanilla_ball_1024, match_catalog_item_to_bnk,
+    mute_bnk_bank, render_flag_preview, render_hud_live_preview, render_loading_screen_preview,
+    reset_custom_hud, restore_custom_splash_bmp, scan_all_bnk_summaries, splash_bmp_path,
+    swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary, HudStudioConfig,
+    BUILTIN_BALL_LOOKS, HUD_PACKAGES,
 };
 pub(crate) use rl_swapper::updater::{
     apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
@@ -271,6 +273,20 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_target_search: String,
     pub(crate) audio_donor_idx: usize,
     pub(crate) audio_target_idx: usize,
+    pub(crate) audio_bnk_cache: Vec<BnkBankSummary>,
+    pub(crate) audio_bnk_cache_key: (String, u64),
+    pub(crate) audio_bnk_scanning: bool,
+    pub(crate) audio_donor_cache_key: (usize, String, u64, usize),
+    pub(crate) audio_cached_donors: Vec<usize>,
+    pub(crate) audio_target_cache_key: (usize, String, u64, usize),
+    pub(crate) audio_cached_targets: Vec<usize>,
+    pub(crate) audio_selected_stream_idx: Option<usize>,
+    pub(crate) audio_player: AudioPreviewPlayer,
+    pub(crate) audio_loading_preview_key: Option<String>,
+    pub(crate) audio_custom_path: Option<PathBuf>,
+    pub(crate) audio_custom_label: String,
+    pub(crate) audio_custom_wav: Option<Vec<u8>>,
+    pub(crate) audio_custom_duration: f32,
 
     // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
     pub(crate) crop_modal: Option<ImageCropModal>,
@@ -594,6 +610,20 @@ impl RLSwapperGui {
             audio_target_search: String::new(),
             audio_donor_idx: 0,
             audio_target_idx: 0,
+            audio_bnk_cache: Vec::new(),
+            audio_bnk_cache_key: (String::new(), 0),
+            audio_bnk_scanning: false,
+            audio_donor_cache_key: (usize::MAX, String::new(), 0, 0),
+            audio_cached_donors: Vec::new(),
+            audio_target_cache_key: (usize::MAX, String::new(), 0, 0),
+            audio_cached_targets: Vec::new(),
+            audio_selected_stream_idx: None,
+            audio_player: AudioPreviewPlayer::default(),
+            audio_loading_preview_key: None,
+            audio_custom_path: None,
+            audio_custom_label: String::new(),
+            audio_custom_wav: None,
+            audio_custom_duration: 0.0,
             crop_modal: None,
             workshop_library,
             workshop_selected_idx: 0,
@@ -939,6 +969,47 @@ impl eframe::App for RLSwapperGui {
             match ev {
                 WorkerEvent::HealthReady(rep) => {
                     self.health_report = Some(rep);
+                }
+                WorkerEvent::AudioBnkIndexReady { cooked_dir, revision, banks } => {
+                    self.audio_bnk_scanning = false;
+                    if cooked_dir == self.cooked_dir && revision == self.swaps_revision {
+                        self.audio_bnk_cache = banks;
+                        self.audio_bnk_cache_key = (cooked_dir, revision);
+                    }
+                }
+                WorkerEvent::AudioPreviewReady { key, res } => {
+                    if self.audio_loading_preview_key.as_deref() == Some(key.as_str()) {
+                        self.audio_loading_preview_key = None;
+                    }
+                    match res {
+                        Ok((wav, dur)) => {
+                            self.audio_player.play_wav(key, wav, dur);
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = format!("Preview failed: {}", e);
+                        }
+                    }
+                }
+                WorkerEvent::CustomAudioLoaded { path, name, res } => {
+                    match res {
+                        Ok((wav, dur)) => {
+                            self.audio_custom_path = Some(path);
+                            self.audio_custom_label = name.clone();
+                            self.audio_custom_wav = Some(wav);
+                            self.audio_custom_duration = dur;
+                            self.status_is_error = false;
+                            self.status_text = format!(
+                                "Loaded '{}' ({}) — ready to preview or inject",
+                                name,
+                                format_duration_short(dur)
+                            );
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = format!("Could not load audio file: {}", e);
+                        }
+                    }
                 }
                 WorkerEvent::ColorProfileReady { gen, pkg_key, profile } => {
                     if gen == self.cooked_dir_gen {
@@ -2278,6 +2349,20 @@ mod tests {
             audio_target_search: String::new(),
             audio_donor_idx: 0,
             audio_target_idx: 0,
+            audio_bnk_cache: Vec::new(),
+            audio_bnk_cache_key: (String::new(), 0),
+            audio_bnk_scanning: false,
+            audio_donor_cache_key: (usize::MAX, String::new(), 0, 0),
+            audio_cached_donors: Vec::new(),
+            audio_target_cache_key: (usize::MAX, String::new(), 0, 0),
+            audio_cached_targets: Vec::new(),
+            audio_selected_stream_idx: None,
+            audio_player: AudioPreviewPlayer::default(),
+            audio_loading_preview_key: None,
+            audio_custom_path: None,
+            audio_custom_label: String::new(),
+            audio_custom_wav: None,
+            audio_custom_duration: 0.0,
             crop_modal: None,
             workshop_library: Vec::new(),
             workshop_selected_idx: 0,

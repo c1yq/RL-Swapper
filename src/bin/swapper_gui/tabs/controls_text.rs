@@ -125,106 +125,134 @@ impl RLSwapperGui {
                 );
                 wui.add_space(8.0);
 
-                egui::Grid::new("inp_tuning_grid")
-                    .num_columns(3)
-                    .spacing([18.0, 10.0])
-                    .show(wui, |grid| {
-                        let mut slider_row = |lbl: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, fmt: &str, tip: &str| {
-                            grid.label(RichText::new(lbl).font(FontId::monospace(11.0)).color(TEXT_PRIMARY))
-                                .on_hover_text(tip);
-                            grid.add(
-                                egui::Slider::new(val, range)
-                                    .step_by(step)
-                                    .show_value(false),
-                            );
-                            grid.label(
-                                RichText::new(fmt.to_string())
-                                    .font(FontId::monospace(11.0))
-                                    .color(MINT),
-                            );
-                            grid.end_row();
-                        };
+                wui.vertical(|rows_ui| {
+                    rows_ui.spacing_mut().item_spacing.y = 8.0;
+                    let mut slider_row = |lbl: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, fmt: &str, tip: &str| {
+                        rows_ui.horizontal(|row| {
+                            row.spacing_mut().item_spacing.x = 12.0;
+                            let lbl_resp = row
+                                .allocate_ui_with_layout(Vec2::new(230.0, 24.0), Layout::left_to_right(Align::Center), |lui| {
+                                    lui.add(
+                                        egui::Label::new(
+                                            RichText::new(lbl).font(FontId::monospace(11.0)).color(TEXT_PRIMARY),
+                                        )
+                                        .wrap_mode(egui::TextWrapMode::Extend)
+                                        .selectable(false),
+                                    )
+                                })
+                                .response;
+                            lbl_resp.on_hover_text(tip);
 
-                        let dz_txt = format!("{:.2}", self.inp_cfg.gamepad_deadzone);
-                        slider_row(
-                            "Gamepad Deadzone",
-                            &mut self.inp_cfg.gamepad_deadzone,
-                            0.03..=0.50,
-                            0.01,
-                            &dz_txt,
-                            "Left/right stick inner deadzone (lower = faster micro-corrections, higher = prevents stick drift)",
-                        );
+                            row.scope(|sui| {
+                                sui.spacing_mut().slider_width = 200.0;
+                                sui.add(
+                                    egui::Slider::new(val, range)
+                                        .step_by(step)
+                                        .show_value(false),
+                                );
+                            });
 
-                        let fl_txt = format!("{:.2}", self.inp_cfg.freelook_deadzone);
-                        slider_row(
-                            "FreeLook Deadzone",
-                            &mut self.inp_cfg.freelook_deadzone,
-                            0.03..=0.40,
-                            0.01,
-                            &fl_txt,
-                            "Right-stick camera swivel deadzone",
-                        );
+                            row.allocate_ui_with_layout(Vec2::new(64.0, 24.0), Layout::left_to_right(Align::Center), |vui| {
+                                vui.label(
+                                    RichText::new(fmt.to_string())
+                                        .font(FontId::monospace(11.0))
+                                        .color(MINT),
+                                );
+                            });
 
-                        let tr_txt = format!("{:.2}", self.inp_cfg.trigger_deadzone);
-                        slider_row(
-                            "Trigger Deadzone (L2/R2)",
-                            &mut self.inp_cfg.trigger_deadzone,
-                            0.00..=0.30,
-                            0.01,
-                            &tr_txt,
-                            "All controller trigger thresholds (Xbox 360 / PS4 / Xbox One). Lower = earlier gas/brake engagement",
-                        );
+                            if row.available_width() > 90.0 {
+                                row.add(
+                                    egui::Label::new(
+                                        RichText::new(tip)
+                                            .font(FontId::monospace(9.8))
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    };
 
-                        let ls_txt = format!("{:.1}", self.inp_cfg.look_scale);
-                        slider_row(
-                            "Gamepad Look Scale",
-                            &mut self.inp_cfg.look_scale,
-                            5.0..=40.0,
-                            0.5,
-                            &ls_txt,
-                            "Camera swivel speed multiplier",
-                        );
+                    let dz_txt = format!("{:.2}", self.inp_cfg.gamepad_deadzone);
+                    slider_row(
+                        "Gamepad Deadzone",
+                        &mut self.inp_cfg.gamepad_deadzone,
+                        0.03..=0.50,
+                        0.01,
+                        &dz_txt,
+                        "Left/right stick inner deadzone (lower = faster micro-corrections, higher = prevents stick drift)",
+                    );
 
-                        let ms_txt = format!("{:.1}", self.inp_cfg.mouse_sensitivity);
-                        slider_row(
-                            "KBM Mouse Sensitivity",
-                            &mut self.inp_cfg.mouse_sensitivity,
-                            1.0..=40.0,
-                            0.5,
-                            &ms_txt,
-                            "PC mouse input sensitivity inside TAInput.ini",
-                        );
+                    let fl_txt = format!("{:.2}", self.inp_cfg.freelook_deadzone);
+                    slider_row(
+                        "FreeLook Deadzone",
+                        &mut self.inp_cfg.freelook_deadzone,
+                        0.03..=0.40,
+                        0.01,
+                        &fl_txt,
+                        "Right-stick camera swivel deadzone",
+                    );
 
-                        let kb_txt = format!("{:.2}s", self.inp_cfg.kbm_axis_blend);
-                        slider_row(
-                            "KBM Axis Blend Time",
-                            &mut self.inp_cfg.kbm_axis_blend,
-                            0.00..=0.25,
-                            0.01,
-                            &kb_txt,
-                            "0.00s = instant digital WASD response",
-                        );
+                    let tr_txt = format!("{:.2}", self.inp_cfg.trigger_deadzone);
+                    slider_row(
+                        "Trigger Deadzone (L2/R2)",
+                        &mut self.inp_cfg.trigger_deadzone,
+                        0.00..=0.30,
+                        0.01,
+                        &tr_txt,
+                        "Controller trigger threshold (lower = earlier gas/brake engagement)",
+                    );
 
-                        let tap_txt = format!("{:.2}s", self.inp_cfg.tap_time);
-                        slider_row(
-                            "Tap Time",
-                            &mut self.inp_cfg.tap_time,
-                            0.15..=0.80,
-                            0.01,
-                            &tap_txt,
-                            "Tap window threshold",
-                        );
+                    let ls_txt = format!("{:.1}", self.inp_cfg.look_scale);
+                    slider_row(
+                        "Gamepad Look Scale",
+                        &mut self.inp_cfg.look_scale,
+                        5.0..=40.0,
+                        0.5,
+                        &ls_txt,
+                        "Camera swivel speed multiplier",
+                    );
 
-                        let dt_txt = format!("{:.2}s", self.inp_cfg.double_tap_time);
-                        slider_row(
-                            "Double-Tap Time",
-                            &mut self.inp_cfg.double_tap_time,
-                            0.10..=0.50,
-                            0.01,
-                            &dt_txt,
-                            "Double-tap dodge timing window",
-                        );
-                    });
+                    let ms_txt = format!("{:.1}", self.inp_cfg.mouse_sensitivity);
+                    slider_row(
+                        "KBM Mouse Sensitivity",
+                        &mut self.inp_cfg.mouse_sensitivity,
+                        1.0..=40.0,
+                        0.5,
+                        &ms_txt,
+                        "PC mouse input sensitivity inside TAInput.ini",
+                    );
+
+                    let kb_txt = format!("{:.2}s", self.inp_cfg.kbm_axis_blend);
+                    slider_row(
+                        "KBM Axis Blend Time",
+                        &mut self.inp_cfg.kbm_axis_blend,
+                        0.00..=0.25,
+                        0.01,
+                        &kb_txt,
+                        "0.00s = instant digital WASD response",
+                    );
+
+                    let tap_txt = format!("{:.2}s", self.inp_cfg.tap_time);
+                    slider_row(
+                        "Tap Time",
+                        &mut self.inp_cfg.tap_time,
+                        0.15..=0.80,
+                        0.01,
+                        &tap_txt,
+                        "Tap window threshold",
+                    );
+
+                    let dt_txt = format!("{:.2}s", self.inp_cfg.double_tap_time);
+                    slider_row(
+                        "Double-Tap Time",
+                        &mut self.inp_cfg.double_tap_time,
+                        0.10..=0.50,
+                        0.01,
+                        &dt_txt,
+                        "Double-tap dodge timing window",
+                    );
+                });
             });
 
             ui.add_space(10.0);
