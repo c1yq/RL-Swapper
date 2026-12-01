@@ -22,6 +22,7 @@ pub(crate) enum ActiveTab {
     Cosmetics,
     Workshop,
     Graphics,
+    Controls,
     Decals,
     AvatarPfp,
     Banner,
@@ -29,6 +30,7 @@ pub(crate) enum ActiveTab {
     HudStudio,
     Audio,
     FlagsAndLoading,
+    TextEditor,
     Presets,
     Health,
 }
@@ -39,12 +41,13 @@ pub(crate) enum CropTarget {
     Banner,
     Flag,
     LoadingScreen,
+    Splash,
 }
 
 impl CropTarget {
     pub(crate) fn aspect(self) -> f32 {
         match self {
-            Self::Pfp => 1.0,
+            Self::Pfp | Self::Splash => 1.0,
             Self::Flag => 1464.0 / 1024.0,
             Self::Banner => 4.2,
             Self::LoadingScreen => 16.0 / 9.0,
@@ -60,6 +63,7 @@ impl CropTarget {
             Self::Flag => (732, 512),
             Self::Banner => (840, 200),
             Self::LoadingScreen => (1280, 720),
+            Self::Splash => (512, 512),
         }
     }
 }

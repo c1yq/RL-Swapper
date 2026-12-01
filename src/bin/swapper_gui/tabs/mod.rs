@@ -10,3 +10,4 @@ mod flags_loading;
 mod graphics;
 mod workshop;
 mod presets_backups;
+mod controls_text;

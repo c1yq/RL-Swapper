@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 
 mod decal_project;
@@ -44,6 +44,37 @@ pub use sky::*;
 pub use flags_loading::*;
 pub use ball_presets::*;
 pub use audio::*;
+
+#[cfg(test)]
+mod splash_tests {
+    use super::*;
+
+    #[test]
+    fn splash_bmp_inject_and_restore_roundtrip() {
+        let root = std::env::temp_dir().join("rl_test_splash_bmp");
+        let _ = fs::remove_dir_all(&root);
+        let cooked = root.join("CookedPCConsole");
+        let splash_dir = root.join("Splash").join("PCConsole");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::create_dir_all(&splash_dir).unwrap();
+        let vanilla = vec![0x42u8, 0x4D, 1, 2, 3, 4];
+        fs::write(splash_dir.join("Splash.bmp"), &vanilla).unwrap();
+
+        let img = RgbaImage::from_pixel(64, 64, Rgba([20, 200, 120, 255]));
+        inject_custom_splash_bmp(&cooked, &img).unwrap();
+        assert!(is_splash_swapped(&cooked));
+        let written = fs::read(splash_dir.join("Splash.bmp")).unwrap();
+        assert_eq!(&written[0..2], b"BM");
+        let dec = image::load_from_memory(&written).unwrap();
+        assert_eq!(dec.width(), 512);
+        assert_eq!(dec.height(), 512);
+
+        restore_custom_splash_bmp(&cooked).unwrap();
+        assert!(!is_splash_swapped(&cooked));
+        assert_eq!(fs::read(splash_dir.join("Splash.bmp")).unwrap(), vanilla);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
 
 fn ensure_name(upk: &UnpackedUpk, added_names: &mut Vec<String>, nm: &str) -> i32 {
     if let Some(id) = upk.find_name_index(nm) {

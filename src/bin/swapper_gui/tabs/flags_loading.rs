@@ -1,9 +1,9 @@
-//! Custom Antenna Flags & 16:9 Loading Screens Studio.
+//! Custom Antenna Flags, 16:9 Loading Screens & Startup Splash (`Splash.bmp`) Studio.
 
 use crate::*;
 
 impl RLSwapperGui {
-    // ── 5C. Custom Antenna Flags & 16:9 Loading Screens Studio ───────────────
+    // ── 5C. Custom Antenna Flags, Loading Screens & Startup Splash ───────────
     pub(crate) fn render_flags_and_loading_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let antennas = self.items_by_slot.get("Antenna").cloned().unwrap_or_default();
         let fq_low = self.flag_search.to_lowercase();
@@ -24,16 +24,22 @@ impl RLSwapperGui {
         }
         let sel_antenna = filtered_antennas.get(self.flag_target_idx).map(|(_, it)| it.clone());
         let sel_loading = self.loading_targets.get(self.loading_target_idx).cloned();
+        let splash_swapped = is_splash_swapped(Path::new(&self.cooked_dir));
 
         ui.horizontal(|ui| {
+            let hdr = match self.fl_mode {
+                1 => "LOADING SCREENS",
+                2 => "STARTUP SPLASH",
+                _ => "ANTENNA FLAGS",
+            };
             ui.label(
-                RichText::new(if self.fl_loading_mode { "LOADING SCREENS" } else { "ANTENNA FLAGS" })
+                RichText::new(hdr)
                     .font(FontId::monospace(16.0))
                     .color(TEXT_PRIMARY)
                     .strong(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                if !self.fl_loading_mode {
+                if self.fl_mode == 0 {
                     let can_apply = !self.is_busy && sel_antenna.is_some() && self.flag_custom_img.is_some();
                     if white_cta_button(rui, can_apply, "Apply Flag", 108.0) {
                         if let (Some(ant), Some(img)) = (sel_antenna.clone(), self.flag_custom_img.clone()) {
@@ -81,7 +87,7 @@ impl RLSwapperGui {
                             self.restore_target_pkg(&ant.asset_package, &ant.product);
                         }
                     }
-                } else {
+                } else if self.fl_mode == 1 {
                     let can_apply = !self.is_busy && sel_loading.is_some();
                     if white_cta_button(rui, can_apply, "Apply Screen", 116.0) {
                         if let Some((lbl, pkg_or_all)) = sel_loading.clone() {
@@ -160,6 +166,48 @@ impl RLSwapperGui {
                             self.restore_target_pkg(pkg, lbl);
                         }
                     }
+                } else {
+                    let can_apply = !self.is_busy
+                        && self.splash_custom_img.is_some()
+                        && splash_bmp_path(Path::new(&self.cooked_dir)).is_some();
+                    if white_cta_button(rui, can_apply, "Apply Splash", 116.0) {
+                        if let Some(img) = self.splash_custom_img.clone() {
+                            let _ = save_custom_image_to_library("Splash", "StartupSplash", &img);
+                            self.is_busy = true;
+                            let cdir = PathBuf::from(&self.cooked_dir);
+                            self.spawn_op_with_repaint(move |tx| match inject_custom_splash_bmp(&cdir, &img) {
+                                Ok(msg) => {
+                                    let rec = ActiveSwapRecord {
+                                        target_pkg: "Splash.bmp".into(),
+                                        donor_desc: "Custom Splash".into(),
+                                        target_desc: "Startup Splash (Splash.bmp)".into(),
+                                        kind: "SPLASH".into(),
+                                        slot: "Launch Splash".into(),
+                                        ..Default::default()
+                                    };
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: true,
+                                        message: msg,
+                                        swapped_pkgs: vec![rec],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: false,
+                                        message: e,
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                }
+                            });
+                        }
+                    }
+                    if splash_swapped && rui.add_enabled(!self.is_busy, pill_button("Reset Splash", CORAL)).clicked() {
+                        self.restore_target_pkg("Splash.bmp", "Startup Splash");
+                    }
                 }
             });
         });
@@ -168,15 +216,18 @@ impl RLSwapperGui {
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if segmented_btn(ui, !self.fl_loading_mode, "Antenna Flag") {
-                    self.fl_loading_mode = false;
+                if segmented_btn(ui, self.fl_mode == 0, "Antenna Flag") {
+                    self.fl_mode = 0;
                 }
-                if segmented_btn(ui, self.fl_loading_mode, "Loading Screen") {
-                    self.fl_loading_mode = true;
+                if segmented_btn(ui, self.fl_mode == 1, "Loading Screen") {
+                    self.fl_mode = 1;
+                }
+                if segmented_btn(ui, self.fl_mode == 2, "Startup Splash") {
+                    self.fl_mode = 2;
                 }
                 ui.add_space(8.0);
 
-                if !self.fl_loading_mode {
+                if self.fl_mode == 0 {
                     if ui.add(pill_button("Choose Image", TEXT_PRIMARY)).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
@@ -218,7 +269,7 @@ impl RLSwapperGui {
                             }
                         }
                     }
-                } else {
+                } else if self.fl_mode == 1 {
                     if ui.add(pill_button("Choose 16:9 Image", TEXT_PRIMARY)).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
@@ -259,11 +310,31 @@ impl RLSwapperGui {
                             }
                         }
                     }
+                } else {
+                    if ui.add(pill_button("Choose 512x512 Image", TEXT_PRIMARY)).clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp"])
+                            .pick_file()
+                        {
+                            if let Ok(im) = image::open(&p) {
+                                let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                self.open_image_cropper(ctx, CropTarget::Splash, Some(p), im.to_rgba8(), fname);
+                            }
+                        }
+                    }
+                    let can_recut = self.splash_custom_img.is_some() || self.splash_source_path.is_some();
+                    if ui.add_enabled(can_recut, pill_button("Crop Again", TEXT_SECONDARY)).clicked() {
+                        let reloaded = self.splash_source_path.as_ref().and_then(|p| image::open(p).ok().map(|i| i.to_rgba8()));
+                        if let Some(src) = reloaded.or_else(|| self.splash_custom_img.clone()) {
+                            let nm = if self.splash_custom_label.is_empty() { "Splash".into() } else { self.splash_custom_label.clone() };
+                            self.open_image_cropper(ctx, CropTarget::Splash, self.splash_source_path.clone(), src, nm);
+                        }
+                    }
                 }
             });
             ui.add_space(10.0);
 
-            if !self.fl_loading_mode {
+            if self.fl_mode == 0 {
                 if self.flag_preview_dirty || self.flag_preview_tex.is_none() {
                     let fp = render_flag_preview(self.flag_custom_img.as_ref(), 320, 220);
                     self.flag_preview_tex = Some(ctx.load_texture("flag_studio_prev", rgba_to_egui_image(&fp), TextureOptions::LINEAR));
@@ -312,7 +383,7 @@ impl RLSwapperGui {
                 if let Some(r) = picked_ant {
                     self.flag_target_idx = r;
                 }
-            } else {
+            } else if self.fl_mode == 1 {
                 if self.loading_preview_dirty || self.loading_preview_tex.is_none() {
                     let lp = render_loading_screen_preview(self.loading_custom_img.as_ref(), 400, 225);
                     self.loading_preview_tex = Some(ctx.load_texture("load_studio_prev", rgba_to_egui_image(&lp), TextureOptions::LINEAR));
@@ -355,8 +426,46 @@ impl RLSwapperGui {
                 if let Some(r) = picked_ld {
                     self.loading_target_idx = r;
                 }
+            } else {
+                if self.splash_preview_dirty || self.splash_preview_tex.is_none() {
+                    let preview_rgba = if let Some(ref custom) = self.splash_custom_img {
+                        imageops::resize(custom, 280, 280, FilterType::Triangle)
+                    } else if let Some(live_p) = splash_bmp_path(Path::new(&self.cooked_dir)).filter(|p| p.is_file()) {
+                        image::open(live_p)
+                            .map(|im| im.resize_exact(280, 280, FilterType::Triangle).to_rgba8())
+                            .unwrap_or_else(|_| RgbaImage::from_pixel(280, 280, image::Rgba([14, 16, 22, 255])))
+                    } else {
+                        RgbaImage::from_pixel(280, 280, image::Rgba([14, 16, 22, 255]))
+                    };
+                    self.splash_preview_tex = Some(ctx.load_texture("splash_studio_prev", rgba_to_egui_image(&preview_rgba), TextureOptions::LINEAR));
+                    self.splash_preview_dirty = false;
+                }
+
+                ui.vertical_centered(|ui| {
+                    ui.add_space(12.0);
+                    well_frame().show(ui, |wui| {
+                        if let Some(ref tex) = self.splash_preview_tex {
+                            wui.image((tex.id(), Vec2::splat(260.0)));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let lbl = if self.splash_custom_label.is_empty() {
+                        if splash_swapped {
+                            "Active Custom Startup Splash (Splash.bmp)"
+                        } else {
+                            "Choose an image to replace TAGame\\Splash\\PCConsole\\Splash.bmp"
+                        }
+                    } else {
+                        self.splash_custom_label.as_str()
+                    };
+                    ui.label(RichText::new(lbl).font(FontId::monospace(11.2)).color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new("512x512 24-bit BMP displayed on desktop while Rocket League launches")
+                            .font(FontId::monospace(10.0))
+                            .color(TEXT_MUTED),
+                    );
+                });
             }
         });
     }
-
 }

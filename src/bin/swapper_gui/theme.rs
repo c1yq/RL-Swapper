@@ -109,38 +109,50 @@ pub(crate) fn rgba_to_egui_image(img: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
 }
 
-/// Renders a sharp square `#000000` terminal icon with centered bird silhouette
-/// and a crisp 1px `#2E3542` border (zero rounded corners).
-pub(crate) fn make_terminal_icon_rgba(bytes: &[u8], size: u32) -> Option<RgbaImage> {
+/// Renders an anti-aliased rounded-square `#000000` app icon with centered bird silhouette
+/// (transparent outside the rounded mask so Windows taskbar & titlebar icons stay clean).
+pub(crate) fn make_rounded_icon_rgba(bytes: &[u8], size: u32) -> Option<RgbaImage> {
     let raw = image::load_from_memory(bytes).ok()?;
     let (rw, rh) = (raw.width(), raw.height());
-    let mx = ((rw as f32) * 0.06).round() as u32;
-    let my = ((rh as f32) * 0.06).round() as u32;
+    let mx = ((rw as f32) * 0.055).round() as u32;
+    let my = ((rh as f32) * 0.055).round() as u32;
     let cw = rw.saturating_sub(mx * 2).max(1);
     let ch = rh.saturating_sub(my * 2).max(1);
     let cropped = raw.crop_imm(mx, my, cw, ch);
-    let inner_sz = size.saturating_sub(2).max(1);
-    let resized = cropped.resize_exact(inner_sz, inner_sz, FilterType::Lanczos3).to_rgba8();
+    let resized = cropped.resize_exact(size, size, FilterType::Lanczos3).to_rgba8();
 
     let mut out = RgbaImage::from_pixel(size, size, image::Rgba([0, 0, 0, 255]));
-    for y in 0..inner_sz {
-        for x in 0..inner_sz {
-            let px = resized.get_pixel(x, y).0;
-            if px[3] > 0 {
-                let a = px[3] as u32;
-                let r = ((px[0] as u32 * a) / 255) as u8;
-                let g = ((px[1] as u32 * a) / 255) as u8;
-                let b = ((px[2] as u32 * a) / 255) as u8;
-                out.put_pixel(x + 1, y + 1, image::Rgba([r, g, b, 255]));
+    let r = (size as f32) * 0.22;
+    let half = (size as f32) * 0.5;
+    let bx = half - r;
+    let by = half - r;
+    for y in 0..size {
+        let py = (y as f32 + 0.5) - half;
+        let qy = py.abs() - by;
+        for x in 0..size {
+            let px = (x as f32 + 0.5) - half;
+            let qx = px.abs() - bx;
+            let dx = qx.max(0.0);
+            let dy = qy.max(0.0);
+            let dist = (dx * dx + dy * dy).sqrt() + qx.max(qy).min(0.0) - r;
+            let mask_a = if dist >= 0.75 {
+                0u8
+            } else if dist > -0.75 {
+                (((0.75 - dist) / 1.5).clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                255u8
+            };
+            if mask_a == 0 {
+                out.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+                continue;
             }
+            let src = resized.get_pixel(x, y).0;
+            let sa = src[3] as u32;
+            let pr = ((src[0] as u32 * sa) / 255) as u8;
+            let pg = ((src[1] as u32 * sa) / 255) as u8;
+            let pb = ((src[2] as u32 * sa) / 255) as u8;
+            out.put_pixel(x, y, image::Rgba([pr, pg, pb, mask_a]));
         }
-    }
-    let border = image::Rgba([46, 53, 66, 255]); // #2E3542 subtle 1px terminal border
-    for i in 0..size {
-        out.put_pixel(i, 0, border);
-        out.put_pixel(i, size - 1, border);
-        out.put_pixel(0, i, border);
-        out.put_pixel(size - 1, i, border);
     }
     Some(out)
 }

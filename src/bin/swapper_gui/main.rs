@@ -6,6 +6,10 @@ pub(crate) use eframe::egui::{
     TextureHandle, TextureOptions, Vec2,
 };
 pub(crate) use image::{imageops, imageops::FilterType, ImageFormat, RgbaImage};
+pub(crate) use rl_swapper::coalesced::{
+    apply_text_preset_pack, list_coalesced_languages, load_coalesced_from_cooked,
+    save_coalesced_to_cooked, CoalescedArchive,
+};
 pub(crate) use rl_swapper::custom_studio::{
     compose_pfp_with_border_preview, inject_alphaconsole_decal_with_options, inject_custom_banner,
     inject_custom_pfp, list_avatar_border_packages_with_catalog,
@@ -20,6 +24,10 @@ pub(crate) use rl_swapper::graphics_ini::{
 pub(crate) use rl_swapper::icon_system::{
     composite_icon_with_paint, extract_ball_texture_preview, IconCacheManager,
 };
+pub(crate) use rl_swapper::input_ini::{
+    apply_input_ini_settings, import_custom_input_ini, read_current_input_settings,
+    restore_input_ini_backup, ta_input_ini_path, InputIniSettings, InputPresetId,
+};
 pub(crate) use rl_swapper::mesh_3d::{
     bake_orthographic_sticker_onto_uv, load_car_body_mesh, render_car_mesh_3d_preview, CarMesh3D,
     DecalPaintFinish, StickerProjectionView,
@@ -27,10 +35,12 @@ pub(crate) use rl_swapper::mesh_3d::{
 pub(crate) use rl_swapper::studio_builders::{
     build_custom_hud, export_decal_project, generate_builtin_ball_look_for_cooked,
     generate_procedural_sky, import_decal_project, inject_custom_antenna_flag,
-    inject_custom_ball_all_modes, inject_custom_loading_screen, list_loading_screen_targets,
-    load_pristine_vanilla_ball_1024, render_flag_preview, render_hud_live_preview,
-    render_loading_screen_preview, reset_custom_hud, swap_item_audio_only, HudStudioConfig,
-    BUILTIN_BALL_LOOKS, HUD_PACKAGES,
+    inject_custom_ball_all_modes, inject_custom_loading_screen, inject_custom_splash_bmp,
+    is_splash_swapped, list_bnk_banks, list_loading_screen_targets,
+    load_pristine_vanilla_ball_1024, mute_bnk_bank, render_flag_preview, render_hud_live_preview,
+    render_loading_screen_preview, reset_custom_hud, restore_custom_splash_bmp, splash_bmp_path,
+    swap_bnk_audio_streams, swap_item_audio_only, HudStudioConfig, BUILTIN_BALL_LOOKS,
+    HUD_PACKAGES,
 };
 pub(crate) use rl_swapper::updater::{
     apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
@@ -211,7 +221,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) hud_preview_tex: Option<TextureHandle>,
     pub(crate) hud_preview_dirty: bool,
 
-    pub(crate) fl_loading_mode: bool,
+    pub(crate) fl_mode: u8,
     pub(crate) flag_target_idx: usize,
     pub(crate) flag_search: String,
     pub(crate) flag_custom_img: Option<RgbaImage>,
@@ -226,8 +236,13 @@ pub(crate) struct RLSwapperGui {
     pub(crate) loading_source_path: Option<PathBuf>,
     pub(crate) loading_preview_tex: Option<TextureHandle>,
     pub(crate) loading_preview_dirty: bool,
+    pub(crate) splash_custom_img: Option<RgbaImage>,
+    pub(crate) splash_custom_label: String,
+    pub(crate) splash_source_path: Option<PathBuf>,
+    pub(crate) splash_preview_tex: Option<TextureHandle>,
+    pub(crate) splash_preview_dirty: bool,
 
-    // Graphics Presets (TASystemSettings.ini)
+    // Graphics Presets (TASystemSettings.ini) & Controls (TAInput.ini)
     pub(crate) gfx_selected_preset: GraphicsPresetId,
     pub(crate) gfx_cfg: GraphicsIniSettings,
     pub(crate) gfx_lock_readonly: bool,
@@ -237,6 +252,18 @@ pub(crate) struct RLSwapperGui {
     pub(crate) gfx_has_backup: bool,
     pub(crate) gfx_keep_res_on_import: bool,
     pub(crate) gfx_show_diff: bool,
+    pub(crate) inp_cfg: InputIniSettings,
+    pub(crate) inp_lock_readonly: bool,
+    pub(crate) inp_ini_readonly_now: bool,
+    pub(crate) inp_has_backup: bool,
+
+    // In-Game Text Editor (`Coalesced_*.bin`)
+    pub(crate) coalesced_langs: Vec<String>,
+    pub(crate) coalesced_selected_file: String,
+    pub(crate) coalesced_archive: Option<CoalescedArchive>,
+    pub(crate) coalesced_cat_idx: usize,
+    pub(crate) coalesced_search: String,
+    pub(crate) coalesced_dirty: bool,
 
     // Independent Audio Swapper
     pub(crate) audio_cat_idx: usize,
@@ -403,6 +430,8 @@ impl RLSwapperGui {
                 })
                 .unwrap_or((false, None, false, false));
         let gfx_cfg = GraphicsPresetId::DarkTextures.config();
+        let (inp_cfg, inp_ini_readonly_now, inp_has_backup) = read_current_input_settings()
+            .unwrap_or_else(|| (InputIniSettings::default(), false, false));
         let saved_slot_idx = state.last_slot_idx.min(ORDERED_SLOTS.len() - 1);
         let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
 
@@ -521,7 +550,7 @@ impl RLSwapperGui {
             hud_cfg: HudStudioConfig::default(),
             hud_preview_tex: None,
             hud_preview_dirty: true,
-            fl_loading_mode: false,
+            fl_mode: 0,
             flag_target_idx: 0,
             flag_search: String::new(),
             flag_custom_img: None,
@@ -536,6 +565,11 @@ impl RLSwapperGui {
             loading_source_path: None,
             loading_preview_tex: None,
             loading_preview_dirty: true,
+            splash_custom_img: None,
+            splash_custom_label: String::new(),
+            splash_source_path: None,
+            splash_preview_tex: None,
+            splash_preview_dirty: true,
             gfx_selected_preset: GraphicsPresetId::DarkTextures,
             gfx_cfg,
             gfx_lock_readonly: true,
@@ -545,6 +579,16 @@ impl RLSwapperGui {
             gfx_has_backup,
             gfx_keep_res_on_import: true,
             gfx_show_diff: false,
+            inp_cfg,
+            inp_lock_readonly: false,
+            inp_ini_readonly_now,
+            inp_has_backup,
+            coalesced_langs: Vec::new(),
+            coalesced_selected_file: String::new(),
+            coalesced_archive: None,
+            coalesced_cat_idx: 0,
+            coalesced_search: String::new(),
+            coalesced_dirty: false,
             audio_cat_idx: 0,
             audio_donor_search: String::new(),
             audio_target_search: String::new(),
@@ -754,13 +798,20 @@ fn create_rgba_hicon(img: &RgbaImage) -> Option<isize> {
     if w == 0 || h == 0 {
         return None;
     }
-    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
-    for px in img.pixels() {
-        let [r, g, b, a] = px.0;
-        bgra.extend_from_slice(&[b, g, r, a]);
-    }
     let mask_stride = (((w + 15) / 16) * 2) as usize;
-    let and_mask = vec![0x00u8; mask_stride * h as usize];
+    let mut and_mask = vec![0x00u8; mask_stride * h as usize];
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for (y, row) in img.rows().enumerate() {
+        for (x, px) in row.enumerate() {
+            let [r, g, b, a] = px.0;
+            if a < 128 {
+                and_mask[y * mask_stride + (x / 8)] |= 0x80u8 >> (x % 8);
+                bgra.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                bgra.extend_from_slice(&[b, g, r, a]);
+            }
+        }
+    }
 
     unsafe {
         let h_color = CreateBitmap(w as i32, h as i32, 1, 32, bgra.as_ptr() as *const _);
@@ -1279,6 +1330,9 @@ impl eframe::App for RLSwapperGui {
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::FlagsAndLoading, "FLAGS/LOAD", None) {
                         self.active_tab = ActiveTab::FlagsAndLoading;
                     }
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::TextEditor, "GAME TEXT", None) {
+                        self.active_tab = ActiveTab::TextEditor;
+                    }
 
                     sidebar_section_label(nui, "SYSTEM");
                     let gfx_badge = self
@@ -1310,6 +1364,19 @@ impl eframe::App for RLSwapperGui {
                             self.gfx_has_backup = bak;
                         }
                         self.active_tab = ActiveTab::Graphics;
+                    }
+                    let inp_badge = if self.inp_has_backup {
+                        Some(("MOD".into(), MINT))
+                    } else {
+                        None
+                    };
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Controls, "CONTROLS", inp_badge) {
+                        if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                            self.inp_cfg = cfg;
+                            self.inp_ini_readonly_now = ro;
+                            self.inp_has_backup = bak;
+                        }
+                        self.active_tab = ActiveTab::Controls;
                     }
                     let pr_badge = if !self.presets.is_empty() {
                         Some((self.presets.len().to_string(), TEXT_SECONDARY))
@@ -1651,6 +1718,7 @@ impl eframe::App for RLSwapperGui {
                     ActiveTab::Cosmetics => self.render_cosmetics_view(ui),
                     ActiveTab::Workshop => self.render_workshop_maps_studio(ctx, ui),
                     ActiveTab::Graphics => self.render_graphics_ini_tab(ui),
+                    ActiveTab::Controls => self.render_controls_ini_tab(ui),
                     ActiveTab::Decals => self.render_custom_decal_studio(ctx, ui),
                     ActiveTab::AvatarPfp => self.render_custom_pfp_studio(ctx, ui),
                     ActiveTab::Banner => self.render_custom_banner_studio(ctx, ui),
@@ -1658,6 +1726,7 @@ impl eframe::App for RLSwapperGui {
                     ActiveTab::HudStudio => self.render_custom_hud_studio(ctx, ui),
                     ActiveTab::Audio => self.render_audio_swapper_tab(ui),
                     ActiveTab::FlagsAndLoading => self.render_flags_and_loading_studio(ctx, ui),
+                    ActiveTab::TextEditor => self.render_coalesced_text_tab(ui),
                     ActiveTab::Presets => self.render_presets_tab(ui),
                     ActiveTab::Health => self.render_active_health_tab(ui),
                 }
@@ -1679,8 +1748,8 @@ impl eframe::App for RLSwapperGui {
                 self.intro = None;
                 let logo_bytes = include_bytes!("../../../assets/logo.png");
                 if let (Some(sm_rgba), Some(big_rgba)) = (
-                    make_terminal_icon_rgba(logo_bytes, 32),
-                    make_terminal_icon_rgba(logo_bytes, 128),
+                    make_rounded_icon_rgba(logo_bytes, 32),
+                    make_rounded_icon_rgba(logo_bytes, 128),
                 ) {
                     if let (Some(h_sm), Some(h_big)) = (create_rgba_hicon(&sm_rgba), create_rgba_hicon(&big_rgba)) {
                         set_win32_both_icons(h_sm, h_big);
@@ -1783,8 +1852,8 @@ impl RLSwapperGui {
 
 fn build_app_logo_icon_data() -> Option<egui::IconData> {
     let logo_bytes = include_bytes!("../../../assets/logo.png");
-    make_terminal_icon_rgba(logo_bytes, 128).map(|term_rgba| egui::IconData {
-        rgba: term_rgba.into_raw(),
+    make_rounded_icon_rgba(logo_bytes, 128).map(|rounded_rgba| egui::IconData {
+        rgba: rounded_rgba.into_raw(),
         width: 128,
         height: 128,
     })
@@ -2165,7 +2234,7 @@ mod tests {
             hud_cfg: HudStudioConfig::default(),
             hud_preview_tex: None,
             hud_preview_dirty: true,
-            fl_loading_mode: false,
+            fl_mode: 0,
             flag_target_idx: 0,
             flag_search: String::new(),
             flag_custom_img: None,
@@ -2180,6 +2249,11 @@ mod tests {
             loading_source_path: None,
             loading_preview_tex: None,
             loading_preview_dirty: true,
+            splash_custom_img: None,
+            splash_custom_label: String::new(),
+            splash_source_path: None,
+            splash_preview_tex: None,
+            splash_preview_dirty: true,
             gfx_selected_preset: GraphicsPresetId::DarkTextures,
             gfx_cfg: GraphicsPresetId::DarkTextures.config(),
             gfx_lock_readonly: true,
@@ -2189,6 +2263,16 @@ mod tests {
             gfx_has_backup: false,
             gfx_keep_res_on_import: true,
             gfx_show_diff: false,
+            inp_cfg: InputIniSettings::default(),
+            inp_lock_readonly: false,
+            inp_ini_readonly_now: false,
+            inp_has_backup: false,
+            coalesced_langs: Vec::new(),
+            coalesced_selected_file: String::new(),
+            coalesced_archive: None,
+            coalesced_cat_idx: 0,
+            coalesced_search: String::new(),
+            coalesced_dirty: false,
             audio_cat_idx: 0,
             audio_donor_search: String::new(),
             audio_target_search: String::new(),
@@ -2681,15 +2765,14 @@ mod tests {
     }
 
     #[test]
-    fn terminal_icon_is_sharp_square_with_visible_bird() {
-        let icon = make_terminal_icon_rgba(include_bytes!("../../../assets/logo.png"), 64)
-            .expect("terminal icon must decode logo.png");
+    fn rounded_icon_has_transparent_corners_and_visible_bird() {
+        let icon = make_rounded_icon_rgba(include_bytes!("../../../assets/logo.png"), 64)
+            .expect("rounded icon must decode logo.png");
         assert_eq!(icon.dimensions(), (64, 64));
-        // Corners must be opaque 1px terminal border (#2E3542) — never rounded/transparent
-        assert_eq!(icon.get_pixel(0, 0).0, [46, 53, 66, 255]);
-        assert_eq!(icon.get_pixel(63, 63).0, [46, 53, 66, 255]);
-        // Interior background pixel just inside border must be pure OLED black
-        assert_eq!(icon.get_pixel(2, 2).0, [0, 0, 0, 255]);
+        // Outer corners must be transparent (rounded icon), interior solid #000000
+        assert_eq!(icon.get_pixel(0, 0).0[3], 0);
+        assert_eq!(icon.get_pixel(63, 63).0[3], 0);
+        assert_eq!(icon.get_pixel(32, 32).0[3], 255);
         // Bird silhouette in the center must be clearly visible
         let lit = icon.pixels().filter(|p| p.0[0] > 120 && p.0[1] > 120 && p.0[2] > 120).count();
         assert!(lit > 100, "Expected crisp bird silhouette pixels in center, got {}", lit);

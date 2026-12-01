@@ -377,3 +377,69 @@ pub fn render_loading_screen_preview(img: Option<&RgbaImage>, width: u32, height
     canvas
 }
 
+// ── 5. Custom Startup Splash Screen (`TAGame\Splash\PCConsole\Splash.bmp`) ──
+
+/// Resolves `<TAGame>\Splash\PCConsole\Splash.bmp` from `CookedPCConsole`.
+pub fn splash_bmp_path(cooked_dir: &Path) -> Option<PathBuf> {
+    Some(
+        cooked_dir
+            .parent()?
+            .join("Splash")
+            .join("PCConsole")
+            .join("Splash.bmp"),
+    )
+}
+
+pub fn splash_bak_path(splash_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.bak", splash_path.display()))
+}
+
+pub fn is_splash_swapped(cooked_dir: &Path) -> bool {
+    splash_bmp_path(cooked_dir).map_or(false, |p| splash_bak_path(&p).is_file())
+}
+
+/// Backs up vanilla `Splash.bmp` to `Splash.bmp.bak` (plus Pristine Vault) and writes a `512x512` 24-bit RGB BMP.
+pub fn inject_custom_splash_bmp(cooked_dir: &Path, img: &RgbaImage) -> Result<String, String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
+    let splash = splash_bmp_path(cooked_dir)
+        .ok_or("Could not resolve TAGame\\Splash\\PCConsole\\Splash.bmp from CookedPCConsole path.")?;
+    let parent = splash.parent().ok_or("Invalid Splash.bmp parent folder")?;
+    if !parent.is_dir() && !splash.is_file() {
+        return Err(format!("Splash directory not found: {}", parent.display()));
+    }
+    let bak = splash_bak_path(&splash);
+    if splash.is_file() && !bak.is_file() {
+        fs::copy(&splash, &bak).map_err(|e| format!("Failed backing up Splash.bmp: {e}"))?;
+    }
+
+    let resized = imageops::resize(img, 512, 512, FilterType::Lanczos3);
+    let mut rgb = image::RgbImage::new(512, 512);
+    for (x, y, px) in resized.enumerate_pixels() {
+        let a = px[3] as f32 / 255.0;
+        let r = (px[0] as f32 * a).round().clamp(0.0, 255.0) as u8;
+        let g = (px[1] as f32 * a).round().clamp(0.0, 255.0) as u8;
+        let b = (px[2] as f32 * a).round().clamp(0.0, 255.0) as u8;
+        rgb.put_pixel(x, y, image::Rgb([r, g, b]));
+    }
+    let mut bmp_bytes = Vec::with_capacity(786_500);
+    image::DynamicImage::ImageRgb8(rgb)
+        .write_to(&mut Cursor::new(&mut bmp_bytes), ImageFormat::Bmp)
+        .map_err(|e| format!("Failed encoding Splash BMP: {e}"))?;
+    fs::write(&splash, bmp_bytes).map_err(|e| format!("Failed writing {}: {e}", splash.display()))?;
+    Ok(format!("Applied Custom 512x512 Startup Splash ({})", splash.display()))
+}
+
+/// Restores `Splash.bmp` from `Splash.bmp.bak`.
+pub fn restore_custom_splash_bmp(cooked_dir: &Path) -> Result<String, String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
+    let splash = splash_bmp_path(cooked_dir)
+        .ok_or("Could not resolve Splash.bmp path.")?;
+    let bak = splash_bak_path(&splash);
+    if !bak.is_file() {
+        return Err("No vanilla Splash.bmp.bak backup found.".into());
+    }
+    fs::copy(&bak, &splash).map_err(|e| format!("Failed restoring Splash.bmp: {e}"))?;
+    let _ = fs::remove_file(&bak);
+    Ok("Restored vanilla Startup Splash (Splash.bmp)".into())
+}
+

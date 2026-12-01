@@ -192,6 +192,9 @@ impl RLSwapperGui {
         self.color_profile_cache.clear();
         self.pending_color_profiles.clear();
         self.pfp_preview_pkg = None;
+        self.coalesced_archive = None;
+        self.coalesced_langs.clear();
+        self.coalesced_dirty = false;
         if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
             self.workshop_missing_deps = scan_upk_external_dependencies(
                 &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
@@ -551,6 +554,17 @@ impl RLSwapperGui {
                 self.status_is_error = false;
                 self.status_text = format!("Cut 16:9 loading screen '{}' (saved to Custom Items/Loading Screens)", filename);
             }
+            CropTarget::Splash => {
+                let _ = save_custom_image_to_library("Splash", &filename, &cropped);
+                self.splash_custom_img = Some(cropped);
+                self.splash_custom_label = filename.clone();
+                if source_path.is_some() {
+                    self.splash_source_path = source_path;
+                }
+                self.splash_preview_dirty = true;
+                self.status_is_error = false;
+                self.status_text = format!("Cut 512x512 startup splash '{}' (saved to Custom Items/Splash)", filename);
+            }
         }
     }
 
@@ -615,6 +629,12 @@ impl RLSwapperGui {
             self.state.active_studio.workshop_map_id = None;
             self.workshop_missing_deps.clear();
         }
+        if low.starts_with("coalesced_") && low.ends_with(".bin") {
+            if self.coalesced_selected_file.eq_ignore_ascii_case(pkg_name) {
+                self.coalesced_archive = None;
+                self.coalesced_dirty = false;
+            }
+        }
     }
 
     /// Restores a single target package to vanilla, updates persisted state, clears RL cache, and refreshes views.
@@ -623,6 +643,23 @@ impl RLSwapperGui {
             return;
         }
         let cdir = Path::new(&self.cooked_dir);
+        if pkg_name.eq_ignore_ascii_case("Splash.bmp") {
+            match restore_custom_splash_bmp(cdir) {
+                Ok(msg) => {
+                    self.state.active_swaps.remove("splash.bmp");
+                    self.state.swap_history.retain(|x| x != "splash.bmp");
+                    self.bump_swaps_revision();
+                    self.save_state();
+                    self.status_is_error = false;
+                    self.status_text = msg;
+                }
+                Err(e) => {
+                    self.status_is_error = true;
+                    self.status_text = e;
+                }
+            }
+            return;
+        }
         if let Err(e) = ensure_rl_closed_for_write(cdir) {
             self.status_is_error = true;
             self.status_text = e;
@@ -804,6 +841,23 @@ impl RLSwapperGui {
         }
         while let Some(last_key) = self.state.swap_history.pop() {
             if let Some(rec) = self.state.active_swaps.get(&last_key).cloned() {
+                if rec.target_pkg.eq_ignore_ascii_case("Splash.bmp") {
+                    match restore_custom_splash_bmp(cdir) {
+                        Ok(msg) => {
+                            self.state.active_swaps.remove(&last_key);
+                            self.bump_swaps_revision();
+                            self.save_state();
+                            self.status_is_error = false;
+                            self.status_text = msg;
+                        }
+                        Err(e) => {
+                            self.state.swap_history.push(last_key);
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                    return;
+                }
                 let target_p = cdir.join(&rec.target_pkg);
                 let bak_existed = bak_path_for(&target_p).exists();
                 let ok = restore_single_package(&target_p);
@@ -847,6 +901,15 @@ impl RLSwapperGui {
             .map(|(k, r)| (k.clone(), r.target_pkg.clone()))
             .collect();
         for (k, pkg) in active_keys {
+            if pkg.eq_ignore_ascii_case("Splash.bmp") {
+                if restore_custom_splash_bmp(&cdir).is_ok() || !is_splash_swapped(&cdir) {
+                    self.state.active_swaps.remove(&k);
+                    self.state.swap_history.retain(|x| x != &k);
+                } else {
+                    failed_pkgs.push(pkg);
+                }
+                continue;
+            }
             let tp = cdir.join(&pkg);
             let bak_ex = bak_path_for(&tp).exists();
             if restore_single_package(&tp) || !bak_ex {
@@ -1470,7 +1533,11 @@ impl RLSwapperGui {
                     ActiveTab::FlagsAndLoading => {
                         if let Ok(im) = image::open(&p) {
                             let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let ct = if self.fl_loading_mode { CropTarget::LoadingScreen } else { CropTarget::Flag };
+                            let ct = match self.fl_mode {
+                                1 => CropTarget::LoadingScreen,
+                                2 => CropTarget::Splash,
+                                _ => CropTarget::Flag,
+                            };
                             self.open_image_cropper(ctx, ct, Some(p), im.to_rgba8(), fname);
                         }
                     }
