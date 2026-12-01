@@ -33,7 +33,7 @@ impl RLSwapperGui {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 let cta_lbl = if self.is_busy { "Applying..." } else { "Apply Decal" };
-                if white_cta_button(rui, !self.is_busy && target_decal.is_some() && has_img, cta_lbl, 114.0) {
+                if white_cta_button(rui, !self.is_busy && !self.rl_running && target_decal.is_some() && has_img, cta_lbl, 114.0) {
                     if let Some(dec) = target_decal.clone() {
                         let active_pack = self.ac_decal_packs.get(self.ac_decal_idx).cloned().unwrap_or_else(|| {
                             AlphaConsoleDecalPack {
@@ -52,6 +52,7 @@ impl RLSwapperGui {
                             .and_then(|sid| find_item_by_id_in_slots(&self.items_by_slot, sid))
                             .map(|it| it.asset_package);
                         save_custom_decal_to_library(&active_pack, self.decal_car_label);
+                        self.saved_decals_at = None;
                         self.is_busy = true;
                         let cdir = PathBuf::from(&self.cooked_dir);
                         let fin_opt = self.decal_finish_override;
@@ -118,7 +119,7 @@ impl RLSwapperGui {
                 }
                 let mut restore_decal: Option<(String, String)> = None;
                 if let Some(ref td) = target_decal {
-                    if self.is_pkg_swapped(&td.asset_package) && rui.add_enabled(!self.is_busy, pill_button("Reset", CORAL)).clicked() {
+                    if self.is_pkg_swapped(&td.asset_package) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
                         restore_decal = Some((td.asset_package.clone(), td.product.clone()));
                     }
                 }
@@ -169,14 +170,17 @@ impl RLSwapperGui {
                     }
                 }
 
-                let saved_decals = list_saved_custom_decals();
-                if !saved_decals.is_empty() {
+                if self.saved_decals_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                    self.saved_decals_cache = list_saved_custom_decals();
+                    self.saved_decals_at = Some(std::time::Instant::now());
+                }
+                if !self.saved_decals_cache.is_empty() {
                     let mut picked_saved = None;
                     egui::ComboBox::from_id_salt("saved_dec_lib_dd")
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(108.0)
                         .show_ui(ui, |ui| {
-                            for (nm, dir) in &saved_decals {
+                            for (nm, dir) in &self.saved_decals_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_saved = Some(dir.clone());
                                 }
@@ -188,6 +192,9 @@ impl RLSwapperGui {
                 }
 
                 if self.ac_decal_packs.len() > 1 {
+                    if self.ac_decal_idx >= self.ac_decal_packs.len() {
+                        self.ac_decal_idx = 0;
+                    }
                     let cur_nm = self.ac_decal_packs[self.ac_decal_idx].name.clone();
                     let mut picked = None;
                     egui::ComboBox::from_id_salt("ac_dec_preset")
@@ -324,8 +331,16 @@ impl RLSwapperGui {
                         if ui.add(pill_button("Export Template", TEXT_SECONDARY)).clicked() {
                             let tpl = generate_decal_template_for_car(self.decal_car_label, Some(Path::new(&self.cooked_dir)));
                             if let Some(sp) = rfd::FileDialog::new().set_file_name(&format!("{}_Template.png", self.decal_car_label)).save_file() {
-                                let _ = tpl.save(&sp);
-                                self.status_text = format!("Saved {} template", self.decal_car_label);
+                                match tpl.save(&sp) {
+                                    Ok(()) => {
+                                        self.status_is_error = false;
+                                        self.status_text = format!("Saved {} template", self.decal_car_label);
+                                    }
+                                    Err(e) => {
+                                        self.status_is_error = true;
+                                        self.status_text = format!("Failed saving template: {e}");
+                                    }
+                                }
                             }
                         }
                         if ui.add(pill_button("Reset Preview", TEXT_MUTED)).clicked() {
@@ -462,7 +477,7 @@ impl RLSwapperGui {
                 }
                 let list_ref = self.items_by_slot.get("Decal");
                 let active_swaps = &self.state.active_swaps;
-                let cooked_dir_str = self.cooked_dir.as_str();
+                let health_bak_set = &self.health_bak_set;
                 cols[1].add_space(6.0);
                 let ah = cols[1].available_height().max(200.0);
                 list_frame().show(&mut cols[1], |ui| {
@@ -475,8 +490,7 @@ impl RLSwapperGui {
                             for i in range {
                                 let Some(&raw_i) = self.cached_decal_idxs.get(i) else { continue };
                                 let Some(d) = list.get(raw_i) else { continue };
-                                let swapped = active_swaps.contains_key(&d.asset_package.to_lowercase())
-                                    || bak_path_for(&Path::new(cooked_dir_str).join(&d.asset_package)).exists();
+                                let swapped = is_pkg_swapped_cached(&d.asset_package, active_swaps, health_bak_set);
                                 let tag = if swapped { Some(("Custom", MINT)) } else { None };
                                 if minimal_row(ui, sel_idx == i, 28.0, None, 0.0, &d.product, tag) {
                                     next_target = Some((i, d.product.clone(), d.asset_package.clone()));

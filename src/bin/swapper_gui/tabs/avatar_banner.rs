@@ -28,10 +28,11 @@ impl RLSwapperGui {
         ui.horizontal(|ui| {
             ui.label(RichText::new("AVATAR").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                let can_apply = !self.is_busy && selected_border.is_some() && self.pfp_custom_img.is_some();
+                let can_apply = !self.is_busy && !self.rl_running && selected_border.is_some() && self.pfp_custom_img.is_some();
                 if white_cta_button(rui, can_apply, "Apply Avatar", 114.0) {
                     if let (Some((lbl, pkg)), Some(img)) = (selected_border.clone(), self.pfp_custom_img.clone()) {
                         let _ = save_custom_image_to_library("PFP", &lbl, &img);
+                        self.saved_pfps_at = None;
                         self.is_busy = true;
                         let cdir = PathBuf::from(&self.cooked_dir);
                         self.spawn_op_with_repaint(move |tx| match inject_custom_pfp(&cdir, &pkg, &img) {
@@ -80,7 +81,7 @@ impl RLSwapperGui {
                 }
                 let mut restore_pfp: Option<(String, String)> = None;
                 if let Some((ref lbl, ref pkg)) = selected_border {
-                    if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy, pill_button("Reset", CORAL)).clicked() {
+                    if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
                         restore_pfp = Some((pkg.clone(), lbl.clone()));
                     }
                 }
@@ -111,7 +112,7 @@ impl RLSwapperGui {
 
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.add(pill_button("Choose Picture", TEXT_PRIMARY)).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file() {
                         if let Ok(im) = image::open(&p) {
@@ -146,14 +147,17 @@ impl RLSwapperGui {
                     self.pfp_preview_dirty = true;
                     self.banner_preview_dirty = true;
                 }
-                let saved_pfps = list_saved_custom_images("PFP");
-                if !saved_pfps.is_empty() {
+                if self.saved_pfps_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                    self.saved_pfps_cache = list_saved_custom_images("PFP");
+                    self.saved_pfps_at = Some(std::time::Instant::now());
+                }
+                if !self.saved_pfps_cache.is_empty() {
                     let mut picked_pfp: Option<(String, PathBuf)> = None;
                     egui::ComboBox::from_id_salt("saved_pfp_lib_dd")
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(108.0)
                         .show_ui(ui, |ui| {
-                            for (nm, p) in &saved_pfps {
+                            for (nm, p) in &self.saved_pfps_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_pfp = Some((nm.clone(), p.clone()));
                                 }
@@ -182,7 +186,7 @@ impl RLSwapperGui {
             let borders = &self.avatar_borders;
             let cached = &self.cached_pfp_idxs;
             let active_swaps = &self.state.active_swaps;
-            let cooked_dir_str = self.cooked_dir.as_str();
+            let health_bak_set = &self.health_bak_set;
 
             ui.columns(2, |cols| {
                 let lh = cols[0].available_height().max(260.0);
@@ -193,7 +197,7 @@ impl RLSwapperGui {
                             if let Some(ref tex) = self.pfp_preview_tex {
                                 wui.image((tex.id(), Vec2::splat(216.0)));
                             } else {
-                                paint_empty_preview(wui, Vec2::splat(216.0), "No Avatar", "Click Load Image");
+                                paint_empty_preview(wui, Vec2::splat(216.0), "No Avatar", "Click Choose Picture");
                             }
                         });
                     });
@@ -217,8 +221,7 @@ impl RLSwapperGui {
                             for i in range {
                                 let Some(&raw_i) = cached.get(i) else { continue };
                                 let Some((lbl, pkg)) = borders.get(raw_i) else { continue };
-                                let swapped = active_swaps.contains_key(&pkg.to_lowercase())
-                                    || bak_path_for(&Path::new(cooked_dir_str).join(pkg)).exists();
+                                let swapped = is_pkg_swapped_cached(pkg, active_swaps, health_bak_set);
                                 let tag = if swapped { Some(("Custom", MINT)) } else { None };
                                 if minimal_row(ui, sel_b == i, 28.0, None, 0.0, lbl, tag) {
                                     picked_border = Some(i);
@@ -265,10 +268,11 @@ impl RLSwapperGui {
         ui.horizontal(|ui| {
             ui.label(RichText::new("BANNER").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                let can_apply = !self.is_busy && selected_banner.is_some() && self.banner_custom_img.is_some();
+                let can_apply = !self.is_busy && !self.rl_running && selected_banner.is_some() && self.banner_custom_img.is_some();
                 if white_cta_button(rui, can_apply, "Apply Banner", 118.0) {
                     if let (Some((lbl, pkg)), Some(img)) = (selected_banner.clone(), self.banner_custom_img.clone()) {
                         let _ = save_custom_image_to_library("Banners", &lbl, &img);
+                        self.saved_banners_at = None;
                         let bake_flag = self.banner_bake_name;
                         let player_nm = self.banner_player_name.clone();
                         let final_img = if bake_flag {
@@ -326,7 +330,7 @@ impl RLSwapperGui {
                 }
                 let mut restore_ban: Option<(String, String)> = None;
                 if let Some((ref lbl, ref pkg)) = selected_banner {
-                    if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy, pill_button("Reset", CORAL)).clicked() {
+                    if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
                         restore_ban = Some((pkg.clone(), lbl.clone()));
                     }
                 }
@@ -364,14 +368,17 @@ impl RLSwapperGui {
                         self.open_image_cropper(ctx, CropTarget::Banner, self.banner_source_path.clone(), src, nm);
                     }
                 }
-                let saved_banners = list_saved_custom_images("Banners");
-                if !saved_banners.is_empty() {
+                if self.saved_banners_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                    self.saved_banners_cache = list_saved_custom_images("Banners");
+                    self.saved_banners_at = Some(std::time::Instant::now());
+                }
+                if !self.saved_banners_cache.is_empty() {
                     let mut picked_ban_img: Option<(String, PathBuf)> = None;
                     egui::ComboBox::from_id_salt("saved_ban_lib_dd")
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(108.0)
                         .show_ui(ui, |ui| {
-                            for (nm, p) in &saved_banners {
+                            for (nm, p) in &self.saved_banners_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_ban_img = Some((nm.clone(), p.clone()));
                                 }
@@ -421,7 +428,7 @@ impl RLSwapperGui {
             let banners = &self.player_banners;
             let cached = &self.cached_banner_idxs;
             let active_swaps = &self.state.active_swaps;
-            let cooked_dir_str = self.cooked_dir.as_str();
+            let health_bak_set = &self.health_bak_set;
 
             ui.columns(2, |cols| {
                 let lh = cols[0].available_height().max(260.0);
@@ -453,8 +460,7 @@ impl RLSwapperGui {
                             for i in range {
                                 let Some(&raw_i) = cached.get(i) else { continue };
                                 let Some((lbl, pkg)) = banners.get(raw_i) else { continue };
-                                let swapped = active_swaps.contains_key(&pkg.to_lowercase())
-                                    || bak_path_for(&Path::new(cooked_dir_str).join(pkg)).exists();
+                                let swapped = is_pkg_swapped_cached(pkg, active_swaps, health_bak_set);
                                 let tag = if swapped { Some(("Custom", MINT)) } else { None };
                                 if minimal_row(ui, sel_ban == i, 28.0, None, 0.0, lbl, tag) {
                                     picked_ban = Some(i);

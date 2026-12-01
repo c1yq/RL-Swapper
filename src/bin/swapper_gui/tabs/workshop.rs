@@ -12,11 +12,11 @@ impl RLSwapperGui {
             ui.label(RichText::new("WORKSHOP").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx).cloned() {
-                    if white_cta_button(rui, !self.is_busy, "Load in Underpass", 136.0) {
+                    if white_cta_button(rui, !self.is_busy && !self.rl_running, "Load in Underpass", 136.0) {
                         load_sel = Some(sel);
                     }
                 }
-                if underpass_active && rui.add_enabled(!self.is_busy, pill_button("Restore Underpass", CORAL)).clicked() {
+                if underpass_active && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore Underpass", CORAL)).clicked() {
                     self.restore_target_pkg(WORKSHOP_SAFE_SLOT, "Underpass");
                 }
             });
@@ -107,13 +107,13 @@ impl RLSwapperGui {
                         }
                     }
                 }
-                let cached_tex_cnt = count_cached_workshop_textures();
+                let cached_tex_cnt = self.workshop_cached_tex_count;
                 let dl_tex_tip = format!(
                     "Download & install shared Workshop textures so custom maps never show checkerboard floors ({} cached)",
                     cached_tex_cnt
                 );
                 if ui
-                    .add_enabled(!self.is_busy, pill_button("Get Shared Textures", MINT))
+                    .add_enabled(!self.is_busy && !self.rl_running, pill_button("Get Shared Textures", MINT))
                     .on_hover_text(dl_tex_tip)
                     .clicked()
                 {
@@ -148,10 +148,11 @@ impl RLSwapperGui {
                 well_frame().show(ui, |aui| {
                     aui.set_min_width(aui.available_width());
                     aui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(!self.is_busy, pill_button("Install Textures from Folder", TEXT_SECONDARY)).clicked() {
+                        if ui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Install Textures from Folder", TEXT_SECONDARY)).clicked() {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 match install_workshop_textures_folder(&folder, Path::new(&self.cooked_dir)) {
                                     Ok((copied, _)) => {
+                                        self.workshop_cached_tex_count = count_cached_workshop_textures();
                                         self.status_is_error = false;
                                         self.status_text = format!("Installed {} texture files", copied);
                                         if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
@@ -174,11 +175,29 @@ impl RLSwapperGui {
                                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
                             }
                             if ui.add_enabled(!self.is_busy, pill_button("Delete Selected Map", CORAL)).clicked() {
-                                let _ = delete_library_map(&sel);
-                                self.workshop_library = list_library_maps();
-                                self.workshop_selected_idx = 0;
-                                self.workshop_local_thumb = (String::new(), None);
-                                self.workshop_missing_deps.clear();
+                                match delete_library_map(&sel) {
+                                    Ok(()) => {
+                                        self.workshop_library = list_library_maps();
+                                        self.workshop_selected_idx = 0;
+                                        self.workshop_local_thumb = (String::new(), None);
+                                        self.workshop_missing_deps = self
+                                            .workshop_library
+                                            .first()
+                                            .map(|first| {
+                                                scan_upk_external_dependencies(
+                                                    &get_workshop_library_dir().join(&first.id).join(&first.map_file_rel),
+                                                    Path::new(&self.cooked_dir),
+                                                )
+                                            })
+                                            .unwrap_or_default();
+                                        self.status_is_error = false;
+                                        self.status_text = format!("Deleted map '{}'", sel.name);
+                                    }
+                                    Err(e) => {
+                                        self.status_is_error = true;
+                                        self.status_text = e;
+                                    }
+                                }
                             }
                         }
                     });
@@ -199,7 +218,7 @@ impl RLSwapperGui {
                         );
                     });
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        if rui.add_enabled(!self.is_busy, pill_button("Fix Textures", MINT)).clicked() {
+                        if rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Fix Textures", MINT)).clicked() {
                             trigger_dl_textures = true;
                         }
                     });
@@ -496,8 +515,10 @@ impl RLSwapperGui {
                 );
             }
             if let Some(di) = dbl_pick_lib {
-                if let Some(entry) = self.workshop_library.get(di).cloned() {
-                    load_sel = Some(entry);
+                if !self.is_busy && !self.rl_running {
+                    if let Some(entry) = self.workshop_library.get(di).cloned() {
+                        load_sel = Some(entry);
+                    }
                 }
             }
             if let Some(it_cl) = start_dl {

@@ -16,7 +16,7 @@ impl RLSwapperGui {
             ui.label(RichText::new("MATCH BALL").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 let cta_lbl = if self.is_busy { "Applying..." } else { "Apply Ball" };
-                if white_cta_button(rui, !self.is_busy && self.ball_custom_img.is_some(), cta_lbl, 112.0) {
+                if white_cta_button(rui, !self.is_busy && !self.rl_running && self.ball_custom_img.is_some(), cta_lbl, 112.0) {
                     let pack = self.ac_ball_packs.get(self.ac_ball_idx).cloned().unwrap_or_else(|| {
                         AlphaConsoleBallPack {
                             name: self.ball_custom_path.clone(),
@@ -28,6 +28,7 @@ impl RLSwapperGui {
                         }
                     });
                     save_custom_ball_to_library(&pack);
+                    self.saved_balls_at = None;
                     self.is_busy = true;
                     let cdir = PathBuf::from(&self.cooked_dir);
                     let inc_mut = self.ball_include_mutators;
@@ -86,7 +87,7 @@ impl RLSwapperGui {
                     || self.is_pkg_swapped("Mutators_SF.upk")
                     || self.is_pkg_swapped("Mutators_Balls_SF.upk")
                     || self.state.active_swaps.values().any(|r| r.kind == "BALL");
-                if ball_swapped && rui.add_enabled(!self.is_busy, pill_button("Reset", CORAL)).clicked() {
+                if ball_swapped && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
                     let mut to_restore: Vec<(String, String)> = self
                         .state
                         .active_swaps
@@ -143,14 +144,17 @@ impl RLSwapperGui {
 
                 minimal_switch(ui, &mut self.ball_include_mutators, "All Modes");
 
-                let saved_balls = list_saved_custom_balls();
-                if !saved_balls.is_empty() {
+                if self.saved_balls_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                    self.saved_balls_cache = list_saved_custom_balls();
+                    self.saved_balls_at = Some(std::time::Instant::now());
+                }
+                if !self.saved_balls_cache.is_empty() {
                     let mut picked_saved_ball = None;
                     egui::ComboBox::from_id_salt("saved_ball_lib_dd")
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(104.0)
                         .show_ui(ui, |ui| {
-                            for (nm, dir) in &saved_balls {
+                            for (nm, dir) in &self.saved_balls_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_saved_ball = Some(dir.clone());
                                 }
@@ -162,6 +166,9 @@ impl RLSwapperGui {
                 }
 
                 if self.ac_ball_packs.len() > 1 {
+                    if self.ac_ball_idx >= self.ac_ball_packs.len() {
+                        self.ac_ball_idx = 0;
+                    }
                     let cur_nm = self.ac_ball_packs[self.ac_ball_idx].name.clone();
                     let mut picked = None;
                     egui::ComboBox::from_id_salt("ac_ball_preset")

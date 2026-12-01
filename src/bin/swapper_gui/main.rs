@@ -157,6 +157,8 @@ pub(crate) struct RLSwapperGui {
     pub(crate) decal_target_search: String,
     pub(crate) cache_decal_key: Option<(String, &'static str, bool)>,
     pub(crate) cached_decal_idxs: Vec<usize>,
+    pub(crate) saved_decals_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_decals_at: Option<Instant>,
     pub(crate) ac_decal_packs: Vec<AlphaConsoleDecalPack>,
     pub(crate) ac_decal_idx: usize,
     pub(crate) decal_diffuse_base_img: Option<RgbaImage>,
@@ -184,6 +186,8 @@ pub(crate) struct RLSwapperGui {
     pub(crate) pfp_search: String,
     pub(crate) cache_pfp_q: Option<String>,
     pub(crate) cached_pfp_idxs: Vec<usize>,
+    pub(crate) saved_pfps_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_pfps_at: Option<Instant>,
     pub(crate) pfp_custom_img: Option<RgbaImage>,
     pub(crate) pfp_composited_img: Option<RgbaImage>,
     pub(crate) pfp_custom_path: String,
@@ -197,6 +201,8 @@ pub(crate) struct RLSwapperGui {
     pub(crate) banner_search: String,
     pub(crate) cache_banner_q: Option<String>,
     pub(crate) cached_banner_idxs: Vec<usize>,
+    pub(crate) saved_banners_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_banners_at: Option<Instant>,
     pub(crate) banner_custom_img: Option<RgbaImage>,
     pub(crate) banner_custom_path: String,
     pub(crate) banner_source_path: Option<PathBuf>,
@@ -209,6 +215,8 @@ pub(crate) struct RLSwapperGui {
     // Studio: Match Ball (lazy init)
     pub(crate) ac_ball_packs: Vec<AlphaConsoleBallPack>,
     pub(crate) ac_ball_idx: usize,
+    pub(crate) saved_balls_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_balls_at: Option<Instant>,
     pub(crate) ball_custom_img: Option<RgbaImage>,
     pub(crate) ball_normal_img: Option<RgbaImage>,
     pub(crate) ball_mask_img: Option<RgbaImage>,
@@ -339,6 +347,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) ws_thumb_tx: Sender<String>,
     pub(crate) workshop_dl_progress: Option<WorkshopDownloadProgress>,
     pub(crate) ws_show_advanced: bool,
+    pub(crate) workshop_cached_tex_count: usize,
 
     // System
     pub(crate) presets: Vec<LoadoutPreset>,
@@ -545,6 +554,8 @@ impl RLSwapperGui {
             decal_target_search: String::new(),
             cache_decal_key: None,
             cached_decal_idxs: Vec::new(),
+            saved_decals_cache: Vec::new(),
+            saved_decals_at: None,
             ac_decal_packs: Vec::new(),
             ac_decal_idx: 0,
             decal_diffuse_base_img: None,
@@ -570,6 +581,8 @@ impl RLSwapperGui {
             pfp_search: String::new(),
             cache_pfp_q: None,
             cached_pfp_idxs: Vec::new(),
+            saved_pfps_cache: Vec::new(),
+            saved_pfps_at: None,
             pfp_custom_img: None,
             pfp_composited_img: None,
             pfp_custom_path: String::new(),
@@ -581,6 +594,8 @@ impl RLSwapperGui {
             banner_search: String::new(),
             cache_banner_q: None,
             cached_banner_idxs: Vec::new(),
+            saved_banners_cache: Vec::new(),
+            saved_banners_at: None,
             banner_custom_img: None,
             banner_custom_path: "Banner Template".into(),
             banner_source_path: None,
@@ -591,6 +606,8 @@ impl RLSwapperGui {
             banner_initialized: false,
             ac_ball_packs: Vec::new(),
             ac_ball_idx: 0,
+            saved_balls_cache: Vec::new(),
+            saved_balls_at: None,
             ball_custom_img: None,
             ball_normal_img: None,
             ball_mask_img: None,
@@ -708,6 +725,7 @@ impl RLSwapperGui {
             ws_thumb_tx,
             workshop_dl_progress: None,
             ws_show_advanced: false,
+            workshop_cached_tex_count: count_cached_workshop_textures(),
             presets,
             new_preset_name: "Clean Preset".into(),
             preset_clean_apply: true,
@@ -1200,6 +1218,7 @@ impl eframe::App for RLSwapperGui {
                     self.workshop_dl_progress = None;
                     match res {
                         Ok((copied, _skipped, cached_total)) => {
+                            self.workshop_cached_tex_count = cached_total;
                             if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
                                 self.workshop_missing_deps = scan_upk_external_dependencies(
                                     &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
@@ -1316,6 +1335,31 @@ impl eframe::App for RLSwapperGui {
                             self.splash_source_path = None;
                             self.splash_preview_dirty = true;
                         }
+                        if key == "tainput.ini" {
+                            self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
+                            if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                                self.inp_cfg = cfg;
+                                self.inp_ini_readonly_now = ro;
+                                self.inp_has_backup = bak;
+                            } else {
+                                self.inp_has_backup = false;
+                                self.inp_ini_readonly_now = false;
+                            }
+                        }
+                        if key == "tasystemsettings.ini" {
+                            self.state.active_graphics_preset = None;
+                            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                self.gfx_ini_dark_now = cfg.dark_lighting;
+                                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                self.gfx_cfg = cfg;
+                                self.gfx_ini_readonly_now = ro;
+                                self.gfx_has_backup = bak;
+                            } else {
+                                self.gfx_inferred_preset = None;
+                                self.gfx_has_backup = false;
+                            }
+                            self.gfx_diff_cache_dirty = true;
+                        }
                         if self.state.active_swaps.remove(&key).is_some() {
                             self.state.swap_history.retain(|x| x != &key);
                             changed = true;
@@ -1324,7 +1368,9 @@ impl eframe::App for RLSwapperGui {
                     for rec in swapped_pkgs {
                         let tk = rec.target_pkg.to_lowercase();
                         self.color_profile_cache.remove(&tk);
-                        self.health_bak_set.insert(tk);
+                        if !matches!(tk.as_str(), "tainput.ini" | "tasystemsettings.ini") {
+                            self.health_bak_set.insert(tk);
+                        }
                         if rec.kind == "ITEM" || rec.kind == "PAINT" {
                             cosmetic_pairs.push((rec.donor_pkg.clone(), rec.target_pkg.clone()));
                         }
@@ -2381,6 +2427,8 @@ mod tests {
             decal_target_search: String::new(),
             cache_decal_key: None,
             cached_decal_idxs: Vec::new(),
+            saved_decals_cache: Vec::new(),
+            saved_decals_at: None,
             ac_decal_packs: Vec::new(),
             ac_decal_idx: 0,
             decal_diffuse_base_img: None,
@@ -2406,6 +2454,8 @@ mod tests {
             pfp_search: String::new(),
             cache_pfp_q: None,
             cached_pfp_idxs: Vec::new(),
+            saved_pfps_cache: Vec::new(),
+            saved_pfps_at: None,
             pfp_custom_img: None,
             pfp_composited_img: None,
             pfp_custom_path: String::new(),
@@ -2417,6 +2467,8 @@ mod tests {
             banner_search: String::new(),
             cache_banner_q: None,
             cached_banner_idxs: Vec::new(),
+            saved_banners_cache: Vec::new(),
+            saved_banners_at: None,
             banner_custom_img: None,
             banner_custom_path: String::new(),
             banner_source_path: None,
@@ -2427,6 +2479,8 @@ mod tests {
             banner_initialized: false,
             ac_ball_packs: Vec::new(),
             ac_ball_idx: 0,
+            saved_balls_cache: Vec::new(),
+            saved_balls_at: None,
             ball_custom_img: None,
             ball_normal_img: None,
             ball_mask_img: None,
@@ -2544,6 +2598,7 @@ mod tests {
             ws_thumb_tx,
             workshop_dl_progress: None,
             ws_show_advanced: false,
+            workshop_cached_tex_count: 0,
             presets: Vec::new(),
             new_preset_name: String::new(),
             preset_clean_apply: true,

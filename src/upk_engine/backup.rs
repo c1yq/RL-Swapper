@@ -262,6 +262,16 @@ pub fn repair_avatar_border_upk(upk_path: &Path) -> bool {
     rebuild_upk_selective_chunks(&orig_raw, &unpacked, &mod_bytes, &unpacked.key, upk_path).is_ok()
 }
 
+fn clear_readonly(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perm = meta.permissions();
+        if perm.readonly() {
+            perm.set_readonly(false);
+            let _ = fs::set_permissions(path, perm);
+        }
+    }
+}
+
 /// Ensures that a pristine backup exists in both `<pkg>.bak` and `%LOCALAPPDATA%\RLSwapper\pristine_backups\<pkg>`,
 /// and restores `<pkg>` to pristine before applying a new modification.
 pub fn ensure_pristine_before_swap(target_path: &Path) -> Result<PathBuf, String> {
@@ -272,7 +282,10 @@ pub fn ensure_pristine_before_swap(target_path: &Path) -> Result<PathBuf, String
         let src = if bak.exists() { &bak } else { target_path };
         if src.exists() {
             if !is_avatar_border_modified(src) {
-                let _ = fs::copy(src, &vpath);
+                clear_readonly(&vpath);
+                if fs::copy(src, &vpath).is_ok() {
+                    clear_readonly(&vpath);
+                }
             }
         }
     }
@@ -283,18 +296,25 @@ pub fn ensure_pristine_before_swap(target_path: &Path) -> Result<PathBuf, String
         } else {
             &bak
         };
+        clear_readonly(target_path);
         fs::copy(restore_src, target_path).map_err(|e| e.to_string())?;
     } else if target_path.exists() {
         if is_avatar_border_modified(target_path) {
             if vpath.exists() && !is_avatar_border_modified(&vpath) {
+                clear_readonly(target_path);
                 let _ = fs::copy(&vpath, target_path);
             } else {
                 repair_avatar_border_upk(target_path);
             }
         }
+        clear_readonly(&bak);
         fs::copy(target_path, &bak).map_err(|e| e.to_string())?;
+        clear_readonly(&bak);
         if !vpath.exists() {
-            let _ = fs::copy(target_path, &vpath);
+            clear_readonly(&vpath);
+            if fs::copy(target_path, &vpath).is_ok() {
+                clear_readonly(&vpath);
+            }
         }
     }
 
@@ -320,9 +340,11 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
     };
 
     if let Some(src) = use_src {
+        clear_readonly(upk_path);
         if fs::copy(src, upk_path).is_ok() {
             restored = true;
             if bak.exists() {
+                clear_readonly(&bak);
                 let _ = fs::remove_file(&bak);
             }
         }

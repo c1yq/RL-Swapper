@@ -214,6 +214,11 @@ impl RLSwapperGui {
         self.saved_custom_audio_at = None;
         self.saved_flags_at = None;
         self.saved_loads_at = None;
+        self.saved_decals_at = None;
+        self.saved_pfps_at = None;
+        self.saved_banners_at = None;
+        self.saved_balls_at = None;
+        self.workshop_cached_tex_count = count_cached_workshop_textures();
         self.audio_pkg_bnk_cache.clear();
         self.audio_pkg_resolving.clear();
         self.stop_audio_preview();
@@ -580,6 +585,7 @@ impl RLSwapperGui {
                 }
                 self.pfp_preview_dirty = true;
                 self.banner_preview_dirty = true;
+                self.saved_pfps_at = None;
                 self.status_is_error = false;
                 self.status_text = format!("Cut 1:1 avatar '{}' (saved to Custom Items/PFP)", filename);
             }
@@ -591,6 +597,7 @@ impl RLSwapperGui {
                     self.banner_source_path = source_path;
                 }
                 self.banner_preview_dirty = true;
+                self.saved_banners_at = None;
                 self.status_is_error = false;
                 self.status_text = format!("Cut 14:3 banner '{}' (saved to Custom Items/Banners)", filename);
             }
@@ -602,6 +609,7 @@ impl RLSwapperGui {
                     self.flag_source_path = source_path;
                 }
                 self.flag_preview_dirty = true;
+                self.saved_flags_at = None;
                 self.status_is_error = false;
                 self.status_text = format!("Cut 10:7 flag '{}' (saved to Custom Items/Flags)", filename);
             }
@@ -613,6 +621,7 @@ impl RLSwapperGui {
                     self.loading_source_path = source_path;
                 }
                 self.loading_preview_dirty = true;
+                self.saved_loads_at = None;
                 self.status_is_error = false;
                 self.status_text = format!("Cut 16:9 loading screen '{}' (saved to Custom Items/Loading Screens)", filename);
             }
@@ -717,8 +726,14 @@ impl RLSwapperGui {
         if self.is_busy {
             return;
         }
+        self.stop_audio_preview();
         let cdir = Path::new(&self.cooked_dir);
         if pkg_name.eq_ignore_ascii_case("Splash.bmp") {
+            if let Err(e) = ensure_rl_closed_for_write(cdir) {
+                self.status_is_error = true;
+                self.status_text = e;
+                return;
+            }
             let bak_exists = is_splash_swapped(cdir);
             let res = if bak_exists {
                 restore_custom_splash_bmp(cdir)
@@ -987,12 +1002,13 @@ impl RLSwapperGui {
         if self.is_busy {
             return;
         }
-        let cdir = Path::new(&self.cooked_dir);
-        if let Err(e) = ensure_rl_closed_for_write(cdir) {
+        if let Err(e) = ensure_rl_closed_for_write(Path::new(&self.cooked_dir)) {
             self.status_is_error = true;
             self.status_text = e;
             return;
         }
+        self.stop_audio_preview();
+        let cdir = Path::new(&self.cooked_dir);
         while let Some(last_key) = self.state.swap_history.pop() {
             if let Some(rec) = self.state.active_swaps.get(&last_key).cloned() {
                 if rec.target_pkg.eq_ignore_ascii_case("Splash.bmp") {
@@ -1119,13 +1135,13 @@ impl RLSwapperGui {
         if self.is_busy {
             return;
         }
-        self.audio_player.stop();
         let cdir = PathBuf::from(&self.cooked_dir);
         if let Err(e) = ensure_rl_closed_for_write(&cdir) {
             self.status_is_error = true;
             self.status_text = e;
             return;
         }
+        self.stop_audio_preview();
         let mut failed_pkgs: Vec<String> = Vec::new();
         let active_keys: Vec<(String, String)> = self
             .state
@@ -1199,29 +1215,30 @@ impl RLSwapperGui {
         self.inp_has_backup = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
         if self.inp_has_backup {
             let _ = restore_input_ini_backup();
-            if let Some((cfg, ro, bak)) = read_current_input_settings() {
-                self.inp_cfg = cfg;
-                self.inp_ini_readonly_now = ro;
-                self.inp_has_backup = bak;
-            } else {
-                self.inp_has_backup = false;
-                self.inp_ini_readonly_now = false;
-            }
+        }
+        self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
+        if let Some((cfg, ro, bak)) = read_current_input_settings() {
+            self.inp_cfg = cfg;
+            self.inp_ini_readonly_now = ro;
+            self.inp_has_backup = bak;
+        } else {
+            self.inp_has_backup = false;
+            self.inp_ini_readonly_now = false;
         }
         self.gfx_has_backup = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
         if self.gfx_has_backup {
             let _ = restore_graphics_ini_backup();
-            self.state.active_graphics_preset = None;
-            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
-                self.gfx_ini_dark_now = cfg.dark_lighting;
-                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
-                self.gfx_cfg = cfg;
-                self.gfx_ini_readonly_now = ro;
-                self.gfx_has_backup = bak;
-            } else {
-                self.gfx_inferred_preset = None;
-                self.gfx_has_backup = false;
-            }
+        }
+        self.state.active_graphics_preset = None;
+        if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+            self.gfx_ini_dark_now = cfg.dark_lighting;
+            self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+            self.gfx_cfg = cfg;
+            self.gfx_ini_readonly_now = ro;
+            self.gfx_has_backup = bak;
+        } else {
+            self.gfx_inferred_preset = None;
+            self.gfx_has_backup = false;
         }
         self.gfx_diff_cache_dirty = true;
         self.coalesced_archive = None;
@@ -1255,10 +1272,16 @@ impl RLSwapperGui {
         if self.is_busy {
             return;
         }
+        let cdir = PathBuf::from(&self.cooked_dir);
+        if let Err(e) = ensure_rl_closed_for_write(&cdir) {
+            self.status_is_error = true;
+            self.status_text = e;
+            return;
+        }
+        self.stop_audio_preview();
         self.is_busy = true;
         self.status_is_error = false;
         self.status_text = format!("Loading '{}' into Underpass...", sel.name);
-        let cdir = PathBuf::from(&self.cooked_dir);
         self.spawn_op_with_repaint(move |tx| {
             let ws_id = sel.id.clone();
             match load_workshop_map_into_underpass(&cdir, &sel) {
@@ -1302,6 +1325,12 @@ impl RLSwapperGui {
         if self.is_busy {
             return;
         }
+        let cdir_dl = PathBuf::from(&self.cooked_dir);
+        if let Err(e) = ensure_rl_closed_for_write(&cdir_dl) {
+            self.status_is_error = true;
+            self.status_text = e;
+            return;
+        }
         self.is_busy = true;
         self.status_is_error = false;
         self.workshop_dl_progress = Some(WorkshopDownloadProgress {
@@ -1313,7 +1342,6 @@ impl RLSwapperGui {
         self.status_text = "Downloading & installing Workshop Textures...".into();
         let tx_dl = self.tx.clone();
         let ctx_cl = ctx.clone();
-        let cdir_dl = PathBuf::from(&self.cooked_dir);
         thread::spawn(move || {
             let mut last_sent = 0u64;
             let mut last_phase = String::new();
@@ -1414,6 +1442,7 @@ impl RLSwapperGui {
             self.status_text = e;
             return;
         }
+        self.stop_audio_preview();
         // Reload from per-preset folder if present so direct edits to .png files inside `Presets\<Name>\` take effect immediately
         let pr_cl = load_preset_from_folder(&preset_folder_for_name(&pr_raw.name)).unwrap_or(pr_raw);
         self.state.active_preset_name = Some(pr_cl.name.clone());
@@ -1826,6 +1855,7 @@ impl RLSwapperGui {
                         if let Some(pos) = self.workshop_library.iter().position(|e| e.id == entry.id) {
                             self.workshop_selected_idx = pos;
                         }
+                        self.workshop_local_thumb = (String::new(), None);
                         self.workshop_missing_deps = scan_upk_external_dependencies(
                             &get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel),
                             Path::new(&self.cooked_dir),
@@ -1992,6 +2022,7 @@ impl RLSwapperGui {
             }
             self.decal_preview_dirty = true;
             save_custom_decal_to_library(&self.ac_decal_packs[self.ac_decal_idx], self.decal_car_label);
+            self.saved_decals_at = None;
             self.status_is_error = false;
             self.status_text = format!("Loaded decal '{}' (saved to Custom Items/Decals)", pack.name);
         }
@@ -2000,6 +2031,7 @@ impl RLSwapperGui {
     pub(crate) fn apply_selected_ac_ball_pack(&mut self) {
         if let Some(pack) = self.ac_ball_packs.get(self.ac_ball_idx).cloned() {
             save_custom_ball_to_library(&pack);
+            self.saved_balls_at = None;
             self.ball_custom_img = Some(pack.diffuse_img);
             self.ball_normal_img = pack.normal_img;
             self.ball_mask_img = pack.mask_img;

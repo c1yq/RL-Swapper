@@ -24,7 +24,7 @@ fn shared_http_client() -> Option<&'static reqwest::blocking::Client> {
         .get_or_init(|| {
             reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(15))
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/4.1")
+                .user_agent(concat!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .ok()
         })
@@ -981,7 +981,7 @@ pub fn fetch_all_online_workshop_maps(force_refresh: bool) -> Result<Vec<OnlineW
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/4.1")
+        .user_agent(concat!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -1173,7 +1173,7 @@ where
     on_progress(0, None, "Connecting...");
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/4.1")
+        .user_agent(concat!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -1388,7 +1388,7 @@ where
     on_progress(0, None, "Resolving Workshop Textures mirror...");
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/4.1")
+        .user_agent(concat!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) RLSwapper/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 

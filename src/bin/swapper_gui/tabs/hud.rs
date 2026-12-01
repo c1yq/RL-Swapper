@@ -16,7 +16,7 @@ impl RLSwapperGui {
                     .color(TEXT_MUTED),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                let can_apply = !self.is_busy;
+                let can_apply = !self.is_busy && !self.rl_running;
                 if white_cta_button(rui, can_apply, if self.is_busy { "Applying..." } else { "Apply Boost" }, 114.0) {
                     self.is_busy = true;
                     let cdir = PathBuf::from(&self.cooked_dir);
@@ -72,7 +72,7 @@ impl RLSwapperGui {
                         }
                     });
                 }
-                if hud_active && rui.add_enabled(!self.is_busy, pill_button("Reset", CORAL)).clicked() {
+                if hud_active && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
                     let cdir = Path::new(&self.cooked_dir);
                     if let Err(e) = ensure_rl_closed_for_write(cdir) {
                         self.status_is_error = true;

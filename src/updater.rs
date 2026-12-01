@@ -131,13 +131,19 @@ fn select_best_asset(assets: &[GhReleaseAsset]) -> Option<&GhReleaseAsset> {
     let is_exe = |a: &GhReleaseAsset| a.name.to_ascii_lowercase().ends_with(".exe");
     let is_zip = |a: &GhReleaseAsset| a.name.to_ascii_lowercase().ends_with(".zip");
     let mentions_swapper = |a: &GhReleaseAsset| a.name.to_ascii_lowercase().contains("swapper");
+    let is_installer = |a: &GhReleaseAsset| {
+        let n = a.name.to_ascii_lowercase();
+        n.contains("setup") || n.contains("installer")
+    };
 
     assets
         .iter()
-        .find(|a| is_exe(a) && mentions_swapper(a))
-        .or_else(|| assets.iter().find(|a| is_exe(a)))
+        .find(|a| is_exe(a) && mentions_swapper(a) && !is_installer(a))
+        .or_else(|| assets.iter().find(|a| is_exe(a) && !is_installer(a)))
         .or_else(|| assets.iter().find(|a| is_zip(a) && mentions_swapper(a)))
         .or_else(|| assets.iter().find(|a| is_zip(a)))
+        .or_else(|| assets.iter().find(|a| is_exe(a) && mentions_swapper(a)))
+        .or_else(|| assets.iter().find(|a| is_exe(a)))
 }
 
 /// Queries `https://api.github.com/repos/c1yq/RL-Swapper/releases/latest` and returns `Some(info)`
@@ -467,6 +473,21 @@ mod tests {
             size: 15_000_000,
         }];
         assert_eq!(select_best_asset(&spaced_assets).unwrap().name, "RL.Swapper.exe");
+
+        // Prefer standalone portable binary over NSIS/Setup installer when both are attached
+        let mixed_assets = vec![
+            GhReleaseAsset {
+                name: "RL-Swapper-Setup.exe".into(),
+                browser_download_url: "https://example.com/RL-Swapper-Setup.exe".into(),
+                size: 16_000_000,
+            },
+            GhReleaseAsset {
+                name: "RL_Swapper.exe".into(),
+                browser_download_url: "https://example.com/RL_Swapper.exe".into(),
+                size: 17_000_000,
+            },
+        ];
+        assert_eq!(select_best_asset(&mixed_assets).unwrap().name, "RL_Swapper.exe");
 
         assert!(validate_windows_pe_bytes(b"<html>404</html>").is_err());
         let mut fake_pe = vec![0u8; 600 * 1024];
