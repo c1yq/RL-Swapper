@@ -109,11 +109,39 @@ pub(crate) fn rgba_to_egui_image(img: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
 }
 
-pub(crate) fn make_rounded_icon_rgba(bytes: &[u8], size: u32) -> Option<RgbaImage> {
-    let out = image::load_from_memory(bytes)
-        .ok()?
-        .resize_exact(size, size, FilterType::Triangle)
-        .to_rgba8();
+/// Renders a sharp square `#000000` terminal icon with centered bird silhouette
+/// and a crisp 1px `#2E3542` border (zero rounded corners).
+pub(crate) fn make_terminal_icon_rgba(bytes: &[u8], size: u32) -> Option<RgbaImage> {
+    let raw = image::load_from_memory(bytes).ok()?;
+    let (rw, rh) = (raw.width(), raw.height());
+    let mx = ((rw as f32) * 0.06).round() as u32;
+    let my = ((rh as f32) * 0.06).round() as u32;
+    let cw = rw.saturating_sub(mx * 2).max(1);
+    let ch = rh.saturating_sub(my * 2).max(1);
+    let cropped = raw.crop_imm(mx, my, cw, ch);
+    let inner_sz = size.saturating_sub(2).max(1);
+    let resized = cropped.resize_exact(inner_sz, inner_sz, FilterType::Lanczos3).to_rgba8();
+
+    let mut out = RgbaImage::from_pixel(size, size, image::Rgba([0, 0, 0, 255]));
+    for y in 0..inner_sz {
+        for x in 0..inner_sz {
+            let px = resized.get_pixel(x, y).0;
+            if px[3] > 0 {
+                let a = px[3] as u32;
+                let r = ((px[0] as u32 * a) / 255) as u8;
+                let g = ((px[1] as u32 * a) / 255) as u8;
+                let b = ((px[2] as u32 * a) / 255) as u8;
+                out.put_pixel(x + 1, y + 1, image::Rgba([r, g, b, 255]));
+            }
+        }
+    }
+    let border = image::Rgba([46, 53, 66, 255]); // #2E3542 subtle 1px terminal border
+    for i in 0..size {
+        out.put_pixel(i, 0, border);
+        out.put_pixel(i, size - 1, border);
+        out.put_pixel(0, i, border);
+        out.put_pixel(size - 1, i, border);
+    }
     Some(out)
 }
 
@@ -368,7 +396,9 @@ pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str)
 pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bool {
     let mut changed = false;
     let avail = ui.available_width().max(110.0);
-    let fid = ui.id().with(buf as *const String as usize);
+    // Pin TextEdit ID by caller buffer pointer so conditional UI above never steals keyboard focus
+    let te_id = egui::Id::new(("rl_search_te", buf as *const String as usize));
+    let fid = te_id.with("focus");
     let focused = ui.data(|d| d.get_temp::<bool>(fid).unwrap_or(false));
     let mut now_focus = false;
 
@@ -387,6 +417,7 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
                 );
                 let tw = (ui.available_width() - if buf.is_empty() { 0.0 } else { 16.0 }).max(40.0);
                 let te = egui::TextEdit::singleline(buf)
+                    .id(te_id)
                     .hint_text(RichText::new(hint).font(FontId::monospace(11.0)).color(TEXT_MUTED))
                     .font(FontId::monospace(11.2))
                     .frame(false)
@@ -431,7 +462,9 @@ pub(crate) fn minimal_text_box(ui: &mut egui::Ui, buf: &mut String, hint: &str) 
         .rounding(Rounding::ZERO)
         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
         .show(ui, |ui| {
+            let te_id = egui::Id::new(("rl_textbox_te", buf as *const String as usize));
             let te = egui::TextEdit::singleline(buf)
+                .id(te_id)
                 .hint_text(RichText::new(hint).font(FontId::monospace(11.0)).color(TEXT_MUTED))
                 .font(FontId::monospace(11.2))
                 .frame(false)

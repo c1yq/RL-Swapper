@@ -527,117 +527,119 @@ impl RLSwapperGui {
             let sel_w = self.selected_want_idx;
             let sel_h = self.selected_have_idx;
 
-            ui.columns(2, |cols| {
-                cols[0].horizontal(|hui| {
-                    hui.label(RichText::new("Item You Want").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
-                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        rui.label(RichText::new(format!("{}", self.cached_want_idxs.len())).font(FontId::monospace(10.0)).color(TEXT_MUTED));
+            ui.push_id("cosmetics_dual_pickers", |ui| {
+                ui.columns(2, |cols| {
+                    cols[0].horizontal(|hui| {
+                        hui.label(RichText::new("Item You Want").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                        hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                            rui.label(RichText::new(format!("{}", self.cached_want_idxs.len())).font(FontId::monospace(10.0)).color(TEXT_MUTED));
+                        });
                     });
-                });
-                cols[0].add_space(4.0);
-                cols[0].allocate_ui_with_layout(Vec2::new(cols[0].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
-                    search_line(sui, &mut self.want_search, "Search item you want...");
-                });
-                cols[0].add_space(6.0);
-                let ah0 = cols[0].available_height().max(200.0);
-                let want_h = (ah0 - 18.0).max(140.0);
-                list_frame().show(&mut cols[0], |ui| {
-                    if self.cached_want_idxs.is_empty() {
-                        ui.set_min_size(Vec2::new(ui.available_width(), want_h));
-                        paint_empty_preview(ui, Vec2::new(ui.available_width(), want_h), "No Matching Items", "Try a different search or filter");
-                    } else {
-                        egui::ScrollArea::vertical()
-                            .id_salt("min_want_scroll")
-                            .auto_shrink([false, false])
-                            .max_height(want_h)
-                            .show_rows(ui, 36.0, self.cached_want_idxs.len(), |ui, range| {
-                                let Some(list) = list_ref else { return };
-                                for row_i in range {
-                                    let Some(&raw_idx) = self.cached_want_idxs.get(row_i) else { continue };
-                                    let Some(it) = list.get(raw_idx) else { continue };
-                                    let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
-                                    let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
-                                    let tid = gpu_icons.get(&fk).map(|t| t.id());
-                                    let hb = if is_fav && !is_body_now {
-                                        Some(("*", LEMON))
-                                    } else if is_body_now {
-                                        Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
-                                    } else {
-                                        None
-                                    };
-                                    let disp_title = if is_fav {
-                                        format!("* {}", it.product)
-                                    } else {
-                                        it.product.clone()
-                                    };
-                                    let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, 34.0, tid, 26.0, &disp_title, hb);
-                                    if clicked {
-                                        new_want = Some(row_i);
+                    cols[0].add_space(4.0);
+                    cols[0].allocate_ui_with_layout(Vec2::new(cols[0].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
+                        search_line(sui, &mut self.want_search, "Search item you want...");
+                    });
+                    cols[0].add_space(6.0);
+                    let ah0 = cols[0].available_height().max(200.0);
+                    let want_h = (ah0 - 18.0).max(140.0);
+                    list_frame().show(&mut cols[0], |ui| {
+                        if self.cached_want_idxs.is_empty() {
+                            ui.set_min_size(Vec2::new(ui.available_width(), want_h));
+                            paint_empty_preview(ui, Vec2::new(ui.available_width(), want_h), "No Matching Items", "Try a different search or filter");
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("min_want_scroll")
+                                .auto_shrink([false, false])
+                                .max_height(want_h)
+                                .show_rows(ui, 36.0, self.cached_want_idxs.len(), |ui, range| {
+                                    let Some(list) = list_ref else { return };
+                                    for row_i in range {
+                                        let Some(&raw_idx) = self.cached_want_idxs.get(row_i) else { continue };
+                                        let Some(it) = list.get(raw_idx) else { continue };
+                                        let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
+                                        let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
+                                        let tid = gpu_icons.get(&fk).map(|t| t.id());
+                                        let hb = if is_fav && !is_body_now {
+                                            Some(("*", LEMON))
+                                        } else if is_body_now {
+                                            Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
+                                        } else {
+                                            None
+                                        };
+                                        let disp_title = if is_fav {
+                                            format!("* {}", it.product)
+                                        } else {
+                                            it.product.clone()
+                                        };
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, 34.0, tid, 26.0, &disp_title, hb);
+                                        if clicked {
+                                            new_want = Some(row_i);
+                                        }
+                                        if rclicked {
+                                            rclick_pin = Some((it.asset_package.clone(), it.product.clone()));
+                                        }
                                     }
-                                    if rclicked {
-                                        rclick_pin = Some((it.asset_package.clone(), it.product.clone()));
-                                    }
-                                }
-                            });
-                    }
-                });
+                                });
+                        }
+                    });
 
-                cols[1].horizontal(|hui| {
-                    hui.label(RichText::new("Item You Own").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
-                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        rui.label(RichText::new(format!("{}", self.cached_have_idxs.len())).font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    cols[1].horizontal(|hui| {
+                        hui.label(RichText::new("Item You Own").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                        hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                            rui.label(RichText::new(format!("{}", self.cached_have_idxs.len())).font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                        });
                     });
-                });
-                cols[1].add_space(4.0);
-                cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
-                    search_line(sui, &mut self.have_search, "Search item you own...");
-                });
-                cols[1].add_space(6.0);
-                let ah1 = cols[1].available_height().max(200.0);
-                let have_h = (ah1 - 18.0).max(140.0);
-                list_frame().show(&mut cols[1], |ui| {
-                    if self.cached_have_idxs.is_empty() {
-                        ui.set_min_size(Vec2::new(ui.available_width(), have_h));
-                        paint_empty_preview(ui, Vec2::new(ui.available_width(), have_h), "No Matching Items", "Try clearing your search or filters");
-                    } else {
-                        egui::ScrollArea::vertical()
-                            .id_salt("min_have_scroll")
-                            .auto_shrink([false, false])
-                            .max_height(have_h)
-                            .show_rows(ui, 36.0, self.cached_have_idxs.len(), |ui, range| {
-                                let Some(list) = list_ref else { return };
-                                for row_i in range {
-                                    let Some(&raw_idx) = self.cached_have_idxs.get(row_i) else { continue };
-                                    let Some(it) = list.get(raw_idx) else { continue };
-                                    let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
-                                    let swapped = active_swaps.contains_key(&it.asset_package.to_lowercase())
-                                        || bak_path_for(&Path::new(cooked_dir_str).join(&it.asset_package)).exists();
-                                    let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
-                                    let tid = gpu_icons.get(&fk).map(|t| t.id());
-                                    let tag = if swapped {
-                                        Some(("SWAPPED", MINT))
-                                    } else if is_body_now {
-                                        Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
-                                    } else if is_fav {
-                                        Some(("*", LEMON))
-                                    } else {
-                                        None
-                                    };
-                                    let disp_title = if is_fav {
-                                        format!("* {}", it.product)
-                                    } else {
-                                        it.product.clone()
-                                    };
-                                    let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, 34.0, tid, 26.0, &disp_title, tag);
-                                    if clicked {
-                                        new_have = Some(row_i);
+                    cols[1].add_space(4.0);
+                    cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
+                        search_line(sui, &mut self.have_search, "Search item you own...");
+                    });
+                    cols[1].add_space(6.0);
+                    let ah1 = cols[1].available_height().max(200.0);
+                    let have_h = (ah1 - 18.0).max(140.0);
+                    list_frame().show(&mut cols[1], |ui| {
+                        if self.cached_have_idxs.is_empty() {
+                            ui.set_min_size(Vec2::new(ui.available_width(), have_h));
+                            paint_empty_preview(ui, Vec2::new(ui.available_width(), have_h), "No Matching Items", "Try clearing your search or filters");
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("min_have_scroll")
+                                .auto_shrink([false, false])
+                                .max_height(have_h)
+                                .show_rows(ui, 36.0, self.cached_have_idxs.len(), |ui, range| {
+                                    let Some(list) = list_ref else { return };
+                                    for row_i in range {
+                                        let Some(&raw_idx) = self.cached_have_idxs.get(row_i) else { continue };
+                                        let Some(it) = list.get(raw_idx) else { continue };
+                                        let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
+                                        let swapped = active_swaps.contains_key(&it.asset_package.to_lowercase())
+                                            || bak_path_for(&Path::new(cooked_dir_str).join(&it.asset_package)).exists();
+                                        let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
+                                        let tid = gpu_icons.get(&fk).map(|t| t.id());
+                                        let tag = if swapped {
+                                            Some(("SWAPPED", MINT))
+                                        } else if is_body_now {
+                                            Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
+                                        } else if is_fav {
+                                            Some(("*", LEMON))
+                                        } else {
+                                            None
+                                        };
+                                        let disp_title = if is_fav {
+                                            format!("* {}", it.product)
+                                        } else {
+                                            it.product.clone()
+                                        };
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, 34.0, tid, 26.0, &disp_title, tag);
+                                        if clicked {
+                                            new_have = Some(row_i);
+                                        }
+                                        if rclicked {
+                                            rclick_pin = Some((it.asset_package.clone(), it.product.clone()));
+                                        }
                                     }
-                                    if rclicked {
-                                        rclick_pin = Some((it.asset_package.clone(), it.product.clone()));
-                                    }
-                                }
-                            });
-                    }
+                                });
+                        }
+                    });
                 });
             });
 

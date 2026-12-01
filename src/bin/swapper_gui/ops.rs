@@ -122,10 +122,12 @@ impl RLSwapperGui {
         }
         let mut active_dirs = HashSet::new();
         for pr in &self.presets {
-            if let Some(dir) = save_preset_to_folder(pr) {
-                if let Some(nm) = dir.file_name().and_then(|s| s.to_str()) {
-                    active_dirs.insert(nm.to_lowercase());
-                }
+            let pdir = preset_folder_for_name(&pr.name);
+            if !pdir.join("preset.json").is_file() {
+                let _ = save_preset_to_folder(pr);
+            }
+            if let Some(nm) = pdir.file_name().and_then(|s| s.to_str()) {
+                active_dirs.insert(nm.to_lowercase());
             }
         }
         if let Ok(entries) = fs::read_dir(get_presets_dir()) {
@@ -257,6 +259,18 @@ impl RLSwapperGui {
         if self.state.rl_exe_size != 0
             && (self.state.rl_exe_size != cur_size || self.state.rl_exe_mtime != cur_mtime)
         {
+            let had_active = !self.state.active_swaps.is_empty()
+                || self.state.active_studio.decal.is_some()
+                || self.state.active_studio.pfp.is_some()
+                || self.state.active_studio.banner.is_some()
+                || self.state.active_studio.ball.is_some()
+                || self.state.active_studio.hud.is_some()
+                || self.state.active_studio.workshop_map_id.is_some();
+            if had_active {
+                let snap = self.build_preset_from_active("Pre-Patch Loadout");
+                save_pre_patch_snapshot(&snap);
+                self.pre_patch_snapshot = Some(snap);
+            }
             // Do NOT overwrite freshly patched game files with old-patch .bak backups;
             // remove stale .bak & pristine vault copies for tracked swaps cleanly instead.
             for rec in self.state.active_swaps.values() {
@@ -269,7 +283,11 @@ impl RLSwapperGui {
             self.state.active_studio = ActiveStudioState::default();
             self.state.active_preset_name = None;
             self.bump_swaps_revision();
-            self.status_text = "Rocket League updated — cleared stale swap backups safely".into();
+            self.status_text = if had_active {
+                "Rocket League updated — previous loadout saved for 1-click re-apply".into()
+            } else {
+                "Rocket League updated — cleared stale swap backups safely".into()
+            };
         }
         self.state.rl_exe_size = cur_size;
         self.state.rl_exe_mtime = cur_mtime;
@@ -1369,6 +1387,7 @@ impl RLSwapperGui {
         match import_rlpack_or_json_file(p) {
             Ok(pr) => {
                 let name = pr.name.clone();
+                let _ = save_preset_to_folder(&pr);
                 self.presets.retain(|existing| !existing.name.eq_ignore_ascii_case(&pr.name));
                 self.presets.push(pr);
                 self.save_presets();

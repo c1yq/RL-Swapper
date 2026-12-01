@@ -12,34 +12,38 @@ impl RLSwapperGui {
         ];
         let (cat_lbl, slot_name, is_audio_only) = cat_slots[self.audio_cat_idx.min(3)];
 
-        let all_items = self.items_by_slot.get(slot_name).cloned().unwrap_or_default();
+        let all_slice: &[CatalogItem] = self.items_by_slot.get(slot_name).map(|v| v.as_slice()).unwrap_or(&[]);
         let d_q = self.audio_donor_search.trim().to_ascii_lowercase();
         let t_q = self.audio_target_search.trim().to_ascii_lowercase();
 
-        let donors: Vec<&CatalogItem> = all_items
+        let donor_idxs: Vec<usize> = all_slice
             .iter()
-            .filter(|it| {
+            .enumerate()
+            .filter(|(_, it)| {
                 !it.asset_package.is_empty()
                     && (d_q.is_empty() || it.product.to_ascii_lowercase().contains(&d_q))
             })
+            .map(|(i, _)| i)
             .collect();
-        let targets: Vec<&CatalogItem> = all_items
+        let target_idxs: Vec<usize> = all_slice
             .iter()
-            .filter(|it| {
+            .enumerate()
+            .filter(|(_, it)| {
                 !it.asset_package.is_empty()
                     && (t_q.is_empty() || it.product.to_ascii_lowercase().contains(&t_q))
             })
+            .map(|(i, _)| i)
             .collect();
 
-        if self.audio_donor_idx >= donors.len() && !donors.is_empty() {
+        if self.audio_donor_idx >= donor_idxs.len() && !donor_idxs.is_empty() {
             self.audio_donor_idx = 0;
         }
-        if self.audio_target_idx >= targets.len() && !targets.is_empty() {
+        if self.audio_target_idx >= target_idxs.len() && !target_idxs.is_empty() {
             self.audio_target_idx = 0;
         }
 
-        let sel_donor = donors.get(self.audio_donor_idx).copied().cloned();
-        let sel_target = targets.get(self.audio_target_idx).copied().cloned();
+        let sel_donor = donor_idxs.get(self.audio_donor_idx).and_then(|&i| all_slice.get(i)).cloned();
+        let sel_target = target_idxs.get(self.audio_target_idx).and_then(|&i| all_slice.get(i)).cloned();
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("AUDIO SWAPPER").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
@@ -153,80 +157,97 @@ impl RLSwapperGui {
             ui.add_space(10.0);
 
             let ah = ui.available_height().max(260.0);
-            ui.columns(2, |cols| {
-                // Donor column
-                cols[0].vertical(|ui| {
-                    ui.label(
-                        RichText::new(format!("// {} DONOR (SOUND YOU WANT)", cat_lbl))
-                            .font(FontId::monospace(10.2))
-                            .color(MINT),
-                    );
-                    ui.add_space(4.0);
-                    search_line(ui, &mut self.audio_donor_search, "Search donor sound...");
-                    ui.add_space(6.0);
-                    list_frame().show(ui, |lui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("audio_donor_scroll")
-                            .auto_shrink([false, false])
-                            .max_height((ah - 86.0).max(180.0))
-                            .show_rows(lui, 32.0, donors.len(), |sui, range| {
-                                for i in range {
-                                    let it = donors[i];
-                                    if minimal_row(
-                                        sui,
-                                        self.audio_donor_idx == i,
-                                        30.0,
-                                        None,
-                                        0.0,
-                                        &it.product,
-                                        None,
-                                    ) {
-                                        self.audio_donor_idx = i;
+            let mut next_donor: Option<usize> = None;
+            let mut next_target: Option<usize> = None;
+            let cur_donor_idx = self.audio_donor_idx;
+            let cur_target_idx = self.audio_target_idx;
+            let all_slice_ref = self.items_by_slot.get(slot_name).map(|v| v.as_slice()).unwrap_or(&[]);
+            let active_swaps = &self.state.active_swaps;
+            let cooked_p = Path::new(&self.cooked_dir);
+            ui.push_id("audio_dual_pickers", |ui| {
+                ui.columns(2, |cols| {
+                    // Donor column
+                    cols[0].vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("// {} DONOR (SOUND YOU WANT)", cat_lbl))
+                                .font(FontId::monospace(10.2))
+                                .color(MINT),
+                        );
+                        ui.add_space(4.0);
+                        search_line(ui, &mut self.audio_donor_search, "Search donor sound...");
+                        ui.add_space(6.0);
+                        list_frame().show(ui, |lui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("audio_donor_scroll")
+                                .auto_shrink([false, false])
+                                .max_height((ah - 86.0).max(180.0))
+                                .show_rows(lui, 32.0, donor_idxs.len(), |sui, range| {
+                                    for i in range {
+                                        let Some(&raw_i) = donor_idxs.get(i) else { continue };
+                                        let it = &all_slice_ref[raw_i];
+                                        if minimal_row(
+                                            sui,
+                                            cur_donor_idx == i,
+                                            30.0,
+                                            None,
+                                            0.0,
+                                            &it.product,
+                                            None,
+                                        ) {
+                                            next_donor = Some(i);
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        });
                     });
-                });
 
-                // Target column
-                cols[1].vertical(|ui| {
-                    ui.label(
-                        RichText::new(format!("// YOUR {} (TARGET TO MODIFY)", cat_lbl))
-                            .font(FontId::monospace(10.2))
-                            .color(TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-                    search_line(ui, &mut self.audio_target_search, "Search item you own...");
-                    ui.add_space(6.0);
-                    list_frame().show(ui, |lui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("audio_target_scroll")
-                            .auto_shrink([false, false])
-                            .max_height((ah - 86.0).max(180.0))
-                            .show_rows(lui, 32.0, targets.len(), |sui, range| {
-                                for i in range {
-                                    let it = targets[i];
-                                    let tag = if self.is_pkg_swapped(&it.asset_package) {
-                                        Some(("MOD", MINT))
-                                    } else {
-                                        None
-                                    };
-                                    if minimal_row(
-                                        sui,
-                                        self.audio_target_idx == i,
-                                        30.0,
-                                        None,
-                                        0.0,
-                                        &it.product,
-                                        tag,
-                                    ) {
-                                        self.audio_target_idx = i;
+                    // Target column
+                    cols[1].vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("// YOUR {} (TARGET TO MODIFY)", cat_lbl))
+                                .font(FontId::monospace(10.2))
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(4.0);
+                        search_line(ui, &mut self.audio_target_search, "Search item you own...");
+                        ui.add_space(6.0);
+                        list_frame().show(ui, |lui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("audio_target_scroll")
+                                .auto_shrink([false, false])
+                                .max_height((ah - 86.0).max(180.0))
+                                .show_rows(lui, 32.0, target_idxs.len(), |sui, range| {
+                                    for i in range {
+                                        let Some(&raw_i) = target_idxs.get(i) else { continue };
+                                        let it = &all_slice_ref[raw_i];
+                                        let tag = if is_pkg_swapped_in_state(&it.asset_package, active_swaps, cooked_p) {
+                                            Some(("MOD", MINT))
+                                        } else {
+                                            None
+                                        };
+                                        if minimal_row(
+                                            sui,
+                                            cur_target_idx == i,
+                                            30.0,
+                                            None,
+                                            0.0,
+                                            &it.product,
+                                            tag,
+                                        ) {
+                                            next_target = Some(i);
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        });
                     });
                 });
             });
+            if let Some(i) = next_donor {
+                self.audio_donor_idx = i;
+            }
+            if let Some(i) = next_target {
+                self.audio_target_idx = i;
+            }
         });
     }
 }

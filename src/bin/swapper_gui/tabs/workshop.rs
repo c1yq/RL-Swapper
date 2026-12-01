@@ -148,7 +148,7 @@ impl RLSwapperGui {
                 well_frame().show(ui, |aui| {
                     aui.set_min_width(aui.available_width());
                     aui.horizontal_wrapped(|ui| {
-                        if ui.add(pill_button("Install Textures from Folder", TEXT_SECONDARY)).clicked() {
+                        if ui.add_enabled(!self.is_busy, pill_button("Install Textures from Folder", TEXT_SECONDARY)).clicked() {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 match install_workshop_textures_folder(&folder, Path::new(&self.cooked_dir)) {
                                     Ok((copied, _)) => {
@@ -173,7 +173,7 @@ impl RLSwapperGui {
                                 let dir = get_workshop_library_dir().join(&sel.id);
                                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
                             }
-                            if ui.add(pill_button("Delete Selected Map", CORAL)).clicked() {
+                            if ui.add_enabled(!self.is_busy, pill_button("Delete Selected Map", CORAL)).clicked() {
                                 let _ = delete_library_map(&sel);
                                 self.workshop_library = list_library_maps();
                                 self.workshop_selected_idx = 0;
@@ -283,7 +283,12 @@ impl RLSwapperGui {
                 cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 32.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_height(32.0);
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let sw = (ui.available_width() - 252.0).max(96.0);
+                    let cnt_lbl = if ws_idxs.len() == online.len() {
+                        format!("{}", online.len())
+                    } else {
+                        format!("{}/{}", ws_idxs.len(), online.len())
+                    };
+                    let sw = (ui.available_width() - 308.0).max(80.0);
                     ui.allocate_ui(Vec2::new(sw, 30.0), |sui| {
                         search_line(sui, &mut self.workshop_online_search, "Search maps...");
                     });
@@ -295,7 +300,7 @@ impl RLSwapperGui {
                     };
                     egui::ComboBox::from_id_salt("ws_src_dd")
                         .selected_text(RichText::new(src_lbl).font(FontId::monospace(10.2)).color(TEXT_PRIMARY))
-                        .width(76.0)
+                        .width(74.0)
                         .show_ui(ui, |ui| {
                             for (sid, lbl) in [(0usize, "All Sources"), (1, "BakkesPlugins"), (2, "Lethamyr"), (3, "Steam")] {
                                 if ui.selectable_label(self.workshop_source_filter == sid, lbl).clicked() {
@@ -310,7 +315,7 @@ impl RLSwapperGui {
                     };
                     egui::ComboBox::from_id_salt("ws_sort_dd")
                         .selected_text(RichText::new(sort_lbl).font(FontId::monospace(10.2)).color(TEXT_PRIMARY))
-                        .width(72.0)
+                        .width(70.0)
                         .show_ui(ui, |ui| {
                             for (mid, lbl) in [(0usize, "Featured"), (1, "Most Downloaded"), (2, "Name A-Z")] {
                                 if ui.selectable_label(self.workshop_sort_mode == mid, lbl).clicked() {
@@ -318,7 +323,18 @@ impl RLSwapperGui {
                                 }
                             }
                         });
-                    minimal_switch(ui, &mut self.workshop_direct_only, "1-Click");
+                    ui.scope(|sui| {
+                        minimal_switch(sui, &mut self.workshop_direct_only, "1-Click");
+                    })
+                    .response
+                    .on_hover_text("Show only maps with 1-click in-app download (hides Steam-browser-only maps)");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        rui.label(
+                            RichText::new(cnt_lbl)
+                                .font(FontId::monospace(9.8))
+                                .color(if self.workshop_direct_only { MINT } else { TEXT_MUTED }),
+                        );
+                    });
                 });
                 cols[1].add_space(6.0);
                 list_frame().show(&mut cols[1], |ui| {

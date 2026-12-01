@@ -11,6 +11,7 @@ impl RLSwapperGui {
                 let can_save = !self.new_preset_name.trim().is_empty();
                 if white_cta_button(rui, can_save, "Save Preset", 114.0) {
                     let preset = self.build_preset_from_active(&self.new_preset_name);
+                    let _ = save_preset_to_folder(&preset);
                     self.state.active_preset_name = Some(preset.name.clone());
                     self.presets.retain(|p| !p.name.eq_ignore_ascii_case(&preset.name));
                     self.presets.push(preset);
@@ -37,6 +38,7 @@ impl RLSwapperGui {
                         .show(nui, |ui| {
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.new_preset_name)
+                                    .id(egui::Id::new("preset_name_te"))
                                     .hint_text(RichText::new("Preset name...").color(TEXT_MUTED))
                                     .frame(false)
                                     .desired_width(200.0),
@@ -68,6 +70,7 @@ impl RLSwapperGui {
             });
             if enter_save_preset && !self.new_preset_name.trim().is_empty() {
                 let preset = self.build_preset_from_active(&self.new_preset_name);
+                let _ = save_preset_to_folder(&preset);
                 self.state.active_preset_name = Some(preset.name.clone());
                 self.presets.retain(|p| !p.name.eq_ignore_ascii_case(&preset.name));
                 self.presets.push(preset);
@@ -215,15 +218,24 @@ impl RLSwapperGui {
                     self.reset_all_swaps();
                 }
                 if rui.add_enabled(!self.is_busy, pill_button("Fix Issues", TEXT_PRIMARY)).clicked() {
-                    let cdir = Path::new(&self.cooked_dir);
-                    if let Err(e) = ensure_rl_closed_for_write(cdir) {
+                    let cdir = PathBuf::from(&self.cooked_dir);
+                    if let Err(e) = ensure_rl_closed_for_write(&cdir) {
                         self.status_is_error = true;
                         self.status_text = e;
                     } else {
-                        let (synced, healed) = repair_cooked_health(cdir);
-                        self.refresh_health_report();
+                        self.is_busy = true;
                         self.status_is_error = false;
-                        self.status_text = format!("Verified {} backups · fixed {} borders", synced, healed);
+                        self.status_text = "Verifying backups and scanning damaged borders...".into();
+                        self.spawn_op_with_repaint(move |tx| {
+                            let (synced, healed) = repair_cooked_health(&cdir);
+                            let _ = tx.send(WorkerEvent::OperationDone {
+                                success: true,
+                                message: format!("Verified {} backups · fixed {} borders", synced, healed),
+                                swapped_pkgs: vec![],
+                                cleared_pkgs: vec![],
+                                studio_delta: None,
+                            });
+                        });
                     }
                 }
                 if rui.add_enabled(!self.is_busy, pill_button("Clear Cache", TEXT_SECONDARY)).clicked() {

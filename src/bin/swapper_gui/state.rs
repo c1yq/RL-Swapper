@@ -937,3 +937,22 @@ pub(crate) fn presets_file_path() -> PathBuf {
     get_appdata_dir().join("presets_v4.json")
 }
 
+pub(crate) fn pre_patch_snapshot_path() -> PathBuf {
+    get_appdata_dir().join("pre_patch_loadout.json")
+}
+
+pub(crate) fn save_pre_patch_snapshot(pr: &LoadoutPreset) {
+    if let Ok(json) = serde_json::to_string_pretty(pr) {
+        let _ = fs::write(pre_patch_snapshot_path(), json);
+    }
+}
+
+pub(crate) fn load_pre_patch_snapshot() -> Option<LoadoutPreset> {
+    let raw = fs::read_to_string(pre_patch_snapshot_path()).ok()?;
+    serde_json::from_str::<LoadoutPreset>(&raw).ok()
+}
+
+pub(crate) fn clear_pre_patch_snapshot() {
+    let _ = fs::remove_file(pre_patch_snapshot_path());
+}
+

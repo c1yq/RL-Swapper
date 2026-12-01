@@ -287,8 +287,18 @@ pub(crate) struct RLSwapperGui {
     pub(crate) rl_running: bool,
     pub(crate) last_proc_check: Instant,
     pub(crate) dwm_blackout_applied: bool,
+    pub(crate) intro_small_icon_hidden: bool,
+    pub(crate) owned_hicons: Vec<isize>,
+    pub(crate) pre_patch_snapshot: Option<LoadoutPreset>,
+    pub(crate) applying_pre_patch: bool,
     #[allow(dead_code)]
     pub(crate) snap_state: Option<(PathBuf, String, usize, u8)>,
+}
+
+impl Drop for RLSwapperGui {
+    fn drop(&mut self) {
+        destroy_win32_hicons(&mut self.owned_hicons);
+    }
 }
 
 impl RLSwapperGui {
@@ -577,6 +587,10 @@ impl RLSwapperGui {
             rl_running: is_rocket_league_running(),
             last_proc_check: Instant::now(),
             dwm_blackout_applied: false,
+            intro_small_icon_hidden: false,
+            owned_hicons: Vec::new(),
+            pre_patch_snapshot: load_pre_patch_snapshot(),
+            applying_pre_patch: false,
             snap_state: std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").map(|d| {
                 let pfx = std::env::var("RL_SWAPPER_SCREENSHOT_PREFIX").unwrap_or_else(|_| "ui".into());
                 (PathBuf::from(d), pfx, 0usize, 0u8)
@@ -645,34 +659,42 @@ impl RLSwapperGui {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_win32_oled_black_titlebar() -> bool {
+unsafe fn find_own_main_hwnd() -> winapi::shared::windef::HWND {
     use std::os::windows::ffi::OsStrExt;
-    use winapi::shared::minwindef::{BOOL, DWORD};
-    use winapi::um::dwmapi::DwmSetWindowAttribute;
+    use winapi::shared::minwindef::DWORD;
     use winapi::um::processthreadsapi::GetCurrentProcessId;
     use winapi::um::winuser::{FindWindowW, GetActiveWindow, GetWindowThreadProcessId};
 
-    unsafe {
-        let my_pid = GetCurrentProcessId();
-        let title: Vec<u16> = std::ffi::OsStr::new("RL Swapper").encode_wide().chain(Some(0)).collect();
-        let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        if !hwnd.is_null() {
+    let my_pid = GetCurrentProcessId();
+    let title: Vec<u16> = std::ffi::OsStr::new("RL Swapper").encode_wide().chain(Some(0)).collect();
+    let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+    if !hwnd.is_null() {
+        let mut wpid: DWORD = 0;
+        GetWindowThreadProcessId(hwnd, &mut wpid);
+        if wpid != my_pid {
+            hwnd = std::ptr::null_mut();
+        }
+    }
+    if hwnd.is_null() {
+        let act = GetActiveWindow();
+        if !act.is_null() {
             let mut wpid: DWORD = 0;
-            GetWindowThreadProcessId(hwnd, &mut wpid);
-            if wpid != my_pid {
-                hwnd = std::ptr::null_mut();
+            GetWindowThreadProcessId(act, &mut wpid);
+            if wpid == my_pid {
+                hwnd = act;
             }
         }
-        if hwnd.is_null() {
-            let act = GetActiveWindow();
-            if !act.is_null() {
-                let mut wpid: DWORD = 0;
-                GetWindowThreadProcessId(act, &mut wpid);
-                if wpid == my_pid {
-                    hwnd = act;
-                }
-            }
-        }
+    }
+    hwnd
+}
+
+#[cfg(target_os = "windows")]
+fn apply_win32_oled_black_titlebar() -> bool {
+    use winapi::shared::minwindef::{BOOL, DWORD};
+    use winapi::um::dwmapi::DwmSetWindowAttribute;
+
+    unsafe {
+        let hwnd = find_own_main_hwnd();
         if hwnd.is_null() {
             return false;
         }
@@ -714,9 +736,128 @@ fn apply_win32_oled_black_titlebar() -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn create_transparent_16x16_hicon() -> Option<isize> {
+    use winapi::um::winuser::CreateIcon;
+    let and_mask = [0xFFu8; 32]; // 16x16 @ 1bpp = 2 bytes/row * 16 rows
+    let xor_mask = [0x00u8; 32];
+    let h = unsafe { CreateIcon(std::ptr::null_mut(), 16, 16, 1, 1, and_mask.as_ptr(), xor_mask.as_ptr()) };
+    if h.is_null() { None } else { Some(h as isize) }
+}
+
+#[cfg(target_os = "windows")]
+fn create_rgba_hicon(img: &RgbaImage) -> Option<isize> {
+    use winapi::um::wingdi::{CreateBitmap, DeleteObject};
+    use winapi::um::winuser::{CreateIconIndirect, ICONINFO};
+
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for px in img.pixels() {
+        let [r, g, b, a] = px.0;
+        bgra.extend_from_slice(&[b, g, r, a]);
+    }
+    let mask_stride = (((w + 15) / 16) * 2) as usize;
+    let and_mask = vec![0x00u8; mask_stride * h as usize];
+
+    unsafe {
+        let h_color = CreateBitmap(w as i32, h as i32, 1, 32, bgra.as_ptr() as *const _);
+        if h_color.is_null() {
+            return None;
+        }
+        let h_mask = CreateBitmap(w as i32, h as i32, 1, 1, and_mask.as_ptr() as *const _);
+        if h_mask.is_null() {
+            DeleteObject(h_color as *mut _);
+            return None;
+        }
+        let mut ii = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: h_mask,
+            hbmColor: h_color,
+        };
+        let hicon = CreateIconIndirect(&mut ii);
+        DeleteObject(h_color as *mut _);
+        DeleteObject(h_mask as *mut _);
+        if hicon.is_null() { None } else { Some(hicon as isize) }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_win32_titlebar_small_icon(hicon: isize) -> bool {
+    use winapi::shared::minwindef::{LPARAM, WPARAM};
+    use winapi::um::winuser::{SendMessageW, ICON_SMALL, WM_SETICON};
+
+    unsafe {
+        let hwnd = find_own_main_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, hicon as LPARAM);
+        true
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_win32_both_icons(small_hicon: isize, big_hicon: isize) -> bool {
+    use winapi::shared::minwindef::{LPARAM, WPARAM};
+    use winapi::um::winuser::{SendMessageW, ICON_BIG, ICON_SMALL, WM_SETICON};
+
+    unsafe {
+        let hwnd = find_own_main_hwnd();
+        if hwnd.is_null() {
+            return false;
+        }
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, small_hicon as LPARAM);
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big_hicon as LPARAM);
+        true
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn destroy_win32_hicons(handles: &mut Vec<isize>) {
+    use winapi::shared::windef::HICON;
+    use winapi::um::winuser::DestroyIcon;
+    for h in handles.drain(..) {
+        if h != 0 {
+            unsafe {
+                let _ = DestroyIcon(h as HICON);
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 fn apply_win32_oled_black_titlebar() -> bool {
     true
+}
+
+#[cfg(not(target_os = "windows"))]
+fn create_transparent_16x16_hicon() -> Option<isize> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn create_rgba_hicon(_img: &RgbaImage) -> Option<isize> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_win32_titlebar_small_icon(_hicon: isize) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_win32_both_icons(_small_hicon: isize, _big_hicon: isize) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+fn destroy_win32_hicons(handles: &mut Vec<isize>) {
+    handles.clear();
 }
 
 impl eframe::App for RLSwapperGui {
@@ -726,6 +867,19 @@ impl eframe::App for RLSwapperGui {
         }
         if !self.dwm_blackout_applied {
             self.dwm_blackout_applied = apply_win32_oled_black_titlebar();
+        }
+        if self.intro.is_some() && !self.intro_small_icon_hidden {
+            if let Some(h) = create_transparent_16x16_hicon() {
+                if set_win32_titlebar_small_icon(h) {
+                    self.owned_hicons.push(h);
+                    self.intro_small_icon_hidden = true;
+                } else {
+                    let mut tmp = vec![h];
+                    destroy_win32_hicons(&mut tmp);
+                }
+            } else {
+                self.intro_small_icon_hidden = true;
+            }
         }
         paint_top_vignette(ctx);
 
@@ -994,6 +1148,13 @@ impl eframe::App for RLSwapperGui {
                     if changed {
                         self.bump_swaps_revision();
                         self.save_state();
+                    }
+                    if self.applying_pre_patch {
+                        self.applying_pre_patch = false;
+                        if success {
+                            self.pre_patch_snapshot = None;
+                            clear_pre_patch_snapshot();
+                        }
                     }
                     if success && !cosmetic_pairs.is_empty() {
                         self.reset_cosmetic_after_swap(&cosmetic_pairs);
@@ -1426,6 +1587,66 @@ impl eframe::App for RLSwapperGui {
                         });
                     ui.add_space(6.0);
                 }
+                if let Some(snap) = self.pre_patch_snapshot.clone() {
+                    let mut action: u8 = 0; // 1 = re-apply, 2 = save preset, 3 = dismiss
+                    egui::Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 12))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 110)))
+                        .rounding(Rounding::ZERO)
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |bui| {
+                            bui.horizontal(|hui| {
+                                let sum = format_preset_summary(&snap);
+                                let tw = (hui.available_width() - 290.0).max(120.0);
+                                hui.allocate_ui(Vec2::new(tw, 24.0), |tui| {
+                                    tui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("RL UPDATED // PREVIOUS LOADOUT SAVED ({})", sum))
+                                                .font(FontId::monospace(10.4))
+                                                .color(MINT),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                                hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                    if rui.add_enabled(!self.is_busy, pill_button("Dismiss", TEXT_MUTED)).clicked() {
+                                        action = 3;
+                                    }
+                                    if rui.add_enabled(!self.is_busy, pill_button("Save Preset", TEXT_PRIMARY)).clicked() {
+                                        action = 2;
+                                    }
+                                    if white_cta_button(rui, !self.is_busy && !self.rl_running, "Re-Apply Now", 110.0) {
+                                        action = 1;
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(6.0);
+                    match action {
+                        1 => {
+                            self.applying_pre_patch = true;
+                            self.apply_preset(snap, false);
+                        }
+                        2 => {
+                            let mut saved = snap;
+                            if self.presets.iter().any(|p| p.name.eq_ignore_ascii_case(&saved.name)) {
+                                saved.name = format!("Pre-Patch {}", saved.created_at.replace(':', "-"));
+                            }
+                            let _ = save_preset_to_folder(&saved);
+                            self.presets.push(saved);
+                            self.save_presets();
+                            self.pre_patch_snapshot = None;
+                            clear_pre_patch_snapshot();
+                            self.status_is_error = false;
+                            self.status_text = "Saved pre-patch loadout into Presets".into();
+                        }
+                        3 => {
+                            self.pre_patch_snapshot = None;
+                            clear_pre_patch_snapshot();
+                        }
+                        _ => {}
+                    }
+                }
                 match self.active_tab {
                     ActiveTab::Cosmetics => self.render_cosmetics_view(ui),
                     ActiveTab::Workshop => self.render_workshop_maps_studio(ctx, ui),
@@ -1456,8 +1677,21 @@ impl eframe::App for RLSwapperGui {
         if let Some(ref mut intro) = self.intro {
             if !intro.render(ctx) {
                 self.intro = None;
-                if let Some(icon) = build_app_logo_icon_data() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(icon))));
+                let logo_bytes = include_bytes!("../../../assets/logo.png");
+                if let (Some(sm_rgba), Some(big_rgba)) = (
+                    make_terminal_icon_rgba(logo_bytes, 32),
+                    make_terminal_icon_rgba(logo_bytes, 128),
+                ) {
+                    if let (Some(h_sm), Some(h_big)) = (create_rgba_hicon(&sm_rgba), create_rgba_hicon(&big_rgba)) {
+                        set_win32_both_icons(h_sm, h_big);
+                        self.owned_hicons.push(h_sm);
+                        self.owned_hicons.push(h_big);
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(egui::IconData {
+                        rgba: big_rgba.into_raw(),
+                        width: 128,
+                        height: 128,
+                    }))));
                 }
             }
         }
@@ -1549,8 +1783,8 @@ impl RLSwapperGui {
 
 fn build_app_logo_icon_data() -> Option<egui::IconData> {
     let logo_bytes = include_bytes!("../../../assets/logo.png");
-    make_rounded_icon_rgba(logo_bytes, 128).map(|rounded_rgba| egui::IconData {
-        rgba: rounded_rgba.into_raw(),
+    make_terminal_icon_rgba(logo_bytes, 128).map(|term_rgba| egui::IconData {
+        rgba: term_rgba.into_raw(),
         width: 128,
         height: 128,
     })
@@ -1562,18 +1796,10 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([1180.0, 740.0])
         .with_min_inner_size([920.0, 580.0]);
 
-    let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
-    if is_snap_mode {
-        if let Some(icon) = build_app_logo_icon_data() {
-            viewport = viewport.with_icon(Arc::new(icon));
-        }
-    } else {
-        // Hide the top-left titlebar logo until the startup bird intro finishes gliding into place
-        viewport = viewport.with_icon(Arc::new(egui::IconData {
-            rgba: vec![0u8; 16 * 16 * 4],
-            width: 16,
-            height: 16,
-        }));
+    // Always set the sharp terminal bird on ViewportBuilder so the Windows taskbar icon is crisp from frame 0;
+    // only the small titlebar logo is hidden cleanly via Win32 ICON_SMALL until the intro finishes.
+    if let Some(icon) = build_app_logo_icon_data() {
+        viewport = viewport.with_icon(Arc::new(icon));
     }
 
     eframe::run_native(
@@ -2005,6 +2231,10 @@ mod tests {
             rl_running: false,
             last_proc_check: Instant::now(),
             dwm_blackout_applied: true,
+            intro_small_icon_hidden: true,
+            owned_hicons: Vec::new(),
+            pre_patch_snapshot: None,
+            applying_pre_patch: false,
             snap_state: None,
         }
     }
@@ -2448,5 +2678,136 @@ mod tests {
             }
             let _ = sheet.save(dump_path);
         }
+    }
+
+    #[test]
+    fn terminal_icon_is_sharp_square_with_visible_bird() {
+        let icon = make_terminal_icon_rgba(include_bytes!("../../../assets/logo.png"), 64)
+            .expect("terminal icon must decode logo.png");
+        assert_eq!(icon.dimensions(), (64, 64));
+        // Corners must be opaque 1px terminal border (#2E3542) — never rounded/transparent
+        assert_eq!(icon.get_pixel(0, 0).0, [46, 53, 66, 255]);
+        assert_eq!(icon.get_pixel(63, 63).0, [46, 53, 66, 255]);
+        // Interior background pixel just inside border must be pure OLED black
+        assert_eq!(icon.get_pixel(2, 2).0, [0, 0, 0, 255]);
+        // Bird silhouette in the center must be clearly visible
+        let lit = icon.pixels().filter(|p| p.0[0] > 120 && p.0[1] > 120 && p.0[2] > 120).count();
+        assert!(lit > 100, "Expected crisp bird silhouette pixels in center, got {}", lit);
+    }
+
+    #[test]
+    fn cosmetics_search_keeps_focus_when_two_tone_row_toggles() {
+        let dir = std::env::temp_dir().join("rl_gui_test_search_focus_lock");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut app = make_test_gui(&dir);
+        let ge_idx = ORDERED_SLOTS.iter().position(|&s| s == "Goal Explosion").unwrap();
+        app.switch_cosmetic_slot(ge_idx);
+        app.sync_cosmetic_caches();
+        let top_pkg = app
+            .cached_want_idxs
+            .first()
+            .and_then(|&i| app.items_by_slot["Goal Explosion"].get(i))
+            .map(|it| it.asset_package.to_lowercase())
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let want_te_id = egui::Id::new(("rl_search_te", &app.want_search as *const String as usize));
+        let have_te_id = egui::Id::new(("rl_search_te", &app.have_search as *const String as usize));
+
+        // Frame 1: no color profile (Row 2 hidden), focus want_search
+        let _ = ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                app.render_cosmetics_view(ui);
+            });
+            c.memory_mut(|m| m.request_focus(want_te_id));
+        });
+
+        // Frame 2: inject Two-Tone + Glow profile so Row 2 suddenly appears above columns while typing
+        app.color_profile_cache.insert(
+            top_pkg.clone(),
+            ItemColorProfile {
+                pkg_name: top_pkg.clone(),
+                primary_param: "ColorPrimary".into(),
+                primary_label: "Primary".into(),
+                secondary_channels: vec![rl_swapper::upk_engine::ItemColorChannel {
+                    param_name: "ColorAccent".into(),
+                    label: "Secondary".into(),
+                    default_rgb: [0, 200, 255],
+                }],
+                supports_glow: true,
+            },
+        );
+        app.want_search.push_str("d");
+        let _ = ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                app.render_cosmetics_view(ui);
+            });
+        });
+        assert!(ctx.memory(|m| m.has_focus(want_te_id)), "want_search lost focus when Row 2 appeared");
+        assert!(!ctx.memory(|m| m.has_focus(have_te_id)), "have_search stole focus");
+
+        // Frame 3: remove profile so Row 2 disappears again
+        app.color_profile_cache.remove(&top_pkg);
+        app.want_search.push_str("u");
+        let _ = ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                app.render_cosmetics_view(ui);
+            });
+        });
+        assert!(ctx.memory(|m| m.has_focus(want_te_id)), "want_search lost focus when Row 2 vanished");
+        assert!(!ctx.memory(|m| m.has_focus(have_te_id)), "have_search stole focus");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_guard_saves_pre_patch_snapshot_and_clears_stale_backups() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_snap = fs::read(pre_patch_snapshot_path()).ok();
+
+        let root = std::env::temp_dir().join("rl_gui_test_patch_guard_snap");
+        let _ = fs::remove_dir_all(&root);
+        let cooked = root.join("TAGame").join("CookedPCConsole");
+        let bin_dir = root.join("Binaries").join("Win64");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        let rl_exe = bin_dir.join("RocketLeague.exe");
+        fs::write(&rl_exe, vec![0x4Du8; 1024]).unwrap();
+        let bak_file = bak_path_for(&cooked.join("Body_Octane_SF.upk"));
+        fs::write(&bak_file, b"old_bak").unwrap();
+
+        let mut app = make_test_gui(&cooked);
+        app.state.rl_exe_size = 512; // differs from 1024 -> triggers RL update path
+        app.state.active_swaps.insert(
+            "body_octane_sf.upk".into(),
+            ActiveSwapRecord {
+                target_pkg: "Body_Octane_SF.upk".into(),
+                donor_desc: "Fennec".into(),
+                target_desc: "Octane".into(),
+                kind: "ITEM".into(),
+                slot: "Body".into(),
+                donor_pkg: "body_grain_SF.upk".into(),
+                paint_name: Some("Titanium White".into()),
+                paint_hex: Some("FFFFFF".into()),
+                ..Default::default()
+            },
+        );
+
+        app.sync_rl_exe_patch_guard();
+        assert!(!bak_file.exists(), "Stale .bak must be deleted after RL patch");
+        assert!(app.state.active_swaps.is_empty(), "Active swaps must be cleared");
+        let snap = app.pre_patch_snapshot.clone().expect("Pre-patch loadout snapshot must be saved");
+        assert_eq!(snap.item_swaps.len(), 1);
+        assert_eq!(snap.item_swaps[0].donor_desc, "Fennec");
+        assert!(pre_patch_snapshot_path().is_file(), "Snapshot file must persist to disk");
+
+        // Restore pre-existing AppData snapshot state so real user environment stays untouched
+        clear_pre_patch_snapshot();
+        if let Some(bytes) = prev_snap {
+            let _ = fs::write(pre_patch_snapshot_path(), bytes);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }
