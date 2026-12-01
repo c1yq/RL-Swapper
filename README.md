@@ -20,6 +20,8 @@
 
 ---
 
+> **Note:** RL Swapper is built by a solo developer (with AI assistance), so even with testing there may still be occasional bugs or edge cases that are hard to catch alone. Every file is backed up automatically before editing (and can be restored in one click), and if you run into a bug please report it on [GitHub Issues](https://github.com/c1yq/RL-Swapper/issues) or reach out to **`c1ya`** on Discord.
+
 ## What RL Swapper Can Do
 
 **RL Swapper** is a lightweight, single-executable (`~14 MB`) client-side tool written in pure Rust that lets you customize Rocket League visuals cleanly without injecting DLLs or reading game memory:
