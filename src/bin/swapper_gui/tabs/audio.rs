@@ -153,13 +153,10 @@ fn format_bank_length_badge(b: &BnkBankSummary) -> Option<String> {
 impl RLSwapperGui {
     fn ensure_audio_bnk_index_cached(&mut self) {
         let want_key = (self.cooked_dir.clone(), self.swaps_revision);
-        if self.audio_bnk_cache_key == want_key || self.audio_bnk_scanning {
+        if self.audio_bnk_cache_key == want_key || self.audio_bnk_scanning || !self.cooked_dir_exists {
             return;
         }
         let cdir = PathBuf::from(&self.cooked_dir);
-        if !cdir.is_dir() {
-            return;
-        }
         self.audio_bnk_scanning = true;
         let rev = self.swaps_revision;
         let dir_str = self.cooked_dir.clone();
@@ -171,6 +168,16 @@ impl RLSwapperGui {
                 banks,
             });
         });
+    }
+
+    fn ensure_saved_custom_audio_cached(&mut self) {
+        if self
+            .saved_custom_audio_at
+            .map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3))
+        {
+            self.saved_custom_audio_cache = list_saved_custom_audio();
+            self.saved_custom_audio_at = Some(std::time::Instant::now());
+        }
     }
 
     fn lookup_cached_bnk_for_item<'a>(
@@ -192,7 +199,7 @@ impl RLSwapperGui {
     }
 
     fn queue_resolve_pkg_bnk(&mut self, pkg_name: &str) {
-        if pkg_name.is_empty() || !Path::new(&self.cooked_dir).is_dir() {
+        if pkg_name.is_empty() || !self.cooked_dir_exists {
             return;
         }
         let key = pkg_name.to_ascii_lowercase();
@@ -230,13 +237,15 @@ impl RLSwapperGui {
             return;
         };
         if self.audio_player.playing_key.as_deref() == Some(key.as_str()) {
-            self.audio_player.stop();
+            self.stop_audio_preview();
             return;
         }
         if self.audio_loading_preview_key.as_deref() == Some(key.as_str()) {
+            self.stop_audio_preview();
             return;
         }
-        self.audio_player.stop();
+        self.stop_audio_preview();
+        let req_gen = self.audio_preview_gen;
         self.audio_loading_preview_key = Some(key.clone());
         let cdir = PathBuf::from(&self.cooked_dir);
         let bnk_owned = bnk_filename.map(|s| s.to_string());
@@ -252,16 +261,22 @@ impl RLSwapperGui {
                 let pair = upk_owned.map(|u| (u.to_ascii_lowercase(), resolved_bnk));
                 (wav, dur, pair)
             });
-            let _ = tx.send(WorkerEvent::AudioPreviewReady { key, res });
+            let _ = tx.send(WorkerEvent::AudioPreviewReady {
+                gen: req_gen,
+                key,
+                stream_idx,
+                res,
+            });
         });
     }
 
     fn toggle_play_custom_sound(&mut self) {
         let key = "__custom_user_audio__";
         if self.audio_player.playing_key.as_deref() == Some(key) {
-            self.audio_player.stop();
+            self.stop_audio_preview();
             return;
         }
+        self.stop_audio_preview();
         if let Some(wav) = self.audio_custom_wav.clone() {
             let dur = self.audio_custom_duration;
             if let Err(e) = self.audio_player.play_wav(key.to_string(), wav, dur) {
@@ -273,6 +288,7 @@ impl RLSwapperGui {
 
     fn load_custom_audio_async(&mut self, src_path: PathBuf) {
         let saved_path = save_custom_audio_to_library(&src_path);
+        self.saved_custom_audio_at = None;
         let name = saved_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -296,6 +312,7 @@ impl RLSwapperGui {
         ui: &mut egui::Ui,
         cat_slots: &[(&str, &str, u8); 6],
     ) {
+        self.ensure_saved_custom_audio_cached();
         let t_q = self.audio_target_search.trim().to_ascii_lowercase();
         let f_cat = self.audio_custom_filter_cat;
         let bnk_len = self.audio_bnk_cache.len();
@@ -321,10 +338,9 @@ impl RLSwapperGui {
                 .map(|(i, _)| i)
                 .collect();
             self.audio_target_cache_key = want_t_key;
+            self.audio_selected_stream_idx = None;
         }
-        if self.audio_target_idx >= self.audio_cached_targets.len()
-            && !self.audio_cached_targets.is_empty()
-        {
+        if self.audio_target_idx >= self.audio_cached_targets.len() {
             self.audio_target_idx = 0;
         }
         let sel_bnk_target = self
@@ -332,6 +348,11 @@ impl RLSwapperGui {
             .get(self.audio_target_idx)
             .and_then(|&ri| self.audio_bnk_cache.get(ri))
             .cloned();
+        if let Some(ref b) = sel_bnk_target {
+            if self.audio_selected_stream_idx.map_or(false, |idx| idx >= b.streams.len()) {
+                self.audio_selected_stream_idx = None;
+            }
+        }
 
         // Header
         ui.horizontal(|ui| {
@@ -342,11 +363,12 @@ impl RLSwapperGui {
                     .strong(),
             );
             ui.add_space(6.0);
-            ui.label(
-                RichText::new("INJECT .WAV / .MP3 / .OGG / .FLAC INTO ANY RL SOUNDBANK")
-                    .font(FontId::monospace(9.4))
-                    .color(TEXT_MUTED),
-            );
+            let sub = if self.audio_bnk_scanning {
+                "INDEXING WWISE SOUNDBANKS & DURATIONS..."
+            } else {
+                "INJECT .WAV / .MP3 / .OGG / .FLAC INTO ANY RL SOUNDBANK"
+            };
+            ui.label(RichText::new(sub).font(FontId::monospace(9.4)).color(TEXT_MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 let can_inj = !self.is_busy
                     && !self.rl_running
@@ -360,7 +382,7 @@ impl RLSwapperGui {
                     if let (Some(custom_p), Some(bnk)) =
                         (self.audio_custom_path.clone(), sel_bnk_target.clone())
                     {
-                        self.audio_player.stop();
+                        self.stop_audio_preview();
                         self.is_busy = true;
                         let cdir = PathBuf::from(&self.cooked_dir);
                         let custom_lbl = self.audio_custom_label.clone();
@@ -406,9 +428,10 @@ impl RLSwapperGui {
                 if let Some(ref t) = sel_bnk_target {
                     if self.is_pkg_swapped(&t.filename)
                         && rui
-                            .add_enabled(!self.is_busy, pill_button("Reset Target", CORAL))
+                            .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Target", CORAL))
                             .clicked()
                     {
+                        self.stop_audio_preview();
                         let tf = t.filename.clone();
                         let tl = t.label.clone();
                         self.restore_target_pkg(&tf, &tl);
@@ -435,12 +458,14 @@ impl RLSwapperGui {
                         self.audio_donor_idx = 0;
                         self.audio_target_idx = 0;
                         self.audio_selected_stream_idx = None;
+                        self.audio_donor_search.clear();
+                        self.audio_target_search.clear();
                     }
                 }
                 if self.audio_player.playing_key.is_some() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         if rui.add(pill_button("■ Stop Audio", CORAL)).clicked() {
-                            self.audio_player.stop();
+                            self.stop_audio_preview();
                         }
                     });
                 }
@@ -452,7 +477,6 @@ impl RLSwapperGui {
             let mut pick_custom = false;
             let mut pick_saved: Option<PathBuf> = None;
             let mut play_custom = false;
-            let saved_list = list_saved_custom_audio();
             let targets_snap = self.audio_cached_targets.clone();
             let playing_key = self.audio_player.playing_key.clone();
             let loading_key = self.audio_loading_preview_key.clone();
@@ -476,12 +500,12 @@ impl RLSwapperGui {
                             {
                                 pick_custom = true;
                             }
-                            if !saved_list.is_empty() {
+                            if !self.saved_custom_audio_cache.is_empty() {
                                 egui::ComboBox::from_id_salt("saved_custom_audio_dd")
                                     .selected_text(RichText::new("Saved Sounds").color(TEXT_SECONDARY))
                                     .width(140.0)
                                     .show_ui(hui, |dui| {
-                                        for (nm, p) in &saved_list {
+                                        for (nm, p) in &self.saved_custom_audio_cache {
                                             if dui.selectable_label(false, nm).clicked() {
                                                 pick_saved = Some(p.clone());
                                             }
@@ -491,9 +515,8 @@ impl RLSwapperGui {
                         });
                         wui.add_space(10.0);
                         if !self.audio_custom_label.is_empty() {
-                            wui.horizontal(|hui| {
-                                let is_p = self.audio_player.playing_key.as_deref()
-                                    == Some("__custom_user_audio__");
+                            wui.horizontal_wrapped(|hui| {
+                                let is_p = playing_key.as_deref() == Some("__custom_user_audio__");
                                 if self.audio_custom_wav.is_some()
                                     && hui
                                         .add(pill_button(
@@ -504,21 +527,27 @@ impl RLSwapperGui {
                                 {
                                     play_custom = true;
                                 }
-                                hui.label(
-                                    RichText::new(format!(
-                                        "{}  ({})",
-                                        self.audio_custom_label,
-                                        format_duration_short(self.audio_custom_duration)
-                                    ))
-                                    .font(FontId::monospace(11.0))
-                                    .color(TEXT_PRIMARY),
+                                hui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "{}  ({})",
+                                            self.audio_custom_label,
+                                            format_duration_short(self.audio_custom_duration)
+                                        ))
+                                        .font(FontId::monospace(11.0))
+                                        .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
                                 );
                             });
                             wui.add_space(6.0);
-                            wui.label(
-                                RichText::new("Format auto-converted cleanly to 48kHz 16-bit Wwise PCM (.wem) on Inject.")
-                                    .font(FontId::monospace(9.6))
-                                    .color(TEXT_MUTED),
+                            wui.add(
+                                egui::Label::new(
+                                    RichText::new("Format auto-converted cleanly to 48kHz 16-bit Wwise PCM (.wem) on Inject.")
+                                        .font(FontId::monospace(9.6))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
                             );
                         } else {
                             wui.label(
@@ -527,10 +556,13 @@ impl RLSwapperGui {
                                     .color(TEXT_SECONDARY),
                             );
                             wui.add_space(4.0);
-                            wui.label(
-                                RichText::new("Files you pick are saved to your Documents\\RL Swapper Custom Items\\Audio library so you can reuse them anytime.")
-                                    .font(FontId::monospace(9.5))
-                                    .color(TEXT_MUTED),
+                            wui.add(
+                                egui::Label::new(
+                                    RichText::new("Files you pick are saved to your Documents\\RL Swapper\\Custom Items\\Audio library so you can reuse them anytime.")
+                                        .font(FontId::monospace(9.5))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
                             );
                         }
                     });
@@ -538,13 +570,11 @@ impl RLSwapperGui {
                     if let Some(ref bnk) = sel_bnk_target {
                         well_frame().show(ui, |wui| {
                             wui.set_min_width(wui.available_width());
-                            wui.horizontal(|hui| {
-                                hui.label(
-                                    RichText::new(format!("3 // TARGET CLIPS IN {}", bnk.filename))
-                                        .font(FontId::monospace(10.0))
-                                        .color(TEXT_SECONDARY),
-                                );
-                            });
+                            wui.label(
+                                RichText::new(format!("3 // TARGET CLIPS IN {}", bnk.filename))
+                                    .font(FontId::monospace(10.0))
+                                    .color(TEXT_SECONDARY),
+                            );
                             wui.add_space(5.0);
                             if wui
                                 .add(pill_button(
@@ -625,43 +655,51 @@ impl RLSwapperGui {
                     ui.add_space(4.0);
                     search_line(ui, &mut self.audio_target_search, "Search boost, goal, announcer, UI...");
                     ui.add_space(6.0);
+                    let list_h = (ah - 108.0).max(160.0);
                     list_frame().show(ui, |lui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("custom_bnk_target_scroll")
-                            .auto_shrink([false, false])
-                            .max_height((ah - 108.0).max(160.0))
-                            .show_rows(lui, 32.0, targets_snap.len(), |sui, range| {
-                                for i in range {
-                                    let ri = targets_snap[i];
-                                    let Some(b) = self.audio_bnk_cache.get(ri) else {
-                                        continue;
-                                    };
-                                    let dur_txt = format_bank_length_badge(b);
-                                    let is_mod = self
-                                        .state
-                                        .active_swaps
-                                        .contains_key(&b.filename.to_ascii_lowercase());
-                                    let k = format!("{}#0", b.filename.to_ascii_lowercase());
-                                    let title = format!("[{}] {}", b.category, b.label);
-                                    match audio_picker_row(
-                                        sui,
-                                        self.audio_target_idx == i,
-                                        30.0,
-                                        &title,
-                                        dur_txt.as_deref(),
-                                        is_mod,
-                                        true,
-                                        playing_key.as_deref() == Some(k.as_str()),
-                                        loading_key.as_deref() == Some(k.as_str()),
-                                    ) {
-                                        AudioRowAction::Select => next_target = Some(i),
-                                        AudioRowAction::TogglePlay => {
-                                            play_req = Some((b.filename.clone(), 0));
+                        if targets_snap.is_empty() {
+                            let (t_msg, sub_msg) = if self.audio_bnk_scanning {
+                                ("Scanning Soundbanks...", "Indexing Wwise .bnk durations...")
+                            } else {
+                                ("No Matching Soundbanks", "Clear search or pick another filter")
+                            };
+                            lui.set_min_size(Vec2::new(lui.available_width(), list_h));
+                            paint_empty_preview(lui, Vec2::new(lui.available_width(), list_h), t_msg, sub_msg);
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("custom_bnk_target_scroll")
+                                .auto_shrink([false, false])
+                                .max_height(list_h)
+                                .show_rows(lui, 32.0, targets_snap.len(), |sui, range| {
+                                    for i in range {
+                                        let ri = targets_snap[i];
+                                        let Some(b) = self.audio_bnk_cache.get(ri) else {
+                                            continue;
+                                        };
+                                        let dur_txt = format_bank_length_badge(b);
+                                        let is_mod = self.is_pkg_swapped(&b.filename);
+                                        let k = format!("{}#0", b.filename.to_ascii_lowercase());
+                                        let title = format!("[{}] {}", b.category, b.label);
+                                        match audio_picker_row(
+                                            sui,
+                                            self.audio_target_idx == i,
+                                            30.0,
+                                            &title,
+                                            dur_txt.as_deref(),
+                                            is_mod,
+                                            true,
+                                            playing_key.as_deref() == Some(k.as_str()),
+                                            loading_key.as_deref() == Some(k.as_str()),
+                                        ) {
+                                            AudioRowAction::Select => next_target = Some(i),
+                                            AudioRowAction::TogglePlay => {
+                                                play_req = Some((b.filename.clone(), 0));
+                                            }
+                                            AudioRowAction::None => {}
                                         }
-                                        AudioRowAction::None => {}
                                     }
-                                }
-                            });
+                                });
+                        }
                     });
                 });
             });
@@ -691,14 +729,6 @@ impl RLSwapperGui {
 
     pub(crate) fn render_audio_swapper_tab(&mut self, ui: &mut egui::Ui) {
         self.ensure_audio_bnk_index_cached();
-        if self.audio_player.poll_is_playing()
-            || self.audio_loading_preview_key.is_some()
-            || self.audio_bnk_scanning
-        {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(120));
-        }
-
         // Engine Audio was removed cleanly (already in Cosmetics).
         let cat_slots: [(&str, &str, u8); 6] = [
             // mode: 0 = upk audio-only + .bnk, 1 = upk anthem, 2 = bnk announcer, 3 = bnk crowd/ui, 4 = custom
@@ -756,6 +786,7 @@ impl RLSwapperGui {
                     .map(|(i, _)| i)
                     .collect();
                 self.audio_target_cache_key = want_t_key;
+                self.audio_selected_stream_idx = None;
             }
         } else {
             if self.audio_donor_cache_key != want_d_key {
@@ -787,17 +818,14 @@ impl RLSwapperGui {
                     .map(|(i, _)| i)
                     .collect();
                 self.audio_target_cache_key = want_t_key;
+                self.audio_selected_stream_idx = None;
             }
         }
 
-        if self.audio_donor_idx >= self.audio_cached_donors.len()
-            && !self.audio_cached_donors.is_empty()
-        {
+        if self.audio_donor_idx >= self.audio_cached_donors.len() {
             self.audio_donor_idx = 0;
         }
-        if self.audio_target_idx >= self.audio_cached_targets.len()
-            && !self.audio_cached_targets.is_empty()
-        {
+        if self.audio_target_idx >= self.audio_cached_targets.len() {
             self.audio_target_idx = 0;
         }
 
@@ -826,7 +854,6 @@ impl RLSwapperGui {
             None
         };
 
-        // Background-resolve the selected UPK target's exact `.bnk` if heuristic match missed
         if mode == 0 {
             if let Some(ref t) = sel_upk_target {
                 if self.lookup_cached_bnk_for_item(t, slot_name).is_none() {
@@ -859,6 +886,11 @@ impl RLSwapperGui {
                 .and_then(|t| self.lookup_cached_bnk_for_item(t, slot_name))
                 .cloned()
         };
+        if let Some(ref b) = sel_bnk_target {
+            if self.audio_selected_stream_idx.map_or(false, |idx| idx >= b.streams.len()) {
+                self.audio_selected_stream_idx = None;
+            }
+        }
 
         // Top Header Bar
         ui.horizontal(|ui| {
@@ -883,6 +915,7 @@ impl RLSwapperGui {
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if !is_bnk {
                     let can_apply = !self.is_busy
+                        && !self.rl_running
                         && sel_upk_donor.is_some()
                         && sel_upk_target.is_some()
                         && sel_upk_donor.as_ref().map(|d| &d.asset_package)
@@ -894,6 +927,7 @@ impl RLSwapperGui {
                         116.0,
                     ) {
                         if let (Some(d), Some(t)) = (sel_upk_donor.clone(), sel_upk_target.clone()) {
+                            self.stop_audio_preview();
                             self.is_busy = true;
                             let cdir = PathBuf::from(&self.cooked_dir);
                             let audio_only = mode == 0;
@@ -942,7 +976,7 @@ impl RLSwapperGui {
                     if let Some(ref bnk) = sel_bnk_target {
                         if self.is_pkg_swapped(&bnk.filename)
                             && rui
-                                .add_enabled(!self.is_busy, pill_button("Reset Custom .bnk", CORAL))
+                                .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Custom .bnk", CORAL))
                                 .clicked()
                         {
                             restore_pkg = Some((bnk.filename.clone(), bnk.label.clone()));
@@ -952,7 +986,7 @@ impl RLSwapperGui {
                         if let Some(ref t) = sel_upk_target {
                             if self.is_pkg_swapped(&t.asset_package)
                                 && rui
-                                    .add_enabled(!self.is_busy, pill_button("Reset Target", CORAL))
+                                    .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Target", CORAL))
                                     .clicked()
                             {
                                 restore_pkg = Some((t.asset_package.clone(), t.product.clone()));
@@ -960,10 +994,12 @@ impl RLSwapperGui {
                         }
                     }
                     if let Some((pkg, prod)) = restore_pkg {
+                        self.stop_audio_preview();
                         self.restore_target_pkg(&pkg, &prod);
                     }
                 } else {
                     let can_apply = !self.is_busy
+                        && !self.rl_running
                         && sel_bnk_donor.is_some()
                         && sel_bnk_target.is_some()
                         && sel_bnk_donor.as_ref().map(|d| &d.filename)
@@ -975,6 +1011,7 @@ impl RLSwapperGui {
                         112.0,
                     ) {
                         if let (Some(d), Some(t)) = (sel_bnk_donor.clone(), sel_bnk_target.clone()) {
+                            self.stop_audio_preview();
                             self.is_busy = true;
                             let cdir = PathBuf::from(&self.cooked_dir);
                             self.spawn_op_with_repaint(move |tx| {
@@ -1012,10 +1049,11 @@ impl RLSwapperGui {
                     }
                     if let Some(ref t) = sel_bnk_target {
                         if rui
-                            .add_enabled(!self.is_busy, pill_button("Mute Target", LEMON))
+                            .add_enabled(!self.is_busy && !self.rl_running, pill_button("Mute Target", LEMON))
                             .on_hover_text("Silence this announcer, crowd, or UI bank cleanly")
                             .clicked()
                         {
+                            self.stop_audio_preview();
                             let tf = t.filename.clone();
                             let tl = t.label.clone();
                             let cdir = PathBuf::from(&self.cooked_dir);
@@ -1051,9 +1089,10 @@ impl RLSwapperGui {
                         }
                         if self.is_pkg_swapped(&t.filename)
                             && rui
-                                .add_enabled(!self.is_busy, pill_button("Reset Target", CORAL))
+                                .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Target", CORAL))
                                 .clicked()
                         {
+                            self.stop_audio_preview();
                             let tf = t.filename.clone();
                             let tl = t.label.clone();
                             self.restore_target_pkg(&tf, &tl);
@@ -1066,7 +1105,6 @@ impl RLSwapperGui {
 
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            // Category Strip
             ui.horizontal_wrapped(|ui| {
                 for (idx, &(lbl, _, _)) in cat_slots.iter().enumerate() {
                     let sel = self.audio_cat_idx == idx;
@@ -1110,7 +1148,7 @@ impl RLSwapperGui {
                 if self.audio_player.playing_key.is_some() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         if rui.add(pill_button("■ Stop Audio", CORAL)).clicked() {
-                            self.audio_player.stop();
+                            self.stop_audio_preview();
                         }
                     });
                 }
@@ -1142,73 +1180,83 @@ impl RLSwapperGui {
                         search_line(ui, &mut self.audio_donor_search, "Search donor sound...");
                         ui.add_space(6.0);
                         list_frame().show(ui, |lui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(if is_bnk { "audio_bnk_donor_scroll" } else { "audio_donor_scroll" })
-                                .auto_shrink([false, false])
-                                .max_height(list_h)
-                                .show_rows(lui, 32.0, donors_snap.len(), |sui, range| {
-                                    for i in range {
-                                        let ri = donors_snap[i];
-                                        if !is_bnk {
-                                            let Some(it) = self.items_by_slot.get(slot_name).and_then(|v| v.get(ri)) else {
-                                                continue;
-                                            };
-                                            let bnk_match = self.lookup_cached_bnk_for_item(it, slot_name);
-                                            let dur_txt = bnk_match.and_then(format_bank_length_badge);
-                                            let bnk_name = bnk_match.filter(|b| !b.streams.is_empty()).map(|b| b.filename.as_str());
-                                            let key = if let Some(bn) = bnk_name {
-                                                format!("{}#0", bn.to_ascii_lowercase())
+                            if donors_snap.is_empty() {
+                                let (t_msg, sub_msg) = if is_bnk && self.audio_bnk_scanning {
+                                    ("Scanning Soundbanks...", "Indexing Wwise .bnk durations...")
+                                } else {
+                                    ("No Matching Sounds", "Try clearing the search box")
+                                };
+                                lui.set_min_size(Vec2::new(lui.available_width(), list_h));
+                                paint_empty_preview(lui, Vec2::new(lui.available_width(), list_h), t_msg, sub_msg);
+                            } else {
+                                egui::ScrollArea::vertical()
+                                    .id_salt(if is_bnk { "audio_bnk_donor_scroll" } else { "audio_donor_scroll" })
+                                    .auto_shrink([false, false])
+                                    .max_height(list_h)
+                                    .show_rows(lui, 32.0, donors_snap.len(), |sui, range| {
+                                        for i in range {
+                                            let ri = donors_snap[i];
+                                            if !is_bnk {
+                                                let Some(it) = self.items_by_slot.get(slot_name).and_then(|v| v.get(ri)) else {
+                                                    continue;
+                                                };
+                                                let bnk_match = self.lookup_cached_bnk_for_item(it, slot_name);
+                                                let dur_txt = bnk_match.and_then(format_bank_length_badge);
+                                                let bnk_name = bnk_match.filter(|b| !b.streams.is_empty()).map(|b| b.filename.as_str());
+                                                let key = if let Some(bn) = bnk_name {
+                                                    format!("{}#0", bn.to_ascii_lowercase())
+                                                } else {
+                                                    format!("upk:{}#0", it.asset_package.to_ascii_lowercase())
+                                                };
+                                                let has_play = mode == 0 || bnk_name.is_some();
+                                                match audio_picker_row(
+                                                    sui,
+                                                    self.audio_donor_idx == i,
+                                                    30.0,
+                                                    &it.product,
+                                                    dur_txt.as_deref(),
+                                                    false,
+                                                    has_play,
+                                                    playing_key.as_deref() == Some(key.as_str()),
+                                                    loading_key.as_deref() == Some(key.as_str()),
+                                                ) {
+                                                    AudioRowAction::Select => next_donor = Some(i),
+                                                    AudioRowAction::TogglePlay => {
+                                                        play_req = Some((
+                                                            bnk_name.map(|s| s.to_string()),
+                                                            Some(it.asset_package.clone()),
+                                                            0,
+                                                        ));
+                                                    }
+                                                    AudioRowAction::None => {}
+                                                }
                                             } else {
-                                                format!("upk:{}#0", it.asset_package.to_ascii_lowercase())
-                                            };
-                                            let has_play = mode == 0 || bnk_name.is_some();
-                                            match audio_picker_row(
-                                                sui,
-                                                self.audio_donor_idx == i,
-                                                30.0,
-                                                &it.product,
-                                                dur_txt.as_deref(),
-                                                false,
-                                                has_play,
-                                                playing_key.as_deref() == Some(key.as_str()),
-                                                loading_key.as_deref() == Some(key.as_str()),
-                                            ) {
-                                                AudioRowAction::Select => next_donor = Some(i),
-                                                AudioRowAction::TogglePlay => {
-                                                    play_req = Some((
-                                                        bnk_name.map(|s| s.to_string()),
-                                                        Some(it.asset_package.clone()),
-                                                        0,
-                                                    ));
+                                                let Some(b) = self.audio_bnk_cache.get(ri) else {
+                                                    continue;
+                                                };
+                                                let dur_txt = format_bank_length_badge(b);
+                                                let k = format!("{}#0", b.filename.to_ascii_lowercase());
+                                                match audio_picker_row(
+                                                    sui,
+                                                    self.audio_donor_idx == i,
+                                                    30.0,
+                                                    &b.label,
+                                                    dur_txt.as_deref(),
+                                                    false,
+                                                    !b.streams.is_empty(),
+                                                    playing_key.as_deref() == Some(k.as_str()),
+                                                    loading_key.as_deref() == Some(k.as_str()),
+                                                ) {
+                                                    AudioRowAction::Select => next_donor = Some(i),
+                                                    AudioRowAction::TogglePlay => {
+                                                        play_req = Some((Some(b.filename.clone()), None, 0));
+                                                    }
+                                                    AudioRowAction::None => {}
                                                 }
-                                                AudioRowAction::None => {}
-                                            }
-                                        } else {
-                                            let Some(b) = self.audio_bnk_cache.get(ri) else {
-                                                continue;
-                                            };
-                                            let dur_txt = format_bank_length_badge(b);
-                                            let k = format!("{}#0", b.filename.to_ascii_lowercase());
-                                            match audio_picker_row(
-                                                sui,
-                                                self.audio_donor_idx == i,
-                                                30.0,
-                                                &b.label,
-                                                dur_txt.as_deref(),
-                                                false,
-                                                !b.streams.is_empty(),
-                                                playing_key.as_deref() == Some(k.as_str()),
-                                                loading_key.as_deref() == Some(k.as_str()),
-                                            ) {
-                                                AudioRowAction::Select => next_donor = Some(i),
-                                                AudioRowAction::TogglePlay => {
-                                                    play_req = Some((Some(b.filename.clone()), None, 0));
-                                                }
-                                                AudioRowAction::None => {}
                                             }
                                         }
-                                    }
-                                });
+                                    });
+                            }
                         });
                     });
 
@@ -1223,86 +1271,86 @@ impl RLSwapperGui {
                         search_line(ui, &mut self.audio_target_search, "Search target sound...");
                         ui.add_space(6.0);
                         list_frame().show(ui, |lui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt(if is_bnk { "audio_bnk_target_scroll" } else { "audio_target_scroll" })
-                                .auto_shrink([false, false])
-                                .max_height(list_h)
-                                .show_rows(lui, 32.0, targets_snap.len(), |sui, range| {
-                                    for i in range {
-                                        let ri = targets_snap[i];
-                                        if !is_bnk {
-                                            let Some(it) = self.items_by_slot.get(slot_name).and_then(|v| v.get(ri)) else {
-                                                continue;
-                                            };
-                                            let bnk_match = self.lookup_cached_bnk_for_item(it, slot_name);
-                                            let dur_txt = bnk_match.and_then(format_bank_length_badge);
-                                            let bnk_name = bnk_match.filter(|b| !b.streams.is_empty()).map(|b| b.filename.as_str());
-                                            let is_mod = self
-                                                .state
-                                                .active_swaps
-                                                .contains_key(&it.asset_package.to_ascii_lowercase())
-                                                || bnk_match.map_or(false, |b| {
-                                                    self.state
-                                                        .active_swaps
-                                                        .contains_key(&b.filename.to_ascii_lowercase())
-                                                });
-                                            let key = if let Some(bn) = bnk_name {
-                                                format!("{}#0", bn.to_ascii_lowercase())
+                            if targets_snap.is_empty() {
+                                let (t_msg, sub_msg) = if is_bnk && self.audio_bnk_scanning {
+                                    ("Scanning Soundbanks...", "Indexing Wwise .bnk durations...")
+                                } else {
+                                    ("No Matching Sounds", "Try clearing the search box")
+                                };
+                                lui.set_min_size(Vec2::new(lui.available_width(), list_h));
+                                paint_empty_preview(lui, Vec2::new(lui.available_width(), list_h), t_msg, sub_msg);
+                            } else {
+                                egui::ScrollArea::vertical()
+                                    .id_salt(if is_bnk { "audio_bnk_target_scroll" } else { "audio_target_scroll" })
+                                    .auto_shrink([false, false])
+                                    .max_height(list_h)
+                                    .show_rows(lui, 32.0, targets_snap.len(), |sui, range| {
+                                        for i in range {
+                                            let ri = targets_snap[i];
+                                            if !is_bnk {
+                                                let Some(it) = self.items_by_slot.get(slot_name).and_then(|v| v.get(ri)) else {
+                                                    continue;
+                                                };
+                                                let bnk_match = self.lookup_cached_bnk_for_item(it, slot_name);
+                                                let dur_txt = bnk_match.and_then(format_bank_length_badge);
+                                                let bnk_name = bnk_match.filter(|b| !b.streams.is_empty()).map(|b| b.filename.as_str());
+                                                let is_mod = self.is_pkg_swapped(&it.asset_package)
+                                                    || bnk_match.map_or(false, |b| self.is_pkg_swapped(&b.filename));
+                                                let key = if let Some(bn) = bnk_name {
+                                                    format!("{}#0", bn.to_ascii_lowercase())
+                                                } else {
+                                                    format!("upk:{}#0", it.asset_package.to_ascii_lowercase())
+                                                };
+                                                let has_play = mode == 0 || bnk_name.is_some();
+                                                match audio_picker_row(
+                                                    sui,
+                                                    self.audio_target_idx == i,
+                                                    30.0,
+                                                    &it.product,
+                                                    dur_txt.as_deref(),
+                                                    is_mod,
+                                                    has_play,
+                                                    playing_key.as_deref() == Some(key.as_str()),
+                                                    loading_key.as_deref() == Some(key.as_str()),
+                                                ) {
+                                                    AudioRowAction::Select => next_target = Some(i),
+                                                    AudioRowAction::TogglePlay => {
+                                                        play_req = Some((
+                                                            bnk_name.map(|s| s.to_string()),
+                                                            Some(it.asset_package.clone()),
+                                                            0,
+                                                        ));
+                                                    }
+                                                    AudioRowAction::None => {}
+                                                }
                                             } else {
-                                                format!("upk:{}#0", it.asset_package.to_ascii_lowercase())
-                                            };
-                                            let has_play = mode == 0 || bnk_name.is_some();
-                                            match audio_picker_row(
-                                                sui,
-                                                self.audio_target_idx == i,
-                                                30.0,
-                                                &it.product,
-                                                dur_txt.as_deref(),
-                                                is_mod,
-                                                has_play,
-                                                playing_key.as_deref() == Some(key.as_str()),
-                                                loading_key.as_deref() == Some(key.as_str()),
-                                            ) {
-                                                AudioRowAction::Select => next_target = Some(i),
-                                                AudioRowAction::TogglePlay => {
-                                                    play_req = Some((
-                                                        bnk_name.map(|s| s.to_string()),
-                                                        Some(it.asset_package.clone()),
-                                                        0,
-                                                    ));
+                                                let Some(b) = self.audio_bnk_cache.get(ri) else {
+                                                    continue;
+                                                };
+                                                let dur_txt = format_bank_length_badge(b);
+                                                let is_mod = self.is_pkg_swapped(&b.filename);
+                                                let k = format!("{}#0", b.filename.to_ascii_lowercase());
+                                                match audio_picker_row(
+                                                    sui,
+                                                    self.audio_target_idx == i,
+                                                    30.0,
+                                                    &b.label,
+                                                    dur_txt.as_deref(),
+                                                    is_mod,
+                                                    !b.streams.is_empty(),
+                                                    playing_key.as_deref() == Some(k.as_str()),
+                                                    loading_key.as_deref() == Some(k.as_str()),
+                                                ) {
+                                                    AudioRowAction::Select => next_target = Some(i),
+                                                    AudioRowAction::TogglePlay => {
+                                                        play_req = Some((Some(b.filename.clone()), None, 0));
+                                                    }
+                                                    AudioRowAction::None => {}
                                                 }
-                                                AudioRowAction::None => {}
-                                            }
-                                        } else {
-                                            let Some(b) = self.audio_bnk_cache.get(ri) else {
-                                                continue;
-                                            };
-                                            let dur_txt = format_bank_length_badge(b);
-                                            let is_mod = self
-                                                .state
-                                                .active_swaps
-                                                .contains_key(&b.filename.to_ascii_lowercase());
-                                            let k = format!("{}#0", b.filename.to_ascii_lowercase());
-                                            match audio_picker_row(
-                                                sui,
-                                                self.audio_target_idx == i,
-                                                30.0,
-                                                &b.label,
-                                                dur_txt.as_deref(),
-                                                is_mod,
-                                                !b.streams.is_empty(),
-                                                playing_key.as_deref() == Some(k.as_str()),
-                                                loading_key.as_deref() == Some(k.as_str()),
-                                            ) {
-                                                AudioRowAction::Select => next_target = Some(i),
-                                                AudioRowAction::TogglePlay => {
-                                                    play_req = Some((Some(b.filename.clone()), None, 0));
-                                                }
-                                                AudioRowAction::None => {}
                                             }
                                         }
-                                    }
-                                });
+                                    });
+                            }
                         });
                     });
                 });
@@ -1344,10 +1392,13 @@ impl RLSwapperGui {
                             );
                             ui.add_space(5.0);
                             if bnk.streams.is_empty() {
-                                ui.label(
-                                    RichText::new("Bank is muted/empty. Click Reset Target above to restore.")
-                                        .font(FontId::monospace(10.0))
-                                        .color(LEMON),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Bank is muted/empty. Click Reset Target above to restore.")
+                                            .font(FontId::monospace(10.0))
+                                            .color(LEMON),
+                                    )
+                                    .wrap(),
                                 );
                             } else {
                                 ui.horizontal_wrapped(|h| {
@@ -1403,9 +1454,9 @@ impl RLSwapperGui {
                                     .color(MINT),
                             );
                             ui.add_space(5.0);
-                            ui.horizontal(|hui| {
+                            ui.horizontal_wrapped(|hui| {
                                 if hui
-                                    .add_enabled(!self.is_busy, pill_button("Choose Audio File...", TEXT_PRIMARY))
+                                    .add_enabled(!self.is_busy, pill_button("Choose File...", TEXT_PRIMARY))
                                     .clicked()
                                 {
                                     choose_custom = true;
@@ -1416,48 +1467,52 @@ impl RLSwapperGui {
                                 if has_custom
                                     && hui
                                         .add(pill_button(
-                                            if custom_playing { "■ Stop" } else { "▶ Hear Mine" },
+                                            if custom_playing { "■ Stop" } else { "▶ Play" },
                                             if custom_playing { CORAL } else { MINT },
                                         ))
                                         .clicked()
                                 {
                                     play_custom = true;
                                 }
-                                hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                    let can_inj = !self.is_busy
-                                        && !self.rl_running
-                                        && self.audio_custom_path.is_some()
-                                        && !bnk.streams.is_empty();
-                                    let inject_lbl = match self.audio_selected_stream_idx {
-                                        Some(idx) => format!("Inject Clip #{}", idx + 1),
-                                        None => "Inject All Clips".into(),
-                                    };
-                                    if white_cta_button(rui, can_inj, &inject_lbl, 132.0) {
-                                        do_inject = true;
-                                    }
-                                });
+                                let can_inj = !self.is_busy
+                                    && !self.rl_running
+                                    && self.audio_custom_path.is_some()
+                                    && !bnk.streams.is_empty();
+                                let inject_lbl = match self.audio_selected_stream_idx {
+                                    Some(idx) => format!("Inject Clip #{}", idx + 1),
+                                    None => "Inject All Clips".into(),
+                                };
+                                if white_cta_button(hui, can_inj, &inject_lbl, 124.0) {
+                                    do_inject = true;
+                                }
                             });
                             ui.add_space(6.0);
                             if !self.audio_custom_label.is_empty() {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Loaded: {}  ({})  ->  replaces {} in {}",
-                                        self.audio_custom_label,
-                                        format_duration_short(self.audio_custom_duration),
-                                        match self.audio_selected_stream_idx {
-                                            Some(idx) => format!("Clip #{}", idx + 1),
-                                            None => format!("all {} stream(s)", bnk.streams.len()),
-                                        },
-                                        bnk.filename
-                                    ))
-                                    .font(FontId::monospace(10.0))
-                                    .color(TEXT_SECONDARY),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "Loaded: {}  ({})  ->  replaces {} in {}",
+                                            self.audio_custom_label,
+                                            format_duration_short(self.audio_custom_duration),
+                                            match self.audio_selected_stream_idx {
+                                                Some(idx) => format!("Clip #{}", idx + 1),
+                                                None => format!("all {} stream(s)", bnk.streams.len()),
+                                            },
+                                            bnk.filename
+                                        ))
+                                        .font(FontId::monospace(10.0))
+                                        .color(TEXT_SECONDARY),
+                                    )
+                                    .wrap(),
                                 );
                             } else {
-                                ui.label(
-                                    RichText::new("Pick any custom audio file to preview its length, listen, and inject it — or switch to '+ CUSTOM SOUND' above.")
-                                        .font(FontId::monospace(9.8))
-                                        .color(TEXT_MUTED),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Pick any custom audio file to preview its length, listen, and inject it — or switch to '+ CUSTOM SOUND' above.")
+                                            .font(FontId::monospace(9.8))
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .wrap(),
                                 );
                             }
                         });
@@ -1479,7 +1534,7 @@ impl RLSwapperGui {
                     }
                     if do_inject {
                         if let Some(custom_p) = self.audio_custom_path.clone() {
-                            self.audio_player.stop();
+                            self.stop_audio_preview();
                             self.is_busy = true;
                             let cdir = PathBuf::from(&self.cooked_dir);
                             let bnk_file = bnk.filename.clone();
@@ -1524,7 +1579,7 @@ impl RLSwapperGui {
                         }
                     }
                 } else {
-                    wui.horizontal(|hui| {
+                    wui.horizontal_wrapped(|hui| {
                         hui.label(
                             RichText::new("Inspecting soundbank link — or switch to '+ CUSTOM SOUND' to pick any target .bnk directly.")
                                 .font(FontId::monospace(9.8))
@@ -1535,6 +1590,8 @@ impl RLSwapperGui {
                                 self.audio_cat_idx = 5;
                                 self.audio_target_idx = 0;
                                 self.audio_selected_stream_idx = None;
+                                self.audio_donor_search.clear();
+                                self.audio_target_search.clear();
                             }
                         });
                     });

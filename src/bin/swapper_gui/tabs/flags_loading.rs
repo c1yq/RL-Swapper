@@ -5,26 +5,38 @@ use crate::*;
 impl RLSwapperGui {
     // ── 5C. Custom Antenna Flags, Loading Screens & Startup Splash ───────────
     pub(crate) fn render_flags_and_loading_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        let antennas = self.items_by_slot.get("Antenna").cloned().unwrap_or_default();
         let fq_low = self.flag_search.to_lowercase();
-        let filtered_antennas: Vec<(usize, CatalogItem)> = antennas
-            .into_iter()
-            .enumerate()
-            .filter(|(_, it)| {
-                fq_low.is_empty()
-                    || it.product.to_lowercase().contains(&fq_low)
-                    || it.asset_package.to_lowercase().contains(&fq_low)
-            })
-            .collect();
-        if self.flag_target_idx >= filtered_antennas.len() {
+        if self.flag_search_cache_key.as_deref() != Some(fq_low.as_str()) {
+            self.cached_flag_antenna_idxs = self
+                .items_by_slot
+                .get("Antenna")
+                .map(|list| {
+                    list.iter()
+                        .enumerate()
+                        .filter(|(_, it)| {
+                            fq_low.is_empty()
+                                || it.product.to_lowercase().contains(&fq_low)
+                                || it.asset_package.to_lowercase().contains(&fq_low)
+                        })
+                        .map(|(i, _)| i)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.flag_search_cache_key = Some(fq_low);
+        }
+        if self.flag_target_idx >= self.cached_flag_antenna_idxs.len() {
             self.flag_target_idx = 0;
         }
         if self.loading_target_idx >= self.loading_targets.len() {
             self.loading_target_idx = 0;
         }
-        let sel_antenna = filtered_antennas.get(self.flag_target_idx).map(|(_, it)| it.clone());
+        let sel_antenna = self
+            .cached_flag_antenna_idxs
+            .get(self.flag_target_idx)
+            .and_then(|&ri| self.items_by_slot.get("Antenna").and_then(|v| v.get(ri)))
+            .cloned();
         let sel_loading = self.loading_targets.get(self.loading_target_idx).cloned();
-        let splash_swapped = is_splash_swapped(Path::new(&self.cooked_dir));
+        let splash_swapped = self.is_pkg_swapped("Splash.bmp");
 
         ui.horizontal(|ui| {
             let hdr = match self.fl_mode {
@@ -40,10 +52,11 @@ impl RLSwapperGui {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if self.fl_mode == 0 {
-                    let can_apply = !self.is_busy && sel_antenna.is_some() && self.flag_custom_img.is_some();
+                    let can_apply = !self.is_busy && !self.rl_running && sel_antenna.is_some() && self.flag_custom_img.is_some();
                     if white_cta_button(rui, can_apply, "Apply Flag", 108.0) {
                         if let (Some(ant), Some(img)) = (sel_antenna.clone(), self.flag_custom_img.clone()) {
                             let _ = save_custom_image_to_library("Flags", &ant.product, &img);
+                            self.saved_flags_at = None;
                             self.is_busy = true;
                             let cdir = PathBuf::from(&self.cooked_dir);
                             self.spawn_op_with_repaint(move |tx| match inject_custom_antenna_flag(&cdir, &ant, &img) {
@@ -83,12 +96,12 @@ impl RLSwapperGui {
                         }
                     }
                     if let Some(ref ant) = sel_antenna {
-                        if self.is_pkg_swapped(&ant.asset_package) && rui.add_enabled(!self.is_busy, pill_button("Reset", CORAL)).clicked() {
+                        if self.is_pkg_swapped(&ant.asset_package) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
                             self.restore_target_pkg(&ant.asset_package, &ant.product);
                         }
                     }
                 } else if self.fl_mode == 1 {
-                    let can_apply = !self.is_busy && sel_loading.is_some();
+                    let can_apply = !self.is_busy && !self.rl_running && sel_loading.is_some();
                     if white_cta_button(rui, can_apply, "Apply Screen", 116.0) {
                         if let Some((lbl, pkg_or_all)) = sel_loading.clone() {
                             let img_ready = self
@@ -151,23 +164,63 @@ impl RLSwapperGui {
                         if pkg == "__ALL_MAP_IMAGES__" {
                             let any_loading = self.state.active_swaps.values().any(|r| r.kind == "LOADING")
                                 || self.is_pkg_swapped("GFx_LoadingScreen_SF.upk");
-                            if any_loading && rui.add_enabled(!self.is_busy, pill_button("Reset All", CORAL)).clicked() {
-                                let to_reset: Vec<(String, String)> = self
+                            if any_loading && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset All", CORAL)).clicked() {
+                                let to_reset: Vec<String> = self
                                     .loading_targets
                                     .iter()
                                     .filter(|(_, p)| p != "__ALL_MAP_IMAGES__" && self.is_pkg_swapped(p))
-                                    .cloned()
+                                    .map(|(_, p)| p.clone())
                                     .collect();
-                                for (l, p) in to_reset {
-                                    self.restore_target_pkg(&p, &l);
+                                if !to_reset.is_empty() {
+                                    let cdir = PathBuf::from(&self.cooked_dir);
+                                    self.is_busy = true;
+                                    self.status_is_error = false;
+                                    self.status_text = format!("Restoring {} loading screen(s)...", to_reset.len());
+                                    self.spawn_op_with_repaint(move |tx| {
+                                        if let Err(e) = ensure_rl_closed_for_write(&cdir) {
+                                            let _ = tx.send(WorkerEvent::OperationDone {
+                                                success: false,
+                                                message: e,
+                                                swapped_pkgs: vec![],
+                                                cleared_pkgs: vec![],
+                                                studio_delta: None,
+                                            });
+                                            return;
+                                        }
+                                        let mut cleared = Vec::new();
+                                        let mut failed = 0usize;
+                                        for p in &to_reset {
+                                            let tp = cdir.join(p);
+                                            let bak_ex = bak_path_for(&tp).exists();
+                                            if restore_single_package(&tp) || !bak_ex {
+                                                cleared.push(p.clone());
+                                            } else {
+                                                failed += 1;
+                                            }
+                                        }
+                                        clear_rl_texture_cache();
+                                        let msg = if failed == 0 {
+                                            format!("Restored {} loading screen(s) to vanilla", cleared.len())
+                                        } else {
+                                            format!("Restored {}, failed {} locked loading screen(s)", cleared.len(), failed)
+                                        };
+                                        let _ = tx.send(WorkerEvent::OperationDone {
+                                            success: failed == 0,
+                                            message: msg,
+                                            swapped_pkgs: vec![],
+                                            cleared_pkgs: cleared,
+                                            studio_delta: None,
+                                        });
+                                    });
                                 }
                             }
-                        } else if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy, pill_button("Reset", CORAL)).clicked() {
+                        } else if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
                             self.restore_target_pkg(pkg, lbl);
                         }
                     }
                 } else {
                     let can_apply = !self.is_busy
+                        && !self.rl_running
                         && self.splash_custom_img.is_some()
                         && splash_bmp_path(Path::new(&self.cooked_dir)).is_some();
                     if white_cta_button(rui, can_apply, "Apply Splash", 116.0) {
@@ -205,7 +258,7 @@ impl RLSwapperGui {
                             });
                         }
                     }
-                    if splash_swapped && rui.add_enabled(!self.is_busy, pill_button("Reset Splash", CORAL)).clicked() {
+                    if splash_swapped && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Splash", CORAL)).clicked() {
                         self.restore_target_pkg("Splash.bmp", "Startup Splash");
                     }
                 }
@@ -247,14 +300,17 @@ impl RLSwapperGui {
                             self.open_image_cropper(ctx, CropTarget::Flag, self.flag_source_path.clone(), src, nm);
                         }
                     }
-                    let saved_flags = list_saved_custom_images("Flags");
-                    if !saved_flags.is_empty() {
+                    if self.saved_flags_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                        self.saved_flags_cache = list_saved_custom_images("Flags");
+                        self.saved_flags_at = Some(std::time::Instant::now());
+                    }
+                    if !self.saved_flags_cache.is_empty() {
                         let mut picked = None;
                         egui::ComboBox::from_id_salt("saved_flags_dd")
                             .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                             .width(108.0)
                             .show_ui(ui, |ui| {
-                                for (nm, p) in &saved_flags {
+                                for (nm, p) in &self.saved_flags_cache {
                                     if ui.selectable_label(false, nm).clicked() {
                                         picked = Some((nm.clone(), p.clone()));
                                     }
@@ -288,14 +344,17 @@ impl RLSwapperGui {
                             self.open_image_cropper(ctx, CropTarget::LoadingScreen, self.loading_source_path.clone(), src, self.loading_custom_label.clone());
                         }
                     }
-                    let saved_loads = list_saved_custom_images("Loading Screens");
-                    if !saved_loads.is_empty() {
+                    if self.saved_loads_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                        self.saved_loads_cache = list_saved_custom_images("Loading Screens");
+                        self.saved_loads_at = Some(std::time::Instant::now());
+                    }
+                    if !self.saved_loads_cache.is_empty() {
                         let mut picked = None;
                         egui::ComboBox::from_id_salt("saved_loads_dd")
                             .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                             .width(108.0)
                             .show_ui(ui, |ui| {
-                                for (nm, p) in &saved_loads {
+                                for (nm, p) in &self.saved_loads_cache {
                                     if ui.selectable_label(false, nm).clicked() {
                                         picked = Some((nm.clone(), p.clone()));
                                     }
@@ -359,21 +418,26 @@ impl RLSwapperGui {
                     });
 
                     cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
-                        search_line(ui, &mut self.flag_search, &format!("Search {} target antennas...", filtered_antennas.len()));
+                        search_line(ui, &mut self.flag_search, &format!("Search {} target antennas...", self.cached_flag_antenna_idxs.len()));
                     });
                     cols[1].add_space(6.0);
                     let ah = cols[1].available_height().max(200.0);
+                    let ant_idxs = self.cached_flag_antenna_idxs.clone();
+                    let cur_flag_idx = self.flag_target_idx;
+                    let ant_list = self.items_by_slot.get("Antenna");
                     list_frame().show(&mut cols[1], |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("min_flag_ant_list")
                             .auto_shrink([false, false])
                             .max_height((ah - 18.0).max(140.0))
-                            .show_rows(ui, 30.0, filtered_antennas.len(), |ui, range| {
+                            .show_rows(ui, 30.0, ant_idxs.len(), |ui, range| {
+                                let Some(list) = ant_list else { return };
                                 for row in range {
-                                    let Some((_, ant)) = filtered_antennas.get(row) else { continue };
-                                    let swapped = self.is_pkg_swapped(&ant.asset_package);
+                                    let Some(&ri) = ant_idxs.get(row) else { continue };
+                                    let Some(ant) = list.get(ri) else { continue };
+                                    let swapped = is_pkg_swapped_cached(&ant.asset_package, &self.state.active_swaps, &self.health_bak_set);
                                     let tag = if swapped { Some(("Custom", MINT)) } else { None };
-                                    if minimal_row(ui, self.flag_target_idx == row, 28.0, None, 0.0, &ant.product, tag) {
+                                    if minimal_row(ui, cur_flag_idx == row, 28.0, None, 0.0, &ant.product, tag) {
                                         picked_ant = Some(row);
                                     }
                                 }

@@ -33,11 +33,13 @@ fn read_fstring_at(bytes: &[u8], off: usize) -> Option<String> {
         let trimmed = s.strip_suffix(&[0]).unwrap_or(s);
         Some(String::from_utf8_lossy(trimmed).to_string())
     } else {
-        let chars = (-len) as usize;
-        if off + 4 + chars * 2 > bytes.len() {
+        let chars = len.unsigned_abs() as usize;
+        let byte_len = chars.checked_mul(2)?;
+        let end = off.checked_add(4)?.checked_add(byte_len)?;
+        if end > bytes.len() {
             return None;
         }
-        let u16s: Vec<u16> = bytes[off + 4..off + 4 + chars * 2]
+        let u16s: Vec<u16> = bytes[off + 4..end]
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&w| w != 0)
@@ -582,8 +584,8 @@ pub fn format_duration_short(secs: f32) -> String {
     }
 }
 
-/// Parses a RIFF `.wem` header and returns `(duration_secs, sample_rate, channels, format_tag)`.
-pub fn inspect_wem_header(wem: &[u8]) -> Option<(f32, u32, u16, u16)> {
+/// Parses a RIFF `.wem` header and returns `(duration_secs, sample_rate, channels, format_tag, bits_per_sample)`.
+fn inspect_wem_header_full(wem: &[u8]) -> Option<(f32, u32, u16, u16, u16)> {
     if wem.len() < 28 || &wem[0..4] != b"RIFF" || &wem[8..12] != b"WAVE" {
         return None;
     }
@@ -606,11 +608,13 @@ pub fn inspect_wem_header(wem: &[u8]) -> Option<(f32, u32, u16, u16)> {
             channels = u16::from_le_bytes([wem[ps + 2], wem[ps + 3]]);
             sample_rate = crate::upk_engine::read_u32_le(wem, ps + 4);
             bits_per_sample = u16::from_le_bytes([wem[ps + 14], wem[ps + 15]]);
-            if fmt_tag == 0xFFFF && pe >= ps + 20 {
-                // Wwise Vorbis stores `dwTotalSamples` at fmt payload + 16
-                vorbis_total_samples = crate::upk_engine::read_u32_le(wem, ps + 16);
+            if fmt_tag == 0xFFFF && csz >= 0x1C && pe >= ps + 28 {
+                // Wwise Vorbis stores `dwTotalSamples` at fmt payload + 24 (`0x18`)
+                vorbis_total_samples = crate::upk_engine::read_u32_le(wem, ps + 24);
             }
             saw_fmt = true;
+        } else if tag == b"vorb" && pe >= ps + 4 {
+            vorbis_total_samples = crate::upk_engine::read_u32_le(wem, ps);
         } else if tag == b"data" {
             data_len = csz as u32;
         }
@@ -637,7 +641,13 @@ pub fn inspect_wem_header(wem: &[u8]) -> Option<(f32, u32, u16, u16)> {
     } else {
         0.0
     };
-    Some((dur, sample_rate, channels, fmt_tag))
+    Some((dur, sample_rate, channels, fmt_tag, bits_per_sample))
+}
+
+/// Parses a RIFF `.wem` header and returns `(duration_secs, sample_rate, channels, format_tag)`.
+pub fn inspect_wem_header(wem: &[u8]) -> Option<(f32, u32, u16, u16)> {
+    let (dur, sr, ch, ft, _) = inspect_wem_header_full(wem)?;
+    Some((dur, sr, ch, ft))
 }
 
 fn classify_bnk_category(filename: &str) -> &'static str {
@@ -1001,7 +1011,7 @@ fn decode_symphonia_bytes(bytes: Vec<u8>, ext_hint: &str) -> Result<DecodedPcmAu
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
         .ok_or_else(|| "No playable audio track found".to_string())?;
     let track_id = track.id;
-    let sample_rate = track.codec_params.sample_rate.unwrap_or(48000);
+    let mut sample_rate = track.codec_params.sample_rate.unwrap_or(48000);
     let mut channels = track
         .codec_params
         .channels
@@ -1033,6 +1043,9 @@ fn decode_symphonia_bytes(bytes: Vec<u8>, ext_hint: &str) -> Result<DecodedPcmAu
         let Ok(decoded) = decoder.decode(&packet) else {
             continue;
         };
+        if decoded.spec().rate > 0 {
+            sample_rate = decoded.spec().rate;
+        }
         channels = decoded.spec().channels.count().max(1) as u16;
         let capacity = decoded.capacity() as u64;
         if sample_buf
@@ -1098,14 +1111,13 @@ fn convert_wwise_vorbis_to_ogg(wem: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Decodes a Wwise `.wem` byte buffer (`0xFFFF` Vorbis or `0xFFFE`/`0x0001` PCM) into PCM samples.
 pub fn decode_wem_bytes_to_pcm(wem: &[u8]) -> Result<DecodedPcmAudio, String> {
-    let (_, sample_rate, channels, fmt_tag) =
-        inspect_wem_header(wem).ok_or_else(|| "Unrecognized RIFF .wem audio header".to_string())?;
+    let (_, sample_rate, channels, fmt_tag, bits_per_sample) =
+        inspect_wem_header_full(wem).ok_or_else(|| "Unrecognized RIFF .wem audio header".to_string())?;
     if fmt_tag == 0xFFFF {
         let ogg_bytes = convert_wwise_vorbis_to_ogg(wem)?;
         return decode_symphonia_bytes(ogg_bytes, "ogg");
     }
     if fmt_tag == 0x0001 || fmt_tag == 0xFFFE {
-        // Parse data chunk directly as 16-bit signed LE PCM
         let mut wp = 12usize;
         while wp + 8 <= wem.len() {
             let tag = &wem[wp..wp + 4];
@@ -1113,9 +1125,27 @@ pub fn decode_wem_bytes_to_pcm(wem: &[u8]) -> Result<DecodedPcmAudio, String> {
             let ps = wp + 8;
             let pe = ps.saturating_add(csz).min(wem.len());
             if tag == b"data" {
-                let mut samples = Vec::with_capacity((pe - ps) / 2);
-                for ch in wem[ps..pe].chunks_exact(2) {
-                    samples.push(i16::from_le_bytes([ch[0], ch[1]]));
+                let raw = &wem[ps..pe];
+                let samples: Vec<i16> = match bits_per_sample {
+                    8 => raw.iter().map(|&b| ((b as i16) - 128) << 8).collect(),
+                    16 => raw
+                        .chunks_exact(2)
+                        .map(|ch| i16::from_le_bytes([ch[0], ch[1]]))
+                        .collect(),
+                    24 => raw
+                        .chunks_exact(3)
+                        .map(|ch| (i32::from_le_bytes([0, ch[0], ch[1], ch[2]]) >> 16) as i16)
+                        .collect(),
+                    32 => raw
+                        .chunks_exact(4)
+                        .map(|ch| (i32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]) >> 16) as i16)
+                        .collect(),
+                    other => {
+                        return Err(format!("Unsupported PCM bit depth {other}-bit in .wem"));
+                    }
+                };
+                if samples.is_empty() {
+                    return Err("PCM .wem contains 0 audio samples".into());
                 }
                 let duration_secs =
                     samples.len() as f32 / (sample_rate.max(1) as f32 * channels.max(1) as f32);
@@ -1678,5 +1708,81 @@ mod bnk_tests {
             assert!(ch <= 2 && ch >= 1, "{bn} expected <=2 channels got {ch}");
             assert!(sr == 44100 || sr == 48000, "{bn} expected 44.1/48k got {sr}");
         }
+    }
+
+    #[test]
+    fn inspect_wem_header_vorbis_reads_ps_plus_24_accurately() {
+        // Synthetic Wwise Vorbis WEM (0xFFFF, fmt size 0x42 = 66) where ps+16 holds
+        // uBlockSize/dwChannelMask noise and ps+24 holds dwTotalSamples = 319_200 (~6.65s @ 48kHz).
+        let mut fmt = vec![0u8; 0x42];
+        fmt[0..2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        fmt[2..4].copy_from_slice(&2u16.to_le_bytes()); // stereo
+        fmt[4..8].copy_from_slice(&48_000u32.to_le_bytes());
+        fmt[8..12].copy_from_slice(&(48_000u32 * 4).to_le_bytes());
+        fmt[16..20].copy_from_slice(&1_048_800u32.to_le_bytes()); // noise at ps+16
+        fmt[24..28].copy_from_slice(&319_200u32.to_le_bytes()); // dwTotalSamples at ps+24
+
+        let mut wem = Vec::new();
+        wem.extend_from_slice(b"RIFF");
+        wem.extend_from_slice(&0u32.to_le_bytes());
+        wem.extend_from_slice(b"WAVE");
+        wem.extend_from_slice(b"fmt ");
+        wem.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        wem.extend_from_slice(&fmt);
+        wem.extend_from_slice(b"data");
+        wem.extend_from_slice(&128u32.to_le_bytes());
+        wem.resize(wem.len() + 128, 0u8);
+        let riff_sz = (wem.len() - 8) as u32;
+        wem[4..8].copy_from_slice(&riff_sz.to_le_bytes());
+
+        let (dur, sr, ch, fmt_tag) = inspect_wem_header(&wem).expect("vorbis wem header");
+        assert_eq!(sr, 48_000);
+        assert_eq!(ch, 2);
+        assert_eq!(fmt_tag, 0xFFFF);
+        assert!((dur - 6.65).abs() < 0.02, "expected 6.65s from ps+24, got {dur}");
+
+        // Live RL check if installed
+        let cooked = Path::new(r"C:\Program Files\Epic Games\rocketleague\TAGame\CookedPCConsole");
+        if cooked.join("VO_Basketball.bnk").is_file() {
+            let bnk = fs::read(cooked.join("VO_Basketball.bnk")).unwrap();
+            let chunks = parse_bnk_chunks(&bnk).unwrap();
+            let wems = extract_bnk_wems(&chunks).unwrap();
+            let (live_dur, _, _, _) = inspect_wem_header(&wems[0].1).unwrap();
+            assert!((live_dur - 6.65).abs() < 0.25, "expected ~6.65s for VO_Basketball.bnk, got {live_dur}");
+        }
+    }
+
+    #[test]
+    fn decode_wem_24bit_pcm_no_corruption() {
+        // Construct a 24-bit mono PCM WAV/WEM (48000 Hz, block_align=3, bits=24)
+        let samples_i24: [i32; 4] = [0, 0x20_00_00, -0x20_00_00, 0x7F_FF_00];
+        let mut data = Vec::with_capacity(samples_i24.len() * 3);
+        for &s in &samples_i24 {
+            let b = s.to_le_bytes();
+            data.extend_from_slice(&b[0..3]);
+        }
+        let mut wem = Vec::new();
+        wem.extend_from_slice(b"RIFF");
+        wem.extend_from_slice(&0u32.to_le_bytes());
+        wem.extend_from_slice(b"WAVE");
+        wem.extend_from_slice(b"fmt ");
+        wem.extend_from_slice(&16u32.to_le_bytes());
+        wem.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wem.extend_from_slice(&1u16.to_le_bytes()); // 1 ch
+        wem.extend_from_slice(&48_000u32.to_le_bytes());
+        wem.extend_from_slice(&(48_000u32 * 3).to_le_bytes());
+        wem.extend_from_slice(&3u16.to_le_bytes()); // block_align = 3
+        wem.extend_from_slice(&24u16.to_le_bytes()); // bits_per_sample = 24
+        wem.extend_from_slice(b"data");
+        wem.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wem.extend_from_slice(&data);
+        let riff_sz = (wem.len() - 8) as u32;
+        wem[4..8].copy_from_slice(&riff_sz.to_le_bytes());
+
+        let dec = decode_wem_bytes_to_pcm(&wem).expect("24-bit PCM WEM should decode");
+        assert_eq!(dec.channels, 1);
+        assert_eq!(dec.sample_rate, 48_000);
+        // Expected top 16 bits of each 24-bit signed sample
+        assert_eq!(dec.samples_i16, vec![0, 0x2000, -0x2000, 0x7FFF]);
     }
 }

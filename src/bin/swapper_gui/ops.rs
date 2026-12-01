@@ -35,19 +35,30 @@ impl RLSwapperGui {
             self.swaps_revision,
         );
         if self.cache_have_key != have_key {
+            let favs = &self.state.favorite_pkgs;
+            let active = &self.state.active_swaps;
+            let bak_set = &self.health_bak_set;
             let mut idxs = self
                 .items_by_slot
                 .get(slot)
                 .map(|list| {
-                    let mut v = filter_cosmetic_indices(
-                        list,
-                        &have_key.2,
-                        hb_filter,
-                        have_key.3,
-                        &self.state.active_swaps,
-                        cooked_p,
-                    );
-                    sort_cosmetic_indices_with_favorites(&mut v, list, &self.state.favorite_pkgs);
+                    let mut v: Vec<usize> = list
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, it)| {
+                            let q_ok = have_key.2.is_empty()
+                                || it.product.to_lowercase().contains(&have_key.2)
+                                || it.asset_package.to_lowercase().contains(&have_key.2);
+                            let hb_ok = hb_filter.map_or(true, |hb| {
+                                body_hitbox_for_item(&it.product, &it.asset_package) == hb
+                            });
+                            let sw_ok = !have_key.3
+                                || is_pkg_swapped_cached(&it.asset_package, active, bak_set);
+                            q_ok && hb_ok && sw_ok
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    sort_cosmetic_indices_with_favorites(&mut v, list, favs);
                     v
                 })
                 .unwrap_or_default();
@@ -195,9 +206,17 @@ impl RLSwapperGui {
         self.coalesced_archive = None;
         self.coalesced_langs.clear();
         self.coalesced_dirty = false;
+        self.coalesced_load_attempted = false;
+        self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
+        self.splash_preview_dirty = true;
+        self.gfx_diff_cache_dirty = true;
+        self.flag_search_cache_key = None;
+        self.saved_custom_audio_at = None;
+        self.saved_flags_at = None;
+        self.saved_loads_at = None;
         self.audio_pkg_bnk_cache.clear();
         self.audio_pkg_resolving.clear();
-        self.audio_player.stop();
+        self.stop_audio_preview();
         if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
             self.workshop_missing_deps = scan_upk_external_dependencies(
                 &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
@@ -209,6 +228,7 @@ impl RLSwapperGui {
     pub(crate) fn apply_cooked_dir(&mut self, folder: PathBuf) {
         self.cooked_dir = folder.to_string_lossy().to_string();
         self.state.cooked_dir = self.cooked_dir.clone();
+        self.cooked_dir_exists = folder.is_dir();
         self.icon_mgr.index_cooked_dir(&folder);
         let studio_cat: Vec<CatalogItem> = self
             .items_by_slot
@@ -277,17 +297,56 @@ impl RLSwapperGui {
                 save_pre_patch_snapshot(&snap);
                 self.pre_patch_snapshot = Some(snap);
             }
-            // Do NOT overwrite freshly patched game files with old-patch .bak backups;
-            // remove stale .bak & pristine vault copies for tracked swaps cleanly instead.
-            for rec in self.state.active_swaps.values() {
-                let p = cooked.join(&rec.target_pkg);
-                let _ = fs::remove_file(bak_path_for(&p));
-                let _ = fs::remove_file(vault_backup_path(&p));
+            // Do NOT overwrite freshly patched game files with old-patch .bak backups:
+            // 1. Delete ALL .upk.bak, .bnk.bak, .bin.bak in CookedPCConsole plus Splash.bmp.bak
+            if let Ok(entries) = fs::read_dir(cooked) {
+                for entry in entries.flatten() {
+                    let nm = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if nm.ends_with(".upk.bak") || nm.ends_with(".bnk.bak") || nm.ends_with(".bin.bak") {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
             }
+            if let Some(sp) = splash_bmp_path(cooked) {
+                let _ = fs::remove_file(PathBuf::from(format!("{}.bak", sp.display())));
+            }
+            // 2. Purge stale pre-patch files from Backups\Pristine Vault so post-patch reads use fresh game files
+            let vault_dir = get_swapper_hub_dir().join("Backups").join("Pristine Vault");
+            if let Ok(entries) = fs::read_dir(&vault_dir) {
+                for entry in entries.flatten() {
+                    if entry.path().is_file() {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+            // Preserve Documents\...\Config INI swaps (RL patches don't overwrite user Config\*.ini) if backups still exist
+            let keep_inp = self.state.active_swaps.get("tainput.ini").cloned().filter(|_| {
+                ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file())
+            });
+            let keep_gfx = self.state.active_swaps.get("tasystemsettings.ini").cloned().filter(|_| {
+                ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file())
+            });
             self.state.active_swaps.clear();
             self.state.swap_history.clear();
+            if let Some(r) = keep_inp {
+                self.state.active_swaps.insert("tainput.ini".into(), r);
+                self.state.swap_history.push("tainput.ini".into());
+            }
+            if let Some(r) = keep_gfx {
+                self.state.active_swaps.insert("tasystemsettings.ini".into(), r);
+                self.state.swap_history.push("tasystemsettings.ini".into());
+            } else {
+                self.state.active_graphics_preset = None;
+            }
             self.state.active_studio = ActiveStudioState::default();
             self.state.active_preset_name = None;
+            self.coalesced_archive = None;
+            self.coalesced_dirty = false;
+            self.coalesced_load_attempted = false;
+            self.splash_custom_img = None;
+            self.splash_custom_label.clear();
+            self.splash_source_path = None;
+            self.splash_preview_dirty = true;
             self.bump_swaps_revision();
             self.status_text = if had_active {
                 "Rocket League updated — previous loadout saved for 1-click re-apply".into()
@@ -572,7 +631,13 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn is_pkg_swapped(&self, pkg_name: &str) -> bool {
-        is_pkg_swapped_in_state(pkg_name, &self.state.active_swaps, Path::new(&self.cooked_dir))
+        is_pkg_swapped_cached(pkg_name, &self.state.active_swaps, &self.health_bak_set)
+    }
+
+    pub(crate) fn stop_audio_preview(&mut self) {
+        self.audio_preview_gen = self.audio_preview_gen.wrapping_add(1);
+        self.audio_loading_preview_key = None;
+        self.audio_player.stop();
     }
 
     pub(crate) fn bump_swaps_revision(&mut self) {
@@ -632,10 +697,17 @@ impl RLSwapperGui {
             self.state.active_studio.workshop_map_id = None;
             self.workshop_missing_deps.clear();
         }
+        if low == "splash.bmp" {
+            self.splash_custom_img = None;
+            self.splash_custom_label.clear();
+            self.splash_source_path = None;
+            self.splash_preview_dirty = true;
+        }
         if low.starts_with("coalesced_") && low.ends_with(".bin") {
             if self.coalesced_selected_file.eq_ignore_ascii_case(pkg_name) {
                 self.coalesced_archive = None;
                 self.coalesced_dirty = false;
+                self.coalesced_load_attempted = false;
             }
         }
     }
@@ -647,10 +719,20 @@ impl RLSwapperGui {
         }
         let cdir = Path::new(&self.cooked_dir);
         if pkg_name.eq_ignore_ascii_case("Splash.bmp") {
-            match restore_custom_splash_bmp(cdir) {
+            let bak_exists = is_splash_swapped(cdir);
+            let res = if bak_exists {
+                restore_custom_splash_bmp(cdir)
+            } else {
+                Ok("Removed stale Startup Splash entry (no backup on disk)".into())
+            };
+            match res {
                 Ok(msg) => {
                     self.state.active_swaps.remove("splash.bmp");
                     self.state.swap_history.retain(|x| x != "splash.bmp");
+                    self.splash_custom_img = None;
+                    self.splash_custom_label.clear();
+                    self.splash_source_path = None;
+                    self.splash_preview_dirty = true;
                     self.bump_swaps_revision();
                     self.save_state();
                     self.refresh_health_report();
@@ -665,7 +747,13 @@ impl RLSwapperGui {
             return;
         }
         if pkg_name.eq_ignore_ascii_case("TAInput.ini") {
-            match restore_input_ini_backup() {
+            let bak_exists = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
+            let res = if bak_exists {
+                restore_input_ini_backup()
+            } else {
+                Ok("Removed stale TAInput.ini entry (no backup on disk)".into())
+            };
+            match res {
                 Ok(msg) => {
                     if let Some((cfg, ro, bak)) = read_current_input_settings() {
                         self.inp_cfg = cfg;
@@ -691,7 +779,13 @@ impl RLSwapperGui {
             return;
         }
         if pkg_name.eq_ignore_ascii_case("TASystemSettings.ini") {
-            match restore_graphics_ini_backup() {
+            let bak_exists = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
+            let res = if bak_exists {
+                restore_graphics_ini_backup()
+            } else {
+                Ok("Removed stale TASystemSettings.ini entry (no backup on disk)".into())
+            };
+            match res {
                 Ok(msg) => {
                     self.state.active_graphics_preset = None;
                     if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
@@ -706,6 +800,7 @@ impl RLSwapperGui {
                     }
                     self.state.active_swaps.remove("tasystemsettings.ini");
                     self.state.swap_history.retain(|x| x != "tasystemsettings.ini");
+                    self.gfx_diff_cache_dirty = true;
                     self.bump_swaps_revision();
                     self.save_state();
                     self.refresh_health_report();
@@ -901,9 +996,18 @@ impl RLSwapperGui {
         while let Some(last_key) = self.state.swap_history.pop() {
             if let Some(rec) = self.state.active_swaps.get(&last_key).cloned() {
                 if rec.target_pkg.eq_ignore_ascii_case("Splash.bmp") {
-                    match restore_custom_splash_bmp(cdir) {
+                    let res = if is_splash_swapped(cdir) {
+                        restore_custom_splash_bmp(cdir)
+                    } else {
+                        Ok("Removed stale Startup Splash entry".into())
+                    };
+                    match res {
                         Ok(msg) => {
                             self.state.active_swaps.remove(&last_key);
+                            self.splash_custom_img = None;
+                            self.splash_custom_label.clear();
+                            self.splash_source_path = None;
+                            self.splash_preview_dirty = true;
                             self.bump_swaps_revision();
                             self.save_state();
                             self.refresh_health_report();
@@ -919,7 +1023,13 @@ impl RLSwapperGui {
                     return;
                 }
                 if rec.target_pkg.eq_ignore_ascii_case("TAInput.ini") {
-                    match restore_input_ini_backup() {
+                    let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
+                    let res = if bak_ex {
+                        restore_input_ini_backup()
+                    } else {
+                        Ok("Removed stale TAInput.ini entry".into())
+                    };
+                    match res {
                         Ok(msg) => {
                             if let Some((cfg, ro, bak)) = read_current_input_settings() {
                                 self.inp_cfg = cfg;
@@ -945,7 +1055,13 @@ impl RLSwapperGui {
                     return;
                 }
                 if rec.target_pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
-                    match restore_graphics_ini_backup() {
+                    let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
+                    let res = if bak_ex {
+                        restore_graphics_ini_backup()
+                    } else {
+                        Ok("Removed stale TASystemSettings.ini entry".into())
+                    };
+                    match res {
                         Ok(msg) => {
                             self.state.active_graphics_preset = None;
                             if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
@@ -959,6 +1075,7 @@ impl RLSwapperGui {
                                 self.gfx_has_backup = false;
                             }
                             self.state.active_swaps.remove(&last_key);
+                            self.gfx_diff_cache_dirty = true;
                             self.bump_swaps_revision();
                             self.save_state();
                             self.refresh_health_report();
@@ -1018,16 +1135,21 @@ impl RLSwapperGui {
             .collect();
         for (k, pkg) in active_keys {
             if pkg.eq_ignore_ascii_case("Splash.bmp") {
-                if restore_custom_splash_bmp(&cdir).is_ok() || !is_splash_swapped(&cdir) {
+                if !is_splash_swapped(&cdir) || restore_custom_splash_bmp(&cdir).is_ok() {
                     self.state.active_swaps.remove(&k);
                     self.state.swap_history.retain(|x| x != &k);
+                    self.splash_custom_img = None;
+                    self.splash_custom_label.clear();
+                    self.splash_source_path = None;
+                    self.splash_preview_dirty = true;
                 } else {
                     failed_pkgs.push(pkg);
                 }
                 continue;
             }
             if pkg.eq_ignore_ascii_case("TAInput.ini") {
-                if restore_input_ini_backup().is_ok() {
+                let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
+                if !bak_ex || restore_input_ini_backup().is_ok() {
                     self.state.active_swaps.remove(&k);
                     self.state.swap_history.retain(|x| x != &k);
                 } else {
@@ -1036,7 +1158,8 @@ impl RLSwapperGui {
                 continue;
             }
             if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
-                if restore_graphics_ini_backup().is_ok() {
+                let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
+                if !bak_ex || restore_graphics_ini_backup().is_ok() {
                     self.state.active_swaps.remove(&k);
                     self.state.swap_history.retain(|x| x != &k);
                 } else {
@@ -1057,7 +1180,12 @@ impl RLSwapperGui {
         let fresh_rep = inspect_cooked_health(&cdir);
         for pkg in &fresh_rep.bak_filenames {
             if pkg.eq_ignore_ascii_case("Splash.bmp") {
-                if restore_custom_splash_bmp(&cdir).is_err() && is_splash_swapped(&cdir) {
+                if restore_custom_splash_bmp(&cdir).is_ok() {
+                    self.splash_custom_img = None;
+                    self.splash_custom_label.clear();
+                    self.splash_source_path = None;
+                    self.splash_preview_dirty = true;
+                } else if is_splash_swapped(&cdir) {
                     failed_pkgs.push(pkg.clone());
                 }
                 continue;
@@ -1068,6 +1196,7 @@ impl RLSwapperGui {
                 }
             }
         }
+        self.inp_has_backup = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
         if self.inp_has_backup {
             let _ = restore_input_ini_backup();
             if let Some((cfg, ro, bak)) = read_current_input_settings() {
@@ -1079,6 +1208,7 @@ impl RLSwapperGui {
                 self.inp_ini_readonly_now = false;
             }
         }
+        self.gfx_has_backup = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
         if self.gfx_has_backup {
             let _ = restore_graphics_ini_backup();
             self.state.active_graphics_preset = None;
@@ -1093,8 +1223,10 @@ impl RLSwapperGui {
                 self.gfx_has_backup = false;
             }
         }
+        self.gfx_diff_cache_dirty = true;
         self.coalesced_archive = None;
         self.coalesced_dirty = false;
+        self.coalesced_load_attempted = false;
         clear_rl_texture_cache();
         if failed_pkgs.is_empty() {
             self.state.active_swaps.clear();
@@ -1311,6 +1443,29 @@ impl RLSwapperGui {
         self.spawn_op_with_repaint(move |tx| {
             let mut actually_cleared = Vec::new();
             for pkg in &stale_pkgs {
+                if pkg.eq_ignore_ascii_case("Splash.bmp") {
+                    if !is_splash_swapped(&cdir) || restore_custom_splash_bmp(&cdir).is_ok() {
+                        actually_cleared.push(pkg.clone());
+                    }
+                    continue;
+                }
+                if pkg.eq_ignore_ascii_case("TAInput.ini") {
+                    let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
+                    if !bak_ex || restore_input_ini_backup().is_ok() {
+                        actually_cleared.push(pkg.clone());
+                    }
+                    continue;
+                }
+                if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
+                    if pr_cl.graphics_cfg.is_some() {
+                        continue;
+                    }
+                    let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
+                    if !bak_ex || restore_graphics_ini_backup().is_ok() {
+                        actually_cleared.push(pkg.clone());
+                    }
+                    continue;
+                }
                 let p = cdir.join(pkg);
                 let bak_ex = bak_path_for(&p).exists();
                 if restore_single_package(&p) || !bak_ex {
@@ -1325,14 +1480,29 @@ impl RLSwapperGui {
             };
 
             for item_rec in &pr_cl.item_swaps {
-                if item_rec.kind == "AUDIO"
-                    && matches!(item_rec.slot.as_str(), "Rocket Boost" | "Goal Explosion")
+                if item_rec.donor_pkg.is_empty()
+                    || item_rec.target_pkg.is_empty()
+                    || !matches!(item_rec.kind.as_str(), "ITEM" | "PAINT" | "AUDIO")
                 {
-                    match swap_item_audio_only(&cdir, &item_rec.donor_pkg, &item_rec.target_pkg) {
-                        Ok(_) => applied_recs.push(item_rec.clone()),
-                        Err(e) => err_list.push(e),
-                    }
                     continue;
+                }
+                if item_rec.kind == "AUDIO" {
+                    if item_rec.target_pkg.to_ascii_lowercase().ends_with(".bnk")
+                        || matches!(item_rec.slot.as_str(), "ANNOUNCER" | "CROWD_UI")
+                    {
+                        match swap_bnk_audio_streams(&cdir, &item_rec.donor_pkg, &item_rec.target_pkg) {
+                            Ok(_) => applied_recs.push(item_rec.clone()),
+                            Err(e) => err_list.push(e),
+                        }
+                        continue;
+                    }
+                    if matches!(item_rec.slot.as_str(), "Rocket Boost" | "Goal Explosion") {
+                        match swap_item_audio_only(&cdir, &item_rec.donor_pkg, &item_rec.target_pkg) {
+                            Ok(_) => applied_recs.push(item_rec.clone()),
+                            Err(e) => err_list.push(e),
+                        }
+                        continue;
+                    }
                 }
                 let donor = CatalogItem {
                     id: 0,
@@ -1566,6 +1736,14 @@ impl RLSwapperGui {
             if let Some(ref gcfg) = pr_cl.graphics_cfg {
                 match apply_graphics_ini_settings(gcfg, true) {
                     Ok(_) => {
+                        applied_recs.push(ActiveSwapRecord {
+                            target_pkg: "TASystemSettings.ini".into(),
+                            donor_desc: gcfg.preset_label.clone(),
+                            target_desc: "Graphics (TASystemSettings.ini)".into(),
+                            kind: "GRAPHICS".into(),
+                            slot: "Config".into(),
+                            ..Default::default()
+                        });
                         studio_delta.graphics_synced = true;
                     }
                     Err(e) => err_list.push(e),

@@ -399,7 +399,9 @@ pub(crate) enum WorkerEvent {
         bnk_name: Option<String>,
     },
     AudioPreviewReady {
+        gen: u64,
         key: String,
+        stream_idx: usize,
         res: Result<(Vec<u8>, f32, Option<(String, String)>), String>,
     },
     CustomAudioLoaded {
@@ -483,6 +485,16 @@ pub(crate) fn fmt_compact_count(n: u64) -> String {
     } else {
         n.to_string()
     }
+}
+
+/// Checks whether a package has either an active swap record or a cached disk `.bak` entry in `health_bak_set`.
+pub(crate) fn is_pkg_swapped_cached(
+    pkg_name: &str,
+    active_swaps: &HashMap<String, ActiveSwapRecord>,
+    health_bak_set: &HashSet<String>,
+) -> bool {
+    let low = pkg_name.to_lowercase();
+    active_swaps.contains_key(&low) || health_bak_set.contains(&low)
 }
 
 /// Checks whether a package has either an active swap record or a `.upk.bak` backup in `cooked_dir`.

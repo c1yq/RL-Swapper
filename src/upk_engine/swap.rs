@@ -129,7 +129,7 @@ pub fn extract_target_fnames_from_upk(
         let inst_i = read_i32_le(hdr, epos + 16);
         let nc = read_i32_le(hdr, epos + 48).max(0) as usize;
         let cname = if cls_i < 0 {
-            imp_names.get((-cls_i - 1) as usize).cloned().unwrap_or_default()
+            imp_names.get((cls_i.unsigned_abs().saturating_sub(1)) as usize).cloned().unwrap_or_default()
         } else {
             "Class".to_string()
         };
@@ -336,7 +336,7 @@ pub(super) fn rewire_header_surgical(
     };
     let cls_name_of = |exps: &[RewireExp], names: &[String], cls_i: i32| -> String {
         if cls_i < 0 {
-            imp_obj_names.get((-cls_i - 1) as usize).cloned().unwrap_or_default()
+            imp_obj_names.get((cls_i.unsigned_abs().saturating_sub(1)) as usize).cloned().unwrap_or_default()
         } else if cls_i == 0 {
             "Class".to_string()
         } else if let Some(e) = exps.get((cls_i - 1) as usize) {
@@ -990,6 +990,9 @@ pub fn strip_paint_settings_in_upk(
             for p in &props {
                 if p.name == "ParameterOverrides" && p.tag_type == "ArrayProperty" && p.size >= 4 {
                     let arr_abs = exp.serial_offset + p.value_offset;
+                    if arr_abs.checked_add(p.size).map_or(true, |e| e > buf.len()) {
+                        continue;
+                    }
                     let cnt = read_i32_le(buf, arr_abs).clamp(0, 64) as usize;
                     let mut rel = 4usize;
                     for _ in 0..cnt {

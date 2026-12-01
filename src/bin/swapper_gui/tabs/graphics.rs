@@ -7,14 +7,16 @@ impl RLSwapperGui {
     pub(crate) fn render_graphics_ini_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("GRAPHICS").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("TASYSTEMSETTINGS.INI  |  PRESERVES YOUR RES & FPS")
-                    .font(FontId::monospace(9.8))
-                    .color(TEXT_MUTED),
-            );
+            if ui.available_width() > 650.0 {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("TASYSTEMSETTINGS.INI  |  PRESERVES RES & FPS")
+                        .font(FontId::monospace(9.4))
+                        .color(TEXT_MUTED),
+                );
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                if white_cta_button(rui, true, "APPLY GRAPHICS", 136.0) {
+                if white_cta_button(rui, !self.is_busy, "APPLY GRAPHICS", 136.0) {
                     match apply_graphics_ini_settings(&self.gfx_cfg, self.gfx_lock_readonly) {
                         Ok(msg) => {
                             let applied_tag = if self.gfx_cfg.preset_label.contains("(Custom)") {
@@ -29,6 +31,7 @@ impl RLSwapperGui {
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
                             }
+                            self.gfx_diff_cache_dirty = true;
                             self.record_swap(ActiveSwapRecord {
                                 target_pkg: "TASystemSettings.ini".into(),
                                 donor_desc: applied_tag,
@@ -48,7 +51,7 @@ impl RLSwapperGui {
                     }
                 }
                 if rui
-                    .add(pill_button("IMPORT .INI", TEXT_PRIMARY))
+                    .add_enabled(!self.is_busy, pill_button("IMPORT .INI", TEXT_PRIMARY))
                     .on_hover_text("Import any community TASystemSettings.ini file")
                     .clicked()
                 {
@@ -72,6 +75,7 @@ impl RLSwapperGui {
                                     self.gfx_ini_readonly_now = ro;
                                     self.gfx_has_backup = bak;
                                 }
+                                self.gfx_diff_cache_dirty = true;
                                 self.record_swap(ActiveSwapRecord {
                                     target_pkg: "TASystemSettings.ini".into(),
                                     donor_desc: imp_name,
@@ -92,7 +96,7 @@ impl RLSwapperGui {
                     }
                 }
                 if rui
-                    .add_enabled(self.gfx_has_backup, pill_button("RESTORE", LEMON))
+                    .add_enabled(!self.is_busy && self.gfx_has_backup, pill_button("RESTORE", LEMON))
                     .on_hover_text("Restore original TASystemSettings.ini from backup")
                     .clicked()
                 {
@@ -109,6 +113,7 @@ impl RLSwapperGui {
                                 self.gfx_inferred_preset = None;
                                 self.gfx_has_backup = false;
                             }
+                            self.gfx_diff_cache_dirty = true;
                             self.state.active_swaps.remove("tasystemsettings.ini");
                             self.state.swap_history.retain(|x| x != "tasystemsettings.ini");
                             self.bump_swaps_revision();
@@ -189,9 +194,10 @@ impl RLSwapperGui {
                             .wrap(),
                         );
                         wui.add_space(4.0);
-                        let ini_lbl = ta_system_settings_path()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "TASystemSettings.ini not found".into());
+                        let ini_lbl = self
+                            .gfx_ini_path_cache
+                            .as_deref()
+                            .unwrap_or("TASystemSettings.ini not found");
                         wui.add(
                             egui::Label::new(
                                 RichText::new(ini_lbl)
@@ -347,15 +353,55 @@ impl RLSwapperGui {
                                     .clicked()
                                 {
                                     self.gfx_show_diff = !self.gfx_show_diff;
+                                    if self.gfx_show_diff {
+                                        self.gfx_diff_cache_dirty = true;
+                                    }
                                 }
                             });
                         });
                     });
 
                     if self.gfx_show_diff {
+                        if self.gfx_diff_cache_dirty {
+                            self.gfx_ini_raw_cache = ta_system_settings_path()
+                                .and_then(|p| read_ini_text_lossy(&p).ok())
+                                .unwrap_or_default();
+                            self.gfx_diff_cache_dirty = false;
+                            self.gfx_diff_cache_sig.clear();
+                        }
+                        let cur_sig = format!(
+                            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}",
+                            self.gfx_cfg.dark_lighting,
+                            self.gfx_cfg.dynamic_shadows,
+                            self.gfx_cfg.bloom,
+                            self.gfx_cfg.depth_of_field,
+                            self.gfx_cfg.motion_blur,
+                            self.gfx_cfg.ambient_occlusion,
+                            self.gfx_cfg.lens_flares,
+                            self.gfx_cfg.light_shafts,
+                            self.gfx_cfg.high_quality_materials,
+                            self.gfx_cfg.static_decals,
+                            self.gfx_cfg.zero_frame_lag,
+                            self.gfx_cfg.detail_mode,
+                            self.gfx_cfg.max_anisotropy,
+                            self.gfx_cfg.particle_lod_bias,
+                            self.gfx_cfg.skeletal_lod_bias,
+                            self.gfx_cfg.max_draw_distance_scale,
+                            self.gfx_cfg.max_lod_size,
+                            self.gfx_cfg.display_mode,
+                            self.gfx_cfg.custom_fps,
+                        );
+                        if self.gfx_diff_cache_sig != cur_sig {
+                            self.gfx_diff_cached_rows =
+                                compute_graphics_ini_diff_from_text(&self.gfx_ini_raw_cache, &self.gfx_cfg);
+                            self.gfx_diff_cache_sig = cur_sig;
+                        }
                         ui.add_space(6.0);
-                        let diff_rows = compute_graphics_ini_diff(&self.gfx_cfg);
-                        let changed_rows: Vec<_> = diff_rows.into_iter().filter(|r| r.changed).collect();
+                        let changed_rows: Vec<&IniDiffRow> = self
+                            .gfx_diff_cached_rows
+                            .iter()
+                            .filter(|r| r.changed)
+                            .collect();
                         well_frame().show(ui, |dui| {
                             dui.set_min_width(dui.available_width());
                             dui.label(

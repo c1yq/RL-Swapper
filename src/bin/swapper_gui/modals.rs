@@ -38,7 +38,14 @@ impl RLSwapperGui {
             )
             .fixed_size(Vec2::new(480.0, 320.0))
             .show(ctx, |ui| {
-                ui.label(RichText::new("Restore individual items or reset everything back to original (Esc closes).").font(FontId::monospace(10.7)).color(TEXT_MUTED));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Restore individual items or reset everything back to original (Esc closes).")
+                            .font(FontId::monospace(10.7))
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(4.0);
@@ -69,7 +76,9 @@ impl RLSwapperGui {
                                             );
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                            if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                            let can_restore = !self.is_busy
+                                                && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS"));
+                                            if rui.add_enabled(can_restore, pill_button("Restore", CORAL)).clicked() {
                                                 restore_k = Some((rec.target_pkg.clone(), rec.target_desc.clone()));
                                             }
                                         });
@@ -119,7 +128,7 @@ impl RLSwapperGui {
                                                 );
                                             });
                                             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                                if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                                if rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore", CORAL)).clicked() {
                                                     restore_k = Some((pkg.clone(), pkg.clone()));
                                                 }
                                             });
@@ -130,7 +139,7 @@ impl RLSwapperGui {
                     });
                     ui.add_space(10.0);
                     let w = ui.available_width().max(160.0);
-                    if white_cta_button(ui, !self.is_busy, "Restore Everything", w) {
+                    if white_cta_button(ui, !self.is_busy && !self.rl_running, "Restore Everything", w) {
                         trigger_all = true;
                     }
                 }

@@ -8,7 +8,7 @@ impl RLSwapperGui {
         ui.horizontal(|ui| {
             ui.label(RichText::new("PRESETS").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                let can_save = !self.new_preset_name.trim().is_empty();
+                let can_save = !self.is_busy && !self.new_preset_name.trim().is_empty();
                 if white_cta_button(rui, can_save, "Save Preset", 114.0) {
                     let preset = self.build_preset_from_active(&self.new_preset_name);
                     let _ = save_preset_to_folder(&preset);
@@ -49,7 +49,7 @@ impl RLSwapperGui {
                         });
                 });
                 if ui
-                    .add(pill_button("Import .rlpack", MINT))
+                    .add_enabled(!self.is_busy, pill_button("Import .rlpack", MINT))
                     .on_hover_text("Import a shareable .rlpack bundle or preset .json file")
                     .clicked()
                 {
@@ -68,7 +68,7 @@ impl RLSwapperGui {
                     minimal_switch(rui, &mut self.preset_clean_apply, "Clean Apply");
                 });
             });
-            if enter_save_preset && !self.new_preset_name.trim().is_empty() {
+            if enter_save_preset && !self.is_busy && !self.new_preset_name.trim().is_empty() {
                 let preset = self.build_preset_from_active(&self.new_preset_name);
                 let _ = save_preset_to_folder(&preset);
                 self.state.active_preset_name = Some(preset.name.clone());
@@ -134,7 +134,7 @@ impl RLSwapperGui {
                                             );
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                            if rui.add(pill_button("Delete", CORAL)).clicked() {
+                                            if rui.add_enabled(!self.is_busy, pill_button("Delete", CORAL)).clicked() {
                                                 delete_idx = Some(idx);
                                             }
                                             if rui
@@ -178,7 +178,7 @@ impl RLSwapperGui {
                                                 }
                                                 let _ = std::process::Command::new("explorer").arg(pdir).spawn();
                                             }
-                                            if white_cta_button(rui, !self.is_busy, "Apply", 78.0) {
+                                            if white_cta_button(rui, !self.is_busy && !self.rl_running, "Apply", 78.0) {
                                                 apply_pr = Some(pr.clone());
                                             }
                                         });
@@ -214,7 +214,7 @@ impl RLSwapperGui {
         ui.horizontal(|ui| {
             ui.label(RichText::new("BACKUPS").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                if white_cta_button(rui, !self.is_busy, "Restore All", 116.0) {
+                if white_cta_button(rui, !self.is_busy && !self.rl_running, "Restore All", 116.0) {
                     self.reset_all_swaps();
                 }
                 if rui.add_enabled(!self.is_busy, pill_button("Fix Issues", TEXT_PRIMARY)).clicked() {
@@ -241,6 +241,7 @@ impl RLSwapperGui {
                 if rui.add_enabled(!self.is_busy, pill_button("Clear Cache", TEXT_SECONDARY)).clicked() {
                     clear_rl_texture_cache();
                     self.refresh_health_report();
+                    self.status_is_error = false;
                     self.status_text = "Cleared game texture cache".into();
                 }
             });
@@ -298,7 +299,9 @@ impl RLSwapperGui {
                                     );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                    if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                    let can_restore = !self.is_busy
+                                        && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS"));
+                                    if rui.add_enabled(can_restore, pill_button("Restore", CORAL)).clicked() {
                                         restore_key = Some((rec.target_pkg.clone(), rec.target_desc.clone()));
                                     }
                                 });
@@ -348,7 +351,7 @@ impl RLSwapperGui {
                                         );
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                        if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                        if rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore", CORAL)).clicked() {
                                             restore_key = Some((pkg.clone(), pkg.clone()));
                                         }
                                     });

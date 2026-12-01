@@ -70,7 +70,15 @@ impl RLSwapperGui {
             }
             ui.add_space(8.0);
 
-            let headline_w = (ui.available_width() - 410.0).max(160.0);
+            let target_rec = have_item
+                .as_ref()
+                .and_then(|h| self.state.active_swaps.get(&h.asset_package.to_lowercase()));
+            let target_swapped = have_item.as_ref().map_or(false, |h| self.is_pkg_swapped(&h.asset_package));
+            let reserve = 350.0
+                + if is_body_slot { 112.0 } else { 0.0 }
+                + if target_swapped { 80.0 } else { 0.0 }
+                + if paint_opts.secondary.is_some() { 55.0 } else { 0.0 };
+            let headline_w = (ui.available_width() - reserve).max(120.0);
             ui.allocate_ui_with_layout(Vec2::new(headline_w, 36.0), Layout::top_down(Align::LEFT), |hui| {
                 hui.spacing_mut().item_spacing.y = 1.0;
                 let h_txt = if donor_nm == target_nm {
@@ -86,12 +94,6 @@ impl RLSwapperGui {
                 );
             });
             ui.add_space(18.0);
-
-            // Sparse Metadata Columns
-            let target_rec = have_item
-                .as_ref()
-                .and_then(|h| self.state.active_swaps.get(&h.asset_package.to_lowercase()));
-            let target_swapped = have_item.as_ref().map_or(false, |h| self.is_pkg_swapped(&h.asset_package));
             ui.vertical(|pui| {
                 pui.set_max_width(175.0);
                 pui.spacing_mut().item_spacing.y = 1.0;
@@ -178,6 +180,7 @@ impl RLSwapperGui {
                     _ => false,
                 };
                 let can_swap = !self.is_busy
+                    && !self.rl_running
                     && want_item.is_some()
                     && have_item.is_some()
                     && (!same_pkg || paint_opts.is_active() || self.strip_owned_paint);
@@ -199,7 +202,7 @@ impl RLSwapperGui {
                 }
                 if target_swapped {
                     if let Some(h) = have_item.clone() {
-                        if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                        if rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore", CORAL)).clicked() {
                             self.restore_target_pkg(&h.asset_package, &h.product);
                         }
                     }
@@ -368,6 +371,7 @@ impl RLSwapperGui {
                         .clicked()
                     {
                         self.is_busy = true;
+                        self.status_is_error = false;
                         self.status_text = format!("Refreshing {} icons...", slot);
                         let mgr = Arc::clone(&self.icon_mgr);
                         let cdir = PathBuf::from(&self.cooked_dir);
@@ -523,6 +527,7 @@ impl RLSwapperGui {
             let gpu_icons = &self.gpu_icons;
             let pending_icons = &mut self.pending_icons;
             let active_swaps = &self.state.active_swaps;
+            let bak_set = &self.health_bak_set;
             let fav_pkgs = &self.state.favorite_pkgs;
             let sel_w = self.selected_want_idx;
             let sel_h = self.selected_have_idx;
@@ -611,8 +616,7 @@ impl RLSwapperGui {
                                         let Some(&raw_idx) = self.cached_have_idxs.get(row_i) else { continue };
                                         let Some(it) = list.get(raw_idx) else { continue };
                                         let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
-                                        let swapped = active_swaps.contains_key(&it.asset_package.to_lowercase())
-                                            || bak_path_for(&Path::new(cooked_dir_str).join(&it.asset_package)).exists();
+                                        let swapped = is_pkg_swapped_cached(&it.asset_package, active_swaps, bak_set);
                                         let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
                                         let tid = gpu_icons.get(&fk).map(|t| t.id());
                                         let tag = if swapped {

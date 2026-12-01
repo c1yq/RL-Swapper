@@ -147,10 +147,11 @@ fn patch_trigger_deadzone_line(line: &str, new_dz: f32) -> Option<String> {
 }
 
 pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
+    let clean = txt.strip_prefix('\u{feff}').unwrap_or(txt);
     let mut out = InputIniSettings::default();
     let mut in_player_input = false;
     let mut saw_trigger_dz = false;
-    for raw_line in txt.lines() {
+    for raw_line in clean.lines() {
         let t = raw_line.trim();
         if t.starts_with('[') && t.ends_with(']') {
             in_player_input = t.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]");
@@ -186,8 +187,9 @@ pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
 
 /// Patches `[TAGame.PlayerInput_TA]` fields while preserving all bindings, aliases, and other INI sections verbatim.
 pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
-    let eol = if txt.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut out_lines: Vec<String> = Vec::with_capacity(txt.lines().count() + 16);
+    let clean = txt.strip_prefix('\u{feff}').unwrap_or(txt);
+    let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out_lines: Vec<String> = Vec::with_capacity(clean.lines().count() + 16);
     let mut in_player_input = false;
     let mut in_scaleform_gm = false;
     let mut saw_section = false;
@@ -217,7 +219,7 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
         }
     };
 
-    for raw_line in txt.lines() {
+    for raw_line in clean.lines() {
         let t = raw_line.trim();
         if t.starts_with('[') && t.ends_with(']') {
             if in_player_input {
@@ -310,7 +312,7 @@ pub fn read_current_input_settings() -> Option<(InputIniSettings, bool, bool)> {
     }
     let ro = fs::metadata(&p).map(|m| m.permissions().readonly()).unwrap_or(false);
     let has_bak = ta_input_bak_path(&p).is_file();
-    let txt = fs::read_to_string(&p).ok()?;
+    let txt = crate::graphics_ini::read_ini_text_lossy(&p).ok()?;
     Some((parse_input_ini_text(&txt), ro, has_bak))
 }
 
@@ -331,9 +333,10 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
     let bak = ta_input_bak_path(&ini);
     if !bak.is_file() {
         fs::copy(&ini, &bak).map_err(|e| format!("Failed creating TAInput backup: {e}"))?;
+        let _ = set_readonly_flag(&bak, false);
     }
+    let orig = crate::graphics_ini::read_ini_text_lossy(&ini)?;
     let _ = set_readonly_flag(&ini, false);
-    let orig = fs::read_to_string(&ini).map_err(|e| e.to_string())?;
     let patched = patch_input_ini_text(&orig, cfg);
     fs::write(&ini, patched).map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
     if lock_readonly {
@@ -353,21 +356,25 @@ pub fn restore_input_ini_backup() -> Result<String, String> {
     if !bak.is_file() {
         return Err("No TAInput.ini.swapper-bak backup found.".into());
     }
-    let _ = set_readonly_flag(&ini, false);
+    if ini.is_file() {
+        let _ = set_readonly_flag(&ini, false);
+    }
     fs::copy(&bak, &ini).map_err(|e| format!("Failed restoring TAInput.ini: {e}"))?;
+    let _ = set_readonly_flag(&bak, false);
     let _ = fs::remove_file(&bak);
     Ok("Restored original TAInput.ini from backup".into())
 }
 
 pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String, String> {
     let ini = ta_input_ini_path().ok_or("Could not locate Rocket League Config folder.")?;
-    let txt = fs::read_to_string(src).map_err(|e| format!("Failed reading {}: {e}", src.display()))?;
+    let txt = crate::graphics_ini::read_ini_text_lossy(src)?;
     if !txt.contains('[') {
         return Err("Selected file does not look like a valid Rocket League .ini file.".into());
     }
     let bak = ta_input_bak_path(&ini);
     if ini.is_file() && !bak.is_file() {
-        let _ = fs::copy(&ini, &bak);
+        fs::copy(&ini, &bak).map_err(|e| format!("Failed creating TAInput backup: {e}"))?;
+        let _ = set_readonly_flag(&bak, false);
     }
     if ini.is_file() {
         let _ = set_readonly_flag(&ini, false);
@@ -396,5 +403,46 @@ mod tests {
         assert!((reparsed.gamepad_deadzone - 0.06).abs() < 0.001);
         assert!((reparsed.trigger_deadzone - 0.01).abs() < 0.001);
         assert!((reparsed.look_scale - 24.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn input_ini_bom_handling_and_readonly_attr_clearing() {
+        let dir = std::env::temp_dir().join("rl_test_input_ini_bom_ro");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. UTF-8 BOM before [TAGame.PlayerInput_TA] must NOT produce a duplicate section header
+        let bom_txt = "\u{feff}[TAGame.PlayerInput_TA]\r\nGamepadDeadzone=0.3\r\n";
+        let cfg = InputPresetId::UltraResponsive.config();
+        let patched = patch_input_ini_text(bom_txt, &cfg);
+        assert_eq!(
+            patched.matches("[TAGame.PlayerInput_TA]").count(),
+            1,
+            "BOM must not cause duplicate [TAGame.PlayerInput_TA] section:\n{patched}"
+        );
+        assert!(patched.contains("GamepadDeadzone=0.06"));
+
+        // 2. UTF-16 LE BOM file read via read_ini_text_lossy
+        let utf16_path = dir.join("TAInput_utf16.ini");
+        let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
+        for cu in bom_txt.trim_start_matches('\u{feff}').encode_utf16() {
+            utf16_bytes.extend_from_slice(&cu.to_le_bytes());
+        }
+        fs::write(&utf16_path, &utf16_bytes).unwrap();
+        let decoded = crate::graphics_ini::read_ini_text_lossy(&utf16_path).unwrap();
+        assert!(decoded.starts_with("[TAGame.PlayerInput_TA]"));
+        let reparsed = parse_input_ini_text(&decoded);
+        assert!((reparsed.gamepad_deadzone - 0.3).abs() < 0.001);
+
+        // 3. Clearing Read-Only on backup path allows clean removal
+        let ini = dir.join("TAInput.ini");
+        let bak = dir.join("TAInput.ini.swapper-bak");
+        fs::write(&ini, bom_txt.as_bytes()).unwrap();
+        set_readonly_flag(&ini, true).unwrap();
+        fs::copy(&ini, &bak).unwrap();
+        set_readonly_flag(&bak, false).unwrap();
+        fs::remove_file(&bak).expect("clearing readonly on bak must let remove_file succeed");
+        let _ = set_readonly_flag(&ini, false);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

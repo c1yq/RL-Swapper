@@ -7,8 +7,8 @@ pub(crate) use eframe::egui::{
 };
 pub(crate) use image::{imageops, imageops::FilterType, ImageFormat, RgbaImage};
 pub(crate) use rl_swapper::coalesced::{
-    apply_text_preset_pack, list_coalesced_languages, load_coalesced_from_cooked,
-    save_coalesced_to_cooked, CoalescedArchive,
+    apply_text_preset_pack, coalesced_file_stem, list_coalesced_languages,
+    load_coalesced_from_cooked, save_coalesced_to_cooked, CoalescedArchive,
 };
 pub(crate) use rl_swapper::custom_studio::{
     compose_pfp_with_border_preview, inject_alphaconsole_decal_with_options, inject_custom_banner,
@@ -17,16 +17,18 @@ pub(crate) use rl_swapper::custom_studio::{
     parse_alphaconsole_decal_source, AlphaConsoleBallPack, AlphaConsoleDecalPack,
 };
 pub(crate) use rl_swapper::graphics_ini::{
-    apply_graphics_ini_settings, compute_graphics_ini_diff, import_custom_graphics_ini,
-    infer_graphics_preset_badge, read_current_graphics_settings, restore_graphics_ini_backup,
-    ta_system_settings_path, DisplayModeOverride, GraphicsIniSettings, GraphicsPresetId,
+    apply_graphics_ini_settings, compute_graphics_ini_diff_from_text, import_custom_graphics_ini,
+    infer_graphics_preset_badge, read_current_graphics_settings, read_ini_text_lossy,
+    restore_graphics_ini_backup, ta_system_settings_bak_path, ta_system_settings_path,
+    DisplayModeOverride, GraphicsIniSettings, GraphicsPresetId, IniDiffRow,
 };
 pub(crate) use rl_swapper::icon_system::{
     composite_icon_with_paint, extract_ball_texture_preview, IconCacheManager,
 };
 pub(crate) use rl_swapper::input_ini::{
     apply_input_ini_settings, import_custom_input_ini, read_current_input_settings,
-    restore_input_ini_backup, ta_input_ini_path, InputIniSettings, InputPresetId,
+    restore_input_ini_backup, ta_input_bak_path, ta_input_ini_path, InputIniSettings,
+    InputPresetId,
 };
 pub(crate) use rl_swapper::mesh_3d::{
     bake_orthographic_sticker_onto_uv, load_car_body_mesh, render_car_mesh_3d_preview, CarMesh3D,
@@ -62,7 +64,7 @@ pub(crate) use rl_swapper::upk_engine::{
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
     launch_rocket_league, load_catalog_items, official_paints, repair_cooked_health,
     restore_single_package, swap_item_packages_with_options, swap_item_packages_with_paint_options,
-    vault_backup_path, CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
+    CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
     MultiTonePaintOptions, PaintChannelOverride, PaintColorSpec,
 };
 pub(crate) use rl_swapper::workshop::{
@@ -227,6 +229,12 @@ pub(crate) struct RLSwapperGui {
     pub(crate) fl_mode: u8,
     pub(crate) flag_target_idx: usize,
     pub(crate) flag_search: String,
+    pub(crate) flag_search_cache_key: Option<String>,
+    pub(crate) cached_flag_antenna_idxs: Vec<usize>,
+    pub(crate) saved_flags_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_flags_at: Option<Instant>,
+    pub(crate) saved_loads_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_loads_at: Option<Instant>,
     pub(crate) flag_custom_img: Option<RgbaImage>,
     pub(crate) flag_custom_label: String,
     pub(crate) flag_source_path: Option<PathBuf>,
@@ -255,10 +263,17 @@ pub(crate) struct RLSwapperGui {
     pub(crate) gfx_has_backup: bool,
     pub(crate) gfx_keep_res_on_import: bool,
     pub(crate) gfx_show_diff: bool,
+    pub(crate) gfx_ini_path_cache: Option<String>,
+    pub(crate) gfx_ini_raw_cache: String,
+    pub(crate) gfx_diff_cache_dirty: bool,
+    pub(crate) gfx_diff_cache_sig: String,
+    pub(crate) gfx_diff_cached_rows: Vec<IniDiffRow>,
     pub(crate) inp_cfg: InputIniSettings,
     pub(crate) inp_lock_readonly: bool,
     pub(crate) inp_ini_readonly_now: bool,
     pub(crate) inp_has_backup: bool,
+    pub(crate) inp_ini_exists: bool,
+    pub(crate) inp_config_dir_cache: Option<PathBuf>,
 
     // In-Game Text Editor (`Coalesced_*.bin`)
     pub(crate) coalesced_langs: Vec<String>,
@@ -267,6 +282,10 @@ pub(crate) struct RLSwapperGui {
     pub(crate) coalesced_cat_idx: usize,
     pub(crate) coalesced_search: String,
     pub(crate) coalesced_dirty: bool,
+    pub(crate) coalesced_load_attempted: bool,
+    pub(crate) coalesced_rev: u64,
+    pub(crate) coalesced_rows_cache_key: (String, usize, String, u64),
+    pub(crate) coalesced_cached_rows: Vec<(usize, usize, usize)>,
 
     // Independent Audio Swapper
     pub(crate) audio_cat_idx: usize,
@@ -283,6 +302,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_cached_targets: Vec<usize>,
     pub(crate) audio_selected_stream_idx: Option<usize>,
     pub(crate) audio_player: AudioPreviewPlayer,
+    pub(crate) audio_preview_gen: u64,
     pub(crate) audio_loading_preview_key: Option<String>,
     pub(crate) audio_custom_path: Option<PathBuf>,
     pub(crate) audio_custom_label: String,
@@ -291,6 +311,8 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_custom_filter_cat: usize,
     pub(crate) audio_pkg_bnk_cache: HashMap<String, Option<String>>,
     pub(crate) audio_pkg_resolving: HashSet<String>,
+    pub(crate) saved_custom_audio_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_custom_audio_at: Option<Instant>,
 
     // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
     pub(crate) crop_modal: Option<ImageCropModal>,
@@ -323,6 +345,8 @@ pub(crate) struct RLSwapperGui {
     pub(crate) new_preset_name: String,
     pub(crate) preset_clean_apply: bool,
     pub(crate) health_report: Option<CookedHealthReport>,
+    pub(crate) health_bak_set: HashSet<String>,
+    pub(crate) cooked_dir_exists: bool,
     pub(crate) swaps_revision: u64,
     pub(crate) show_reset_modal: bool,
     pub(crate) update_checking: bool,
@@ -450,8 +474,19 @@ impl RLSwapperGui {
                 })
                 .unwrap_or((false, None, false, false));
         let gfx_cfg = GraphicsPresetId::DarkTextures.config();
-        let (inp_cfg, inp_ini_readonly_now, inp_has_backup) = read_current_input_settings()
-            .unwrap_or_else(|| (InputIniSettings::default(), false, false));
+        let (inp_cfg, inp_ini_readonly_now, inp_has_backup, inp_ini_exists) = read_current_input_settings()
+            .map(|(c, ro, bak)| (c, ro, bak, true))
+            .unwrap_or_else(|| {
+                (
+                    InputIniSettings::default(),
+                    false,
+                    false,
+                    ta_input_ini_path().is_some_and(|p| p.is_file()),
+                )
+            });
+        let inp_config_dir_cache = ta_input_ini_path().and_then(|f| f.parent().map(|d| d.to_path_buf()));
+        let gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
+        let cooked_dir_exists = cooked_path.is_dir();
         let saved_slot_idx = state.last_slot_idx.min(ORDERED_SLOTS.len() - 1);
         let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
 
@@ -573,6 +608,12 @@ impl RLSwapperGui {
             fl_mode: 0,
             flag_target_idx: 0,
             flag_search: String::new(),
+            flag_search_cache_key: None,
+            cached_flag_antenna_idxs: Vec::new(),
+            saved_flags_cache: Vec::new(),
+            saved_flags_at: None,
+            saved_loads_cache: Vec::new(),
+            saved_loads_at: None,
             flag_custom_img: None,
             flag_custom_label: String::new(),
             flag_source_path: None,
@@ -599,16 +640,27 @@ impl RLSwapperGui {
             gfx_has_backup,
             gfx_keep_res_on_import: true,
             gfx_show_diff: false,
+            gfx_ini_path_cache,
+            gfx_ini_raw_cache: String::new(),
+            gfx_diff_cache_dirty: true,
+            gfx_diff_cache_sig: String::new(),
+            gfx_diff_cached_rows: Vec::new(),
             inp_cfg,
             inp_lock_readonly: false,
             inp_ini_readonly_now,
             inp_has_backup,
+            inp_ini_exists,
+            inp_config_dir_cache,
             coalesced_langs: Vec::new(),
             coalesced_selected_file: String::new(),
             coalesced_archive: None,
             coalesced_cat_idx: 0,
             coalesced_search: String::new(),
             coalesced_dirty: false,
+            coalesced_load_attempted: false,
+            coalesced_rev: 1,
+            coalesced_rows_cache_key: (String::new(), usize::MAX, String::new(), 0),
+            coalesced_cached_rows: Vec::new(),
             audio_cat_idx: 0,
             audio_donor_search: String::new(),
             audio_target_search: String::new(),
@@ -623,6 +675,7 @@ impl RLSwapperGui {
             audio_cached_targets: Vec::new(),
             audio_selected_stream_idx: None,
             audio_player: AudioPreviewPlayer::default(),
+            audio_preview_gen: 0,
             audio_loading_preview_key: None,
             audio_custom_path: None,
             audio_custom_label: String::new(),
@@ -631,6 +684,8 @@ impl RLSwapperGui {
             audio_custom_filter_cat: 0,
             audio_pkg_bnk_cache: HashMap::new(),
             audio_pkg_resolving: HashSet::new(),
+            saved_custom_audio_cache: Vec::new(),
+            saved_custom_audio_at: None,
             crop_modal: None,
             workshop_library,
             workshop_selected_idx: 0,
@@ -657,6 +712,8 @@ impl RLSwapperGui {
             new_preset_name: "Clean Preset".into(),
             preset_clean_apply: true,
             health_report: None,
+            health_bak_set: HashSet::new(),
+            cooked_dir_exists,
             swaps_revision: 1,
             show_reset_modal: false,
             update_checking: false,
@@ -971,10 +1028,25 @@ impl eframe::App for RLSwapperGui {
         }
         paint_top_vignette(ctx);
 
+        // Poll audio preview timer globally and stop audio cleanly when leaving the Audio tab
+        if self.active_tab != ActiveTab::Audio
+            && (self.audio_player.playing_key.is_some() || self.audio_loading_preview_key.is_some())
+        {
+            self.stop_audio_preview();
+        } else if self.audio_player.poll_is_playing() || self.audio_loading_preview_key.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+
         // Drain worker events
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 WorkerEvent::HealthReady(rep) => {
+                    self.health_bak_set = rep
+                        .bak_filenames
+                        .iter()
+                        .map(|s| s.to_ascii_lowercase())
+                        .collect();
+                    self.cooked_dir_exists = rep.cooked_exists;
                     self.health_report = Some(rep);
                 }
                 WorkerEvent::AudioBnkIndexReady { cooked_dir, revision, banks } => {
@@ -990,23 +1062,32 @@ impl eframe::App for RLSwapperGui {
                         self.audio_pkg_bnk_cache.insert(pkg_key, bnk_name);
                     }
                 }
-                WorkerEvent::AudioPreviewReady { key, res } => {
-                    if self.audio_loading_preview_key.as_deref() == Some(key.as_str()) {
+                WorkerEvent::AudioPreviewReady { gen, key, stream_idx, res } => {
+                    if gen == self.audio_preview_gen
+                        && self.audio_loading_preview_key.as_deref() == Some(key.as_str())
+                    {
                         self.audio_loading_preview_key = None;
                     }
                     match res {
                         Ok((wav, dur, resolved_pair)) => {
+                            let mut normalized_key = key;
                             if let Some((pkg_k, bnk_n)) = resolved_pair {
+                                normalized_key =
+                                    format!("{}#{}", bnk_n.to_ascii_lowercase(), stream_idx);
                                 self.audio_pkg_bnk_cache.insert(pkg_k, Some(bnk_n));
                             }
-                            if let Err(e) = self.audio_player.play_wav(key, wav, dur) {
-                                self.status_is_error = true;
-                                self.status_text = e;
+                            if gen == self.audio_preview_gen && self.active_tab == ActiveTab::Audio {
+                                if let Err(e) = self.audio_player.play_wav(normalized_key, wav, dur) {
+                                    self.status_is_error = true;
+                                    self.status_text = e;
+                                }
                             }
                         }
                         Err(e) => {
-                            self.status_is_error = true;
-                            self.status_text = format!("Preview failed: {}", e);
+                            if gen == self.audio_preview_gen {
+                                self.status_is_error = true;
+                                self.status_text = format!("Preview failed: {}", e);
+                            }
                         }
                     }
                 }
@@ -1221,15 +1302,34 @@ impl eframe::App for RLSwapperGui {
                     for pkg in cleared_pkgs {
                         let key = pkg.to_lowercase();
                         self.color_profile_cache.remove(&key);
+                        self.health_bak_set.remove(&key);
+                        if key.starts_with("coalesced_") && key.ends_with(".bin") {
+                            if self.coalesced_selected_file.eq_ignore_ascii_case(&pkg) {
+                                self.coalesced_archive = None;
+                                self.coalesced_dirty = false;
+                                self.coalesced_load_attempted = false;
+                            }
+                        }
+                        if key == "splash.bmp" {
+                            self.splash_custom_img = None;
+                            self.splash_custom_label.clear();
+                            self.splash_source_path = None;
+                            self.splash_preview_dirty = true;
+                        }
                         if self.state.active_swaps.remove(&key).is_some() {
                             self.state.swap_history.retain(|x| x != &key);
                             changed = true;
                         }
                     }
                     for rec in swapped_pkgs {
-                        self.color_profile_cache.remove(&rec.target_pkg.to_lowercase());
+                        let tk = rec.target_pkg.to_lowercase();
+                        self.color_profile_cache.remove(&tk);
+                        self.health_bak_set.insert(tk);
                         if rec.kind == "ITEM" || rec.kind == "PAINT" {
                             cosmetic_pairs.push((rec.donor_pkg.clone(), rec.target_pkg.clone()));
+                        }
+                        if success && rec.kind == "TEXT" {
+                            self.coalesced_dirty = false;
                         }
                         self.record_swap(rec);
                         changed = true;
@@ -1279,6 +1379,7 @@ impl eframe::App for RLSwapperGui {
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
                                 self.gfx_cfg = cfg;
+                                self.gfx_diff_cache_dirty = true;
                                 changed = true;
                             }
                         }
@@ -1354,7 +1455,7 @@ impl eframe::App for RLSwapperGui {
         if self.gfx_has_backup && !self.state.active_swaps.contains_key("tasystemsettings.ini") {
             swap_cnt += 1;
         }
-        let cooked_ok = Path::new(&self.cooked_dir).is_dir();
+        let cooked_ok = self.cooked_dir_exists;
 
         // Sharp OLED Black Terminal Sidebar
         egui::SidePanel::left("main_sidebar")
@@ -1456,12 +1557,14 @@ impl eframe::App for RLSwapperGui {
                             (short.to_string(), MINT)
                         });
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::Graphics, "GRAPHICS", gfx_badge) {
+                        self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
                         if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                             self.gfx_ini_dark_now = cfg.dark_lighting;
                             self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
                             self.gfx_ini_readonly_now = ro;
                             self.gfx_has_backup = bak;
                         }
+                        self.gfx_diff_cache_dirty = true;
                         self.active_tab = ActiveTab::Graphics;
                     }
                     let inp_badge = if self.inp_has_backup {
@@ -1470,10 +1573,16 @@ impl eframe::App for RLSwapperGui {
                         None
                     };
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::Controls, "CONTROLS", inp_badge) {
+                        self.inp_config_dir_cache = ta_input_ini_path().and_then(|f| f.parent().map(|d| d.to_path_buf()));
                         if let Some((cfg, ro, bak)) = read_current_input_settings() {
                             self.inp_cfg = cfg;
                             self.inp_ini_readonly_now = ro;
                             self.inp_has_backup = bak;
+                            self.inp_ini_exists = true;
+                        } else {
+                            self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
+                            self.inp_has_backup = false;
+                            self.inp_ini_readonly_now = false;
                         }
                         self.active_tab = ActiveTab::Controls;
                     }
@@ -1511,7 +1620,7 @@ impl eframe::App for RLSwapperGui {
                             let _ = std::process::Command::new("explorer").arg(get_swapper_hub_dir()).spawn();
                         }
                         if hui
-                            .add_sized([hw, 24.0], pill_button("DIR", if cooked_ok { TEXT_SECONDARY } else { LEMON }))
+                            .add_enabled(!self.is_busy, pill_button("DIR", if cooked_ok { TEXT_SECONDARY } else { LEMON }))
                             .on_hover_text(format!("Game folder:\n{}", self.cooked_dir))
                             .clicked()
                         {
@@ -1553,6 +1662,7 @@ impl eframe::App for RLSwapperGui {
                             )
                             .clicked()
                         {
+                            self.refresh_health_report();
                             self.show_reset_modal = true;
                         }
                     });
@@ -1721,12 +1831,12 @@ impl eframe::App for RLSwapperGui {
                             wui.horizontal(|hui| {
                                 hui.label(RichText::new("! COOKED FOLDER NOT FOUND").font(FontId::monospace(11.0)).color(CORAL));
                                 hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                    if rui.add(pill_button("CHOOSE DIR", TEXT_PRIMARY)).clicked() {
+                                    if rui.add_enabled(!self.is_busy, pill_button("CHOOSE DIR", TEXT_PRIMARY)).clicked() {
                                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                             self.apply_cooked_dir(folder);
                                         }
                                     }
-                                    if rui.add(pill_button("AUTO-FIND", TEXT_SECONDARY)).clicked() {
+                                    if rui.add_enabled(!self.is_busy, pill_button("AUTO-FIND", TEXT_SECONDARY)).clicked() {
                                         if let Some(found) = detect_cooked_dir_checked() {
                                             self.apply_cooked_dir(found);
                                         } else {
@@ -1832,14 +1942,12 @@ impl eframe::App for RLSwapperGui {
             });
 
         if self.intro.is_none() {
-            if self.show_reset_modal {
-                self.render_reset_modal(ctx);
-            }
-            if self.show_update_modal {
-                self.render_update_modal(ctx);
-            }
             if self.crop_modal.is_some() {
                 self.render_image_crop_modal(ctx);
+            } else if self.show_update_modal {
+                self.render_update_modal(ctx);
+            } else if self.show_reset_modal {
+                self.render_reset_modal(ctx);
             }
         }
         if let Some(ref mut intro) = self.intro {
@@ -2336,6 +2444,12 @@ mod tests {
             fl_mode: 0,
             flag_target_idx: 0,
             flag_search: String::new(),
+            flag_search_cache_key: None,
+            cached_flag_antenna_idxs: Vec::new(),
+            saved_flags_cache: Vec::new(),
+            saved_flags_at: None,
+            saved_loads_cache: Vec::new(),
+            saved_loads_at: None,
             flag_custom_img: None,
             flag_custom_label: String::new(),
             flag_source_path: None,
@@ -2362,16 +2476,27 @@ mod tests {
             gfx_has_backup: false,
             gfx_keep_res_on_import: true,
             gfx_show_diff: false,
+            gfx_ini_path_cache: None,
+            gfx_ini_raw_cache: String::new(),
+            gfx_diff_cache_dirty: true,
+            gfx_diff_cache_sig: String::new(),
+            gfx_diff_cached_rows: Vec::new(),
             inp_cfg: InputIniSettings::default(),
             inp_lock_readonly: false,
             inp_ini_readonly_now: false,
             inp_has_backup: false,
+            inp_ini_exists: false,
+            inp_config_dir_cache: None,
             coalesced_langs: Vec::new(),
             coalesced_selected_file: String::new(),
             coalesced_archive: None,
             coalesced_cat_idx: 0,
             coalesced_search: String::new(),
             coalesced_dirty: false,
+            coalesced_load_attempted: false,
+            coalesced_rev: 1,
+            coalesced_rows_cache_key: (String::new(), usize::MAX, String::new(), 0),
+            coalesced_cached_rows: Vec::new(),
             audio_cat_idx: 0,
             audio_donor_search: String::new(),
             audio_target_search: String::new(),
@@ -2386,6 +2511,7 @@ mod tests {
             audio_cached_targets: Vec::new(),
             audio_selected_stream_idx: None,
             audio_player: AudioPreviewPlayer::default(),
+            audio_preview_gen: 0,
             audio_loading_preview_key: None,
             audio_custom_path: None,
             audio_custom_label: String::new(),
@@ -2394,6 +2520,8 @@ mod tests {
             audio_custom_filter_cat: 0,
             audio_pkg_bnk_cache: HashMap::new(),
             audio_pkg_resolving: HashSet::new(),
+            saved_custom_audio_cache: Vec::new(),
+            saved_custom_audio_at: None,
             crop_modal: None,
             workshop_library: Vec::new(),
             workshop_selected_idx: 0,
@@ -2420,6 +2548,8 @@ mod tests {
             new_preset_name: String::new(),
             preset_clean_apply: true,
             health_report: None,
+            health_bak_set: HashSet::new(),
+            cooked_dir_exists: false,
             swaps_revision: 1,
             show_reset_modal: false,
             update_checking: false,

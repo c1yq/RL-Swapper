@@ -89,7 +89,7 @@ fn read_coal_fstring(buf: &[u8], pos: &mut usize) -> Result<CoalescedFString, St
             is_utf16: false,
         })
     } else {
-        let chars = (-len) as usize;
+        let chars = len.unsigned_abs() as usize;
         let byte_len = chars.checked_mul(2).ok_or("UTF16 FString overflow")?;
         if *pos + byte_len > buf.len() {
             return Err("Truncated Coalesced UTF-16 FString".into());
@@ -271,7 +271,13 @@ pub fn save_coalesced_to_cooked(
     Ok(format!("Applied custom in-game text to {}", filename))
 }
 
-/// Applies a fun built-in text pack (`"clean_minimal"` or `"hype_clips"`) onto `StatEvents.int`.
+/// Extracts the localization file stem regardless of locale extension (e.g. `..\\TAGame\\Localization\\FRA\\StatEvents.FRA` -> `"StatEvents"`).
+pub fn coalesced_file_stem(filename: &str) -> &str {
+    let base = filename.rsplit(['\\', '/']).next().unwrap_or(filename);
+    base.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(base)
+}
+
+/// Applies a fun built-in text pack (`"clean_minimal"` or `"hype_clips"`) onto `StatEvents.*`.
 pub fn apply_text_preset_pack(arc: &mut CoalescedArchive, pack_id: &str) -> usize {
     let replacements: &[(&str, &str)] = match pack_id {
         "clean_minimal" => &[
@@ -303,7 +309,7 @@ pub fn apply_text_preset_pack(arc: &mut CoalescedArchive, pack_id: &str) -> usiz
 
     let mut changed = 0usize;
     for f in &mut arc.files {
-        if !f.filename.text.to_ascii_lowercase().ends_with("statevents.int") {
+        if !coalesced_file_stem(&f.filename.text).eq_ignore_ascii_case("statevents") {
             continue;
         }
         for s in &mut f.sections {
@@ -370,5 +376,42 @@ mod tests {
         let reencoded = serialize_coalesced_bytes(&parsed).expect("serialize Coalesced_INT.bin");
         assert_eq!(reencoded.len(), orig.len(), "Re-encoded Coalesced_INT.bin length mismatch");
         assert_eq!(reencoded, orig, "Coalesced_INT.bin must round-trip bit-for-bit identically");
+    }
+
+    #[test]
+    fn coalesced_non_english_stem_matches_fra_deu_jpn() {
+        assert_eq!(coalesced_file_stem("StatEvents.int"), "StatEvents");
+        assert_eq!(coalesced_file_stem("StatEvents.FRA"), "StatEvents");
+        assert_eq!(coalesced_file_stem("TAGame\\Localization\\DEU\\TAGame.DEU"), "TAGame");
+        assert_eq!(coalesced_file_stem("..\\Localization/JPN/Menus.JPN"), "Menus");
+
+        let mut arc = CoalescedArchive {
+            files: vec![CoalescedFile {
+                filename: CoalescedFString {
+                    text: "TAGame\\Localization\\FRA\\StatEvents.FRA".into(),
+                    is_utf16: true,
+                },
+                sections: vec![CoalescedSection {
+                    name: CoalescedFString {
+                        text: "Events.Goal StatEvent_TA".into(),
+                        is_utf16: true,
+                    },
+                    entries: vec![CoalescedEntry {
+                        key: CoalescedFString {
+                            text: "Label".into(),
+                            is_utf16: true,
+                        },
+                        value: CoalescedFString {
+                            text: "BUT !".into(),
+                            is_utf16: true,
+                        },
+                    }],
+                }],
+            }],
+            trailing_magic: COALESCED_EOF_MAGIC,
+        };
+        let hits = apply_text_preset_pack(&mut arc, "hype_clips");
+        assert_eq!(hits, 1);
+        assert_eq!(arc.files[0].sections[0].entries[0].value.text, "CLIPPED!");
     }
 }

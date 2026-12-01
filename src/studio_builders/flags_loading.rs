@@ -188,9 +188,11 @@ pub fn render_flag_preview(flag_img: Option<&RgbaImage>, width: u32, height: u32
             if py < 0 || py >= h as i32 || fx0 + fx >= w {
                 continue;
             }
-            let base = if let Some(im) = flag_img {
-                let sx = ((u * (im.width().saturating_sub(1) as f32)).round() as u32).min(im.width() - 1);
-                let sy = ((v * (im.height().saturating_sub(1) as f32)).round() as u32).min(im.height() - 1);
+            let base = if let Some(im) = flag_img.filter(|im| im.width() > 0 && im.height() > 0) {
+                let mw = im.width().saturating_sub(1);
+                let mh = im.height().saturating_sub(1);
+                let sx = ((u * (mw as f32)).round() as u32).min(mw);
+                let sy = ((v * (mh as f32)).round() as u32).min(mh);
                 im.get_pixel(sx, sy).0
             } else {
                 let checker = ((fx / 16) + (fy / 16)) % 2 == 0;
@@ -398,6 +400,16 @@ pub fn is_splash_swapped(cooked_dir: &Path) -> bool {
     splash_bmp_path(cooked_dir).map_or(false, |p| splash_bak_path(&p).is_file())
 }
 
+fn clear_file_readonly(p: &Path) {
+    if let Ok(meta) = fs::metadata(p) {
+        let mut perm = meta.permissions();
+        if perm.readonly() {
+            perm.set_readonly(false);
+            let _ = fs::set_permissions(p, perm);
+        }
+    }
+}
+
 /// Backs up vanilla `Splash.bmp` to `Splash.bmp.bak` (plus Pristine Vault) and writes a `512x512` 24-bit RGB BMP.
 pub fn inject_custom_splash_bmp(cooked_dir: &Path, img: &RgbaImage) -> Result<String, String> {
     ensure_rl_closed_for_write(cooked_dir)?;
@@ -410,6 +422,7 @@ pub fn inject_custom_splash_bmp(cooked_dir: &Path, img: &RgbaImage) -> Result<St
     let bak = splash_bak_path(&splash);
     if splash.is_file() && !bak.is_file() {
         fs::copy(&splash, &bak).map_err(|e| format!("Failed backing up Splash.bmp: {e}"))?;
+        clear_file_readonly(&bak);
     }
 
     let resized = imageops::resize(img, 512, 512, FilterType::Lanczos3);
@@ -425,6 +438,9 @@ pub fn inject_custom_splash_bmp(cooked_dir: &Path, img: &RgbaImage) -> Result<St
     image::DynamicImage::ImageRgb8(rgb)
         .write_to(&mut Cursor::new(&mut bmp_bytes), ImageFormat::Bmp)
         .map_err(|e| format!("Failed encoding Splash BMP: {e}"))?;
+    if splash.is_file() {
+        clear_file_readonly(&splash);
+    }
     fs::write(&splash, bmp_bytes).map_err(|e| format!("Failed writing {}: {e}", splash.display()))?;
     Ok(format!("Applied Custom 512x512 Startup Splash ({})", splash.display()))
 }
@@ -438,7 +454,11 @@ pub fn restore_custom_splash_bmp(cooked_dir: &Path) -> Result<String, String> {
     if !bak.is_file() {
         return Err("No vanilla Splash.bmp.bak backup found.".into());
     }
+    if splash.is_file() {
+        clear_file_readonly(&splash);
+    }
     fs::copy(&bak, &splash).map_err(|e| format!("Failed restoring Splash.bmp: {e}"))?;
+    clear_file_readonly(&bak);
     let _ = fs::remove_file(&bak);
     Ok("Restored vanilla Startup Splash (Splash.bmp)".into())
 }

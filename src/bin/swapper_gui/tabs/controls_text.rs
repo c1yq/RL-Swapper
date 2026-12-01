@@ -5,7 +5,7 @@ use crate::*;
 impl RLSwapperGui {
     // ── Controller Deadzones & Bindings (`TAInput.ini`) ─────────────────────
     pub(crate) fn render_controls_ini_tab(&mut self, ui: &mut egui::Ui) {
-        let ini_exists = ta_input_ini_path().map_or(false, |p| p.is_file());
+        let ini_exists = self.inp_ini_exists;
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("CONTROLS").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
@@ -29,6 +29,7 @@ impl RLSwapperGui {
                                 self.inp_cfg = cfg;
                                 self.inp_ini_readonly_now = ro;
                                 self.inp_has_backup = bak;
+                                self.inp_ini_exists = true;
                             }
                             self.record_swap(ActiveSwapRecord {
                                 target_pkg: "TAInput.ini".into(),
@@ -55,9 +56,11 @@ impl RLSwapperGui {
                                 self.inp_cfg = cfg;
                                 self.inp_ini_readonly_now = ro;
                                 self.inp_has_backup = bak;
+                                self.inp_ini_exists = true;
                             } else {
                                 self.inp_has_backup = false;
                                 self.inp_ini_readonly_now = false;
+                                self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
                             }
                             self.state.active_swaps.remove("tainput.ini");
                             self.state.swap_history.retain(|x| x != "tainput.ini");
@@ -86,6 +89,7 @@ impl RLSwapperGui {
                                     self.inp_cfg = cfg;
                                     self.inp_ini_readonly_now = ro;
                                     self.inp_has_backup = bak;
+                                    self.inp_ini_exists = true;
                                 }
                                 self.record_swap(ActiveSwapRecord {
                                     target_pkg: "TAInput.ini".into(),
@@ -106,7 +110,7 @@ impl RLSwapperGui {
                         }
                     }
                 }
-                if let Some(p) = ta_input_ini_path().and_then(|f| f.parent().map(|d| d.to_path_buf())) {
+                if let Some(ref p) = self.inp_config_dir_cache {
                     if rui.add(pill_button("Config Dir", TEXT_MUTED)).clicked() {
                         let _ = std::process::Command::new("explorer").arg(p).spawn();
                     }
@@ -285,20 +289,23 @@ impl RLSwapperGui {
             });
 
             ui.add_space(10.0);
-            ui.label(
-                RichText::new("Tip: All keybindings, controller presets, and chat binds in TAInput.ini are preserved untouched. Vanilla backup is saved automatically before first edit.")
-                    .font(FontId::monospace(10.0))
-                    .color(TEXT_MUTED),
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Tip: All keybindings, controller presets, and chat binds in TAInput.ini are preserved untouched. Vanilla backup is saved automatically before first edit.")
+                        .font(FontId::monospace(10.0))
+                        .color(TEXT_MUTED),
+                )
+                .wrap(),
             );
         });
     }
 
     // ── In-Game Text & Callouts (`Coalesced_*.bin`) ─────────────────────────
     pub(crate) fn ensure_coalesced_loaded(&mut self) {
-        let cdir = Path::new(&self.cooked_dir);
-        if !cdir.is_dir() {
+        if self.coalesced_load_attempted || !self.cooked_dir_exists {
             return;
         }
+        let cdir = Path::new(&self.cooked_dir);
         if self.coalesced_langs.is_empty() {
             self.coalesced_langs = list_coalesced_languages(cdir);
             if self.coalesced_selected_file.is_empty()
@@ -312,9 +319,11 @@ impl RLSwapperGui {
             }
         }
         if self.coalesced_archive.is_none() && !self.coalesced_selected_file.is_empty() {
+            self.coalesced_load_attempted = true;
             if let Ok(arc) = load_coalesced_from_cooked(cdir, &self.coalesced_selected_file) {
                 self.coalesced_archive = Some(arc);
                 self.coalesced_dirty = false;
+                self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
             }
         }
     }
@@ -349,7 +358,10 @@ impl RLSwapperGui {
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                let can_save = !self.is_busy && self.coalesced_archive.is_some() && !cur_file.is_empty();
+                let can_save = !self.is_busy
+                    && !self.rl_running
+                    && self.coalesced_archive.is_some()
+                    && !cur_file.is_empty();
                 if white_cta_button(rui, can_save, "Apply Text", 112.0) {
                     if let Some(arc_cl) = self.coalesced_archive.clone() {
                         self.is_busy = true;
@@ -383,14 +395,15 @@ impl RLSwapperGui {
                                 });
                             }
                         });
-                        self.coalesced_dirty = false;
                     }
                 }
-                if file_swapped && rui.add_enabled(!self.is_busy, pill_button("Restore Vanilla", CORAL)).clicked() {
+                if file_swapped
+                    && rui
+                        .add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore Vanilla", CORAL))
+                        .clicked()
+                {
                     let lbl = cur_file.clone();
                     self.restore_target_pkg(&cur_file, &lbl);
-                    self.coalesced_archive = None;
-                    self.coalesced_dirty = false;
                     self.ensure_coalesced_loaded();
                 }
             });
@@ -456,6 +469,7 @@ impl RLSwapperGui {
                 self.coalesced_selected_file = nl;
                 self.coalesced_archive = None;
                 self.coalesced_dirty = false;
+                self.coalesced_load_attempted = false;
                 self.ensure_coalesced_loaded();
             }
             if let Some(pack_id) = apply_pack {
@@ -464,8 +478,12 @@ impl RLSwapperGui {
                     if n > 0 {
                         self.coalesced_cat_idx = 0;
                         self.coalesced_dirty = true;
+                        self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
                         self.status_is_error = false;
                         self.status_text = format!("Applied text pack ({} callouts updated — click Apply Text to write)", n);
+                    } else {
+                        self.status_is_error = true;
+                        self.status_text = "No StatEvents entries found in selected language archive".into();
                     }
                 }
             }
@@ -480,39 +498,44 @@ impl RLSwapperGui {
             };
             let q = self.coalesced_search.trim().to_ascii_lowercase();
             let cat = self.coalesced_cat_idx;
-            let mut rows: Vec<(usize, usize, usize)> = Vec::new();
-
-            for (fi, f) in arc.files.iter().enumerate() {
-                let f_low = f.filename.text.to_ascii_lowercase();
-                if cat == 0 && !f_low.ends_with("statevents.int") {
-                    continue;
-                }
-                if (cat == 1 || cat == 2) && !f_low.ends_with("tagame.int") {
-                    continue;
-                }
-                for (si, s) in f.sections.iter().enumerate() {
-                    if cat == 1 && !s.name.text.eq_ignore_ascii_case("ChatPresets") {
+            let want_key = (self.coalesced_selected_file.clone(), cat, q.clone(), self.coalesced_rev);
+            if self.coalesced_rows_cache_key != want_key {
+                let mut rows: Vec<(usize, usize, usize)> = Vec::new();
+                for (fi, f) in arc.files.iter().enumerate() {
+                    let stem = coalesced_file_stem(&f.filename.text);
+                    if cat == 0 && !stem.eq_ignore_ascii_case("statevents") {
                         continue;
                     }
-                    if cat == 2 && !s.name.text.eq_ignore_ascii_case("XPTitles") {
+                    if (cat == 1 || cat == 2) && !stem.eq_ignore_ascii_case("tagame") {
                         continue;
                     }
-                    for (ei, kv) in s.entries.iter().enumerate() {
-                        if cat == 0 && kv.key.text != "Label" {
+                    for (si, s) in f.sections.iter().enumerate() {
+                        if cat == 1 && !s.name.text.eq_ignore_ascii_case("ChatPresets") {
                             continue;
                         }
-                        if !q.is_empty() {
-                            let hit = kv.value.text.to_ascii_lowercase().contains(&q)
-                                || kv.key.text.to_ascii_lowercase().contains(&q)
-                                || s.name.text.to_ascii_lowercase().contains(&q);
-                            if !hit {
+                        if cat == 2 && !s.name.text.eq_ignore_ascii_case("XPTitles") {
+                            continue;
+                        }
+                        for (ei, kv) in s.entries.iter().enumerate() {
+                            if cat == 0 && kv.key.text != "Label" {
                                 continue;
                             }
+                            if !q.is_empty() {
+                                let hit = kv.value.text.to_ascii_lowercase().contains(&q)
+                                    || kv.key.text.to_ascii_lowercase().contains(&q)
+                                    || s.name.text.to_ascii_lowercase().contains(&q);
+                                if !hit {
+                                    continue;
+                                }
+                            }
+                            rows.push((fi, si, ei));
                         }
-                        rows.push((fi, si, ei));
                     }
                 }
+                self.coalesced_cached_rows = rows;
+                self.coalesced_rows_cache_key = want_key;
             }
+            let rows = &self.coalesced_cached_rows;
 
             let ah = ui.available_height().max(200.0);
             let mut dirty_now = false;
@@ -577,6 +600,7 @@ impl RLSwapperGui {
             });
             if dirty_now {
                 self.coalesced_dirty = true;
+                self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
             }
         });
     }

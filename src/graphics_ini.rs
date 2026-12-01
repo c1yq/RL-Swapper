@@ -514,10 +514,31 @@ pub fn compute_graphics_ini_diff_from_text(existing_ini: &str, cfg: &GraphicsIni
     rows
 }
 
+/// Reads an `.ini` file cleanly across UTF-16 LE/BE BOMs and UTF-8 (stripping any leading UTF-8 BOM).
+pub fn read_ini_text_lossy(path: &Path) -> Result<String, String> {
+    let raw = fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    let txt = if raw.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = raw[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else if raw.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = raw[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&raw).into_owned()
+    };
+    Ok(txt.strip_prefix('\u{feff}').unwrap_or(&txt).to_string())
+}
+
 /// Reads the live `TASystemSettings.ini` and computes the diff against `cfg`.
 pub fn compute_graphics_ini_diff(cfg: &GraphicsIniSettings) -> Vec<IniDiffRow> {
     let txt = ta_system_settings_path()
-        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|p| read_ini_text_lossy(&p).ok())
         .unwrap_or_default();
     compute_graphics_ini_diff_from_text(&txt, cfg)
 }
@@ -599,7 +620,7 @@ pub fn read_current_graphics_settings() -> Option<(GraphicsIniSettings, bool, bo
     }
     let read_only = fs::metadata(&p).map(|m| m.permissions().readonly()).unwrap_or(false);
     let has_bak = ta_system_settings_bak_path(&p).is_file();
-    let txt_raw = fs::read_to_string(&p).ok()?;
+    let txt_raw = read_ini_text_lossy(&p).ok()?;
     let txt = txt_raw.strip_prefix('\u{feff}').unwrap_or(&txt_raw);
 
     let mut kv: HashMap<String, String> = HashMap::new();
@@ -726,7 +747,7 @@ pub fn apply_graphics_ini_settings(
         let _ = set_readonly(&bak, false);
     }
     let existing = if ini_path.is_file() {
-        fs::read_to_string(&ini_path)
+        read_ini_text_lossy(&ini_path)
             .map_err(|e| format!("Failed reading existing TASystemSettings.ini (aborted to avoid data loss): {e}"))?
     } else {
         String::new()
@@ -754,8 +775,7 @@ pub fn import_custom_graphics_ini(
     keep_res: bool,
     lock_readonly: bool,
 ) -> Result<String, String> {
-    let incoming_raw = fs::read_to_string(src_ini).map_err(|e| format!("Failed reading {}: {e}", src_ini.display()))?;
-    let incoming = incoming_raw.strip_prefix('\u{feff}').unwrap_or(&incoming_raw).to_string();
+    let incoming = read_ini_text_lossy(src_ini)?;
     if !incoming.to_ascii_lowercase().contains("[systemsettings]") {
         return Err("Selected file does not contain a [SystemSettings] section.".into());
     }
@@ -771,8 +791,8 @@ pub fn import_custom_graphics_ini(
     }
     let mut final_txt = incoming;
     if keep_res && ini_path.is_file() {
-        if let Ok(cur_raw) = fs::read_to_string(&ini_path) {
-            let cur_txt = cur_raw.strip_prefix('\u{feff}').unwrap_or(&cur_raw);
+        if let Ok(cur_txt) = read_ini_text_lossy(&ini_path) {
+            let cur_txt = cur_txt.as_str();
             let mut keep_pairs = Vec::new();
             let mut in_sec = false;
             for line in cur_txt.lines() {
@@ -853,7 +873,7 @@ pub fn is_rl_borderless_enabled() -> Option<bool> {
     if !p.is_file() {
         return None;
     }
-    let txt_raw = fs::read_to_string(&p).ok()?;
+    let txt_raw = read_ini_text_lossy(&p).ok()?;
     parse_borderless_from_ini(&txt_raw)
 }
 
@@ -875,7 +895,7 @@ pub fn set_rl_borderless_mode() -> Result<String, String> {
             .map_err(|e| format!("Failed creating TASystemSettings.ini backup: {e}"))?;
         let _ = set_readonly(&bak, false);
     }
-    let existing = fs::read_to_string(&ini_path)
+    let existing = read_ini_text_lossy(&ini_path)
         .map_err(|e| format!("Failed reading TASystemSettings.ini: {e}"))?;
     if was_readonly {
         set_readonly(&ini_path, false)?;
