@@ -447,6 +447,7 @@ pub(crate) enum WorkerEvent {
         total: Option<u64>,
     },
     UpdateDownloadDone(Result<PathBuf, String>),
+    RlRestartDone(Result<String, String>),
     OperationDone {
         success: bool,
         message: String,

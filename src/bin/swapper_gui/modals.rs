@@ -77,7 +77,7 @@ impl RLSwapperGui {
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                             let can_restore = !self.is_busy
-                                                && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS"));
+                                                && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS" | "WORKSHOP"));
                                             if rui.add_enabled(can_restore, pill_button("Restore", CORAL)).clicked() {
                                                 restore_k = Some((rec.target_pkg.clone(), rec.target_desc.clone()));
                                             }

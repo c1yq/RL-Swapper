@@ -829,17 +829,23 @@ impl RLSwapperGui {
             }
             return;
         }
-        if let Err(e) = ensure_rl_closed_for_write(cdir) {
-            self.status_is_error = true;
-            self.status_text = e;
-            return;
+        if !pkg_name.eq_ignore_ascii_case(WORKSHOP_SAFE_SLOT) {
+            if let Err(e) = ensure_rl_closed_for_write(cdir) {
+                self.status_is_error = true;
+                self.status_text = e;
+                return;
+            }
         }
         let target_p = cdir.join(pkg_name);
         let bak_existed = bak_path_for(&target_p).exists();
         let ok = restore_single_package(&target_p);
         if !ok && bak_existed {
             self.status_is_error = true;
-            self.status_text = format!("Failed restoring {} — make sure Rocket League is closed", display_label);
+            self.status_text = if pkg_name.eq_ignore_ascii_case(WORKSHOP_SAFE_SLOT) && is_rocket_league_running() {
+                "Labs_Underpass_P.upk is in use — return to the Rocket League Main Menu (or close RL) and retry".into()
+            } else {
+                format!("Failed restoring {} — make sure Rocket League is closed", display_label)
+            };
             return;
         }
         clear_rl_texture_cache();
@@ -1273,11 +1279,6 @@ impl RLSwapperGui {
             return;
         }
         let cdir = PathBuf::from(&self.cooked_dir);
-        if let Err(e) = ensure_rl_closed_for_write(&cdir) {
-            self.status_is_error = true;
-            self.status_text = e;
-            return;
-        }
         self.stop_audio_preview();
         self.is_busy = true;
         self.status_is_error = false;

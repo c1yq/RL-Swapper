@@ -62,7 +62,7 @@ pub(crate) use rl_swapper::upk_engine::{
     detect_car_uv_label, discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir,
     get_custom_items_dir, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
-    launch_rocket_league, load_catalog_items, official_paints, repair_cooked_health,
+    load_catalog_items, official_paints, repair_cooked_health, restart_rocket_league,
     restore_single_package, swap_item_packages_with_options, swap_item_packages_with_paint_options,
     CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
     MultiTonePaintOptions, PaintChannelOverride, PaintColorSpec,
@@ -365,6 +365,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) update_dl_progress: Option<(u64, Option<u64>)>,
     pub(crate) update_error: Option<String>,
     pub(crate) rl_running: bool,
+    pub(crate) rl_restarting: bool,
     pub(crate) last_proc_check: Instant,
     pub(crate) dwm_blackout_applied: bool,
     pub(crate) intro_small_icon_hidden: bool,
@@ -741,6 +742,7 @@ impl RLSwapperGui {
             update_dl_progress: None,
             update_error: None,
             rl_running: is_rocket_league_running(),
+            rl_restarting: false,
             last_proc_check: Instant::now(),
             dwm_blackout_applied: false,
             intro_small_icon_hidden: false,
@@ -1254,6 +1256,21 @@ impl eframe::App for RLSwapperGui {
                     }
                     self.refresh_health_report();
                 }
+                WorkerEvent::RlRestartDone(res) => {
+                    self.rl_restarting = false;
+                    self.rl_running = is_rocket_league_running();
+                    self.last_proc_check = Instant::now();
+                    match res {
+                        Ok(msg) => {
+                            self.status_is_error = false;
+                            self.status_text = msg;
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                }
                 WorkerEvent::UpdateCheckDone { manual, res } => {
                     self.update_checking = false;
                     match res {
@@ -1713,39 +1730,43 @@ impl eframe::App for RLSwapperGui {
                         }
                     });
 
-                    if !self.rl_running && cooked_ok {
+                    if cooked_ok {
                         let plat = infer_platform_from_cooked_dir(Path::new(&self.cooked_dir));
+                        let accent = if self.rl_running { LEMON } else { MINT };
+                        let btn_lbl = if self.rl_restarting { "RESTARTING..." } else { "RESTART RL" };
                         let tip = format!(
-                            "Launch Rocket League ({})\nRight-click to toggle Steam -noeac ({})",
+                            "Start or restart Rocket League fast (-nomovie)\nWorks whether RL is open or closed ({})\nRight-click to toggle Steam -noeac ({})",
                             plat.label(),
                             if self.state.steam_no_eac { "ON" } else { "OFF" }
                         );
                         let btn = egui::Button::new(
-                            RichText::new("LAUNCH RL")
+                            RichText::new(btn_lbl)
                                 .font(FontId::monospace(11.2))
-                                .color(MINT)
+                                .color(accent)
                                 .strong(),
                         )
-                        .fill(Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 14))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 120)))
+                        .fill(Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 14))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120)))
                         .rounding(Rounding::ZERO)
                         .min_size(Vec2::new(fw, 28.0));
-                        let lresp = fui.add(btn).on_hover_text(tip);
+                        let lresp = fui.add_enabled(!self.is_busy && !self.rl_restarting, btn).on_hover_text(tip);
                         if lresp.clicked() {
-                            match launch_rocket_league(
-                                Path::new(&self.cooked_dir),
-                                Some(plat),
-                                self.state.steam_no_eac,
-                            ) {
-                                Ok(msg) => {
-                                    self.status_is_error = false;
-                                    self.status_text = msg;
-                                }
-                                Err(e) => {
-                                    self.status_is_error = true;
-                                    self.status_text = e;
-                                }
-                            }
+                            self.rl_restarting = true;
+                            self.status_is_error = false;
+                            self.status_text = if self.rl_running {
+                                "Closing & restarting Rocket League...".into()
+                            } else {
+                                "Launching Rocket League...".into()
+                            };
+                            let cdir = PathBuf::from(&self.cooked_dir);
+                            let no_eac = self.state.steam_no_eac;
+                            self.spawn_op_with_repaint(move |tx| {
+                                let _ = tx.send(WorkerEvent::RlRestartDone(restart_rocket_league(
+                                    &cdir,
+                                    Some(plat),
+                                    no_eac,
+                                )));
+                            });
                         } else if lresp.secondary_clicked() {
                             self.state.steam_no_eac = !self.state.steam_no_eac;
                             self.save_state();
@@ -1753,27 +1774,6 @@ impl eframe::App for RLSwapperGui {
                             self.status_text = format!(
                                 "Steam -noeac launch flag: {}",
                                 if self.state.steam_no_eac { "Enabled" } else { "Disabled" }
-                            );
-                        }
-                    } else if self.rl_running {
-                        let (r, _) = fui.allocate_exact_size(Vec2::new(fw, 28.0), Sense::hover());
-                        if fui.is_rect_visible(r) {
-                            fui.painter().rect_filled(
-                                r,
-                                Rounding::ZERO,
-                                Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 18),
-                            );
-                            fui.painter().rect_stroke(
-                                r,
-                                Rounding::ZERO,
-                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 120)),
-                            );
-                            fui.painter().text(
-                                r.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "RL RUNNING",
-                                FontId::monospace(10.8),
-                                LEMON,
                             );
                         }
                     }
@@ -2614,6 +2614,7 @@ mod tests {
             update_dl_progress: None,
             update_error: None,
             rl_running: false,
+            rl_restarting: false,
             last_proc_check: Instant::now(),
             dwm_blackout_applied: true,
             intro_small_icon_hidden: true,

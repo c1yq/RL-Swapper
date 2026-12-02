@@ -592,8 +592,20 @@ pub fn load_workshop_map_into_underpass(
 
     let missing_deps = scan_upk_external_dependencies(&src_map_path, cooked_dir);
 
-    ensure_pristine_before_swap(&target_path)?;
-    fs::copy(&src_map_path, &target_path).map_err(|e| e.to_string())?;
+    ensure_pristine_before_swap(&target_path).map_err(|e| {
+        if crate::upk_engine::is_rocket_league_running() {
+            "Labs_Underpass_P.upk is currently in use — return to the Rocket League Main Menu and try again.".into()
+        } else {
+            e
+        }
+    })?;
+    fs::copy(&src_map_path, &target_path).map_err(|e| {
+        if crate::upk_engine::is_rocket_league_running() {
+            "Labs_Underpass_P.upk is currently in use — return to the Rocket League Main Menu and try again.".into()
+        } else {
+            e.to_string()
+        }
+    })?;
     clear_rl_texture_cache();
 
     let extra_note = if copied_extras > 0 {

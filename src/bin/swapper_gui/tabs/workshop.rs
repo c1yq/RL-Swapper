@@ -12,11 +12,11 @@ impl RLSwapperGui {
             ui.label(RichText::new("WORKSHOP").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx).cloned() {
-                    if white_cta_button(rui, !self.is_busy && !self.rl_running, "Load in Underpass", 136.0) {
+                    if white_cta_button(rui, !self.is_busy, "Load in Underpass", 136.0) {
                         load_sel = Some(sel);
                     }
                 }
-                if underpass_active && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore Underpass", CORAL)).clicked() {
+                if underpass_active && rui.add_enabled(!self.is_busy, pill_button("Restore Underpass", CORAL)).clicked() {
                     self.restore_target_pkg(WORKSHOP_SAFE_SLOT, "Underpass");
                 }
             });
@@ -515,7 +515,7 @@ impl RLSwapperGui {
                 );
             }
             if let Some(di) = dbl_pick_lib {
-                if !self.is_busy && !self.rl_running {
+                if !self.is_busy {
                     if let Some(entry) = self.workshop_library.get(di).cloned() {
                         load_sel = Some(entry);
                     }

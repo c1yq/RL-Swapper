@@ -1874,7 +1874,124 @@ pub fn infer_platform_from_cooked_dir(cooked_dir: &Path) -> RlPlatform {
     }
 }
 
-/// Launches Rocket League via Epic Games (`Sugar`), Steam (`252950`, with optional `-noeac`), or direct executable.
+/// Terminates running `RocketLeague.exe` process(es) and waits up to `timeout_ms` for file handles to unlock.
+/// Returns `Ok(true)` if at least one running process was closed, or `Ok(false)` if RL was not running.
+pub fn close_rocket_league_and_wait(timeout_ms: u64) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
+        use winapi::um::processthreadsapi::{OpenProcess, TerminateProcess};
+        use winapi::um::tlhelp32::{
+            CreateToolhelp32Snapshot, Process32First, Process32Next, PROCESSENTRY32, TH32CS_SNAPPROCESS,
+        };
+        use winapi::um::winnt::PROCESS_TERMINATE;
+
+        let mut pids: Vec<u32> = Vec::new();
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap != INVALID_HANDLE_VALUE {
+                let mut entry: PROCESSENTRY32 = std::mem::zeroed();
+                entry.dwSize = std::mem::size_of::<PROCESSENTRY32>() as u32;
+                if Process32First(snap, &mut entry) != 0 {
+                    loop {
+                        let name = std::ffi::CStr::from_ptr(entry.szExeFile.as_ptr())
+                            .to_string_lossy()
+                            .to_lowercase();
+                        if name == "rocketleague.exe" {
+                            pids.push(entry.th32ProcessID);
+                        }
+                        if Process32Next(snap, &mut entry) == 0 {
+                            break;
+                        }
+                    }
+                }
+                CloseHandle(snap);
+            }
+        }
+        if pids.is_empty() {
+            return Ok(false);
+        }
+        let mut signaled = false;
+        for pid in pids {
+            unsafe {
+                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !h.is_null() {
+                    if TerminateProcess(h, 0) != 0 {
+                        signaled = true;
+                    }
+                    CloseHandle(h);
+                }
+            }
+        }
+        if !signaled && is_rocket_league_running() {
+            return Err("Could not close RocketLeague.exe (try closing it manually).".into());
+        }
+        let start = std::time::Instant::now();
+        let limit = std::time::Duration::from_millis(timeout_ms.max(250));
+        while is_rocket_league_running() {
+            if start.elapsed() >= limit {
+                return Err("Timed out waiting for RocketLeague.exe to close.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        // Brief grace delay so Epic Games Launcher / Steam registers the process exit before relaunching
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = timeout_ms;
+        Ok(false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open_launch_uri(uri: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use winapi::um::shellapi::ShellExecuteW;
+    use winapi::um::winuser::SW_SHOWNORMAL;
+
+    let op: Vec<u16> = std::ffi::OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(uri).encode_wide().chain(Some(0)).collect();
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        ) as isize
+    };
+    if res <= 32 {
+        return Err(format!("Failed opening launch URI (ShellExecuteW code {})", res));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shell_open_launch_uri(uri: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(uri)
+        .spawn()
+        .map_err(|e| format!("Failed opening launch URI: {e}"))?;
+    Ok(())
+}
+
+/// Builds fast-boot UE3 flags for Rocket League (`-nomovie`, optional `-nosplash` when Splash.bmp is vanilla,
+/// and optional `-noeac`).
+pub fn build_fast_launch_args(cooked_dir: &Path, steam_no_eac: bool) -> Vec<&'static str> {
+    let mut args = vec!["-nomovie"];
+    if !crate::studio_builders::is_splash_swapped(cooked_dir) {
+        args.push("-nosplash");
+    }
+    if steam_no_eac {
+        args.push("-noeac");
+    }
+    args
+}
+
+/// Launches Rocket League via Epic Games (`Sugar`), Steam (`252950`, with fast-boot flags), or direct executable.
 pub fn launch_rocket_league(
     cooked_dir: &Path,
     override_platform: Option<RlPlatform>,
@@ -1883,32 +2000,22 @@ pub fn launch_rocket_league(
     if is_rocket_league_running() {
         return Err("Rocket League is already running.".into());
     }
-    clear_rl_texture_cache();
     let plat = override_platform.unwrap_or_else(|| infer_platform_from_cooked_dir(cooked_dir));
 
     match plat {
         RlPlatform::Steam => {
-            let uri = if steam_no_eac {
-                "steam://rungameid/252950//-noeac"
-            } else {
-                "steam://rungameid/252950"
-            };
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", uri])
-                .spawn()
-                .map_err(|e| format!("Failed launching Steam URI: {e}"))?;
+            let args = build_fast_launch_args(cooked_dir, steam_no_eac).join(" ");
+            let uri = format!("steam://rungameid/252950//{}", args);
+            shell_open_launch_uri(&uri).map_err(|e| format!("Failed launching Steam URI: {e}"))?;
             Ok(if steam_no_eac {
-                "Launching Rocket League via Steam (-noeac)...".into()
+                "Launching Rocket League via Steam (fast boot, -noeac)...".into()
             } else {
-                "Launching Rocket League via Steam...".into()
+                "Launching Rocket League via Steam (fast boot)...".into()
             })
         }
         RlPlatform::Epic => {
-            let uri = "com.epicgames.launcher://apps/Sugar?action=launch&silent=true";
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", uri])
-                .spawn()
-                .map_err(|e| format!("Failed launching Epic Games URI: {e}"))?;
+            let uri = "com.epicgames.launcher://apps/9773aa1aa54f4f7b80e44bef04986cea%3A530145df28a24424923f5828cc9031a1%3ASugar?action=launch&silent=true";
+            shell_open_launch_uri(uri).map_err(|e| format!("Failed launching Epic Games URI: {e}"))?;
             Ok("Launching Rocket League via Epic Games...".into())
         }
         RlPlatform::Manual => {
@@ -1921,13 +2028,26 @@ pub fn launch_rocket_league(
                 return Err(format!("RocketLeague.exe not found at {}", exe.display()));
             }
             let mut cmd = std::process::Command::new(&exe);
-            if steam_no_eac {
-                cmd.arg("-noeac");
-            }
+            cmd.args(build_fast_launch_args(cooked_dir, steam_no_eac));
             cmd.spawn().map_err(|e| format!("Failed starting RocketLeague.exe: {e}"))?;
-            Ok("Launched RocketLeague.exe".into())
+            Ok("Launched RocketLeague.exe (fast boot)".into())
         }
     }
+}
+
+/// Closes Rocket League if it is currently running and immediately relaunches it with fast-boot flags.
+pub fn restart_rocket_league(
+    cooked_dir: &Path,
+    override_platform: Option<RlPlatform>,
+    steam_no_eac: bool,
+) -> Result<String, String> {
+    let was_running = close_rocket_league_and_wait(4000)?;
+    let msg = launch_rocket_league(cooked_dir, override_platform, steam_no_eac)?;
+    Ok(if was_running {
+        format!("Closed RL — {}", msg)
+    } else {
+        msg
+    })
 }
 
 #[cfg(test)]
@@ -1954,6 +2074,25 @@ mod health_tests {
         assert!(rep.bak_filenames.iter().any(|s| s == "VO_ScoreGoal.bnk"));
         assert!(rep.bak_filenames.iter().any(|s| s == "Coalesced_INT.bin"));
         assert!(rep.bak_filenames.iter().any(|s| s == "Splash.bmp"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_fast_launch_args_respects_custom_splash_and_noeac() {
+        let root = std::env::temp_dir().join("rl_test_fast_launch_args");
+        let _ = fs::remove_dir_all(&root);
+        let cooked = root.join("TAGame").join("CookedPCConsole");
+        let splash = root.join("TAGame").join("Splash").join("PCConsole");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::create_dir_all(&splash).unwrap();
+
+        assert_eq!(build_fast_launch_args(&cooked, false), vec!["-nomovie", "-nosplash"]);
+        assert_eq!(build_fast_launch_args(&cooked, true), vec!["-nomovie", "-nosplash", "-noeac"]);
+
+        fs::write(splash.join("Splash.bmp.bak"), b"orig").unwrap();
+        assert_eq!(build_fast_launch_args(&cooked, false), vec!["-nomovie"]);
+        assert_eq!(build_fast_launch_args(&cooked, true), vec!["-nomovie", "-noeac"]);
 
         let _ = fs::remove_dir_all(&root);
     }
