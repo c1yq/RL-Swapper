@@ -1,0 +1,324 @@
+//! Rocket League Replay Browser, Renamer, Backup & Exporter (`TAGame\DemosEpic` / `Demos`).
+
+use crate::*;
+
+impl RLSwapperGui {
+    pub(crate) fn ensure_replays_loaded(&mut self) {
+        if self.replays_dirty {
+            self.replays_cache = list_all_replays();
+            self.replays_dirty = false;
+            self.replays_selected_idx = 0;
+            self.replays_confirm_delete = None;
+            self.replays_rename_path = None;
+        }
+    }
+
+    pub(crate) fn render_replays_tab(&mut self, ui: &mut egui::Ui) {
+        self.ensure_replays_loaded();
+
+        let q = self.replays_search.trim().to_ascii_lowercase();
+        let filtered_idxs: Vec<usize> = self
+            .replays_cache
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                q.is_empty()
+                    || r.replay_name.to_ascii_lowercase().contains(&q)
+                    || r.friendly_map.to_ascii_lowercase().contains(&q)
+                    || r.player_name.to_ascii_lowercase().contains(&q)
+                    || r.date_str.to_ascii_lowercase().contains(&q)
+                    || r.filename.to_ascii_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        if self.replays_selected_idx >= filtered_idxs.len() {
+            self.replays_selected_idx = 0;
+        }
+        let selected = filtered_idxs
+            .get(self.replays_selected_idx)
+            .and_then(|&ri| self.replays_cache.get(ri))
+            .cloned();
+
+        if let Some(ref sel) = selected {
+            if self.replays_rename_path.as_ref() != Some(&sel.path) {
+                self.replays_rename_path = Some(sel.path.clone());
+                self.replays_rename_buf = sel.replay_name.clone();
+                self.replays_confirm_delete = None;
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("REPLAYS").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("{} SAVED MATCH REPLAY(S)", self.replays_cache.len()))
+                    .font(FontId::monospace(9.4))
+                    .color(TEXT_MUTED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                if rui.add(pill_button("Refresh", TEXT_SECONDARY)).clicked() {
+                    self.replays_dirty = true;
+                    self.ensure_replays_loaded();
+                }
+                if rui
+                    .add_enabled(!self.replays_cache.is_empty(), pill_button("Backup All to Hub", MINT))
+                    .clicked()
+                {
+                    match backup_all_replays_to_hub() {
+                        Ok((cnt, dir)) => {
+                            self.status_is_error = false;
+                            self.status_text = format!("Backed up {} replay(s) to {}", cnt, dir.display());
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                }
+                if rui.add(pill_button("Open Folder", TEXT_SECONDARY)).clicked() {
+                    if let Some((_, dir)) = discover_replay_dirs().into_iter().next() {
+                        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                    }
+                }
+            });
+        });
+        ui.add_space(10.0);
+
+        surface_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let mut pick_pos = None;
+            let sel_pos = self.replays_selected_idx;
+            let list_h = (ui.available_height() - 62.0).clamp(180.0, 500.0);
+
+            ui.columns(2, |cols| {
+                cols[0].vertical(|ui| {
+                    search_line(ui, &mut self.replays_search, "Search name, arena, player, date...");
+                    ui.add_space(6.0);
+                    list_frame().show(ui, |lui| {
+                        if filtered_idxs.is_empty() {
+                            lui.set_min_size(Vec2::new(lui.available_width(), list_h));
+                            paint_empty_preview(
+                                lui,
+                                Vec2::new(lui.available_width(), list_h),
+                                "No Replays Found",
+                                "DemosEpic / Demos has no matching .replay files",
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("replays_list_scroll")
+                                .max_height(list_h)
+                                .show_rows(lui, 44.0, filtered_idxs.len(), |sui, range| {
+                                    for pos in range {
+                                        let ri = filtered_idxs[pos];
+                                        let r = &self.replays_cache[ri];
+                                        let is_sel = sel_pos == pos;
+                                        let avail_w = sui.available_width().max(120.0);
+                                        let (rect, resp) = sui.allocate_exact_size(Vec2::new(avail_w, 40.0), Sense::click());
+                                        if resp.hovered() {
+                                            sui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if resp.clicked() {
+                                            pick_pos = Some(pos);
+                                        }
+                                        if sui.is_rect_visible(rect) {
+                                            if is_sel {
+                                                sui.painter().rect_filled(rect, Rounding::ZERO, BG_SELECTED);
+                                                sui.painter().rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_ACTIVE));
+                                            } else if resp.hovered() {
+                                                sui.painter().rect_filled(rect, Rounding::ZERO, BG_HOVER);
+                                            }
+                                            let inner = rect.shrink2(Vec2::new(8.0, 4.0));
+                                            let mut rui = sui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::LEFT)));
+                                            let title = if r.replay_name.is_empty() {
+                                                format!("{} ({}-{})", r.friendly_map, r.team0_score, r.team1_score)
+                                            } else {
+                                                format!("{} ({}-{})", r.replay_name, r.team0_score, r.team1_score)
+                                            };
+                                            rui.horizontal(|hui| {
+                                                status_badge(hui, &r.platform, if r.platform == "Epic" { MINT } else { TEXT_SECONDARY }, true);
+                                                hui.add(
+                                                    egui::Label::new(RichText::new(title).font(FontId::monospace(11.0)).color(TEXT_PRIMARY).strong())
+                                                        .truncate()
+                                                        .selectable(false),
+                                                );
+                                            });
+                                            let sub = format!("{} · {} · {:.1} MB", r.friendly_map, r.date_str, (r.size_bytes as f64) / 1_048_576.0);
+                                            rui.add(
+                                                egui::Label::new(RichText::new(sub).font(FontId::monospace(9.6)).color(TEXT_MUTED))
+                                                    .truncate()
+                                                    .selectable(false),
+                                            );
+                                        }
+                                    }
+                                });
+                        }
+                    });
+                });
+
+                cols[1].vertical(|ui| {
+                    if let Some(ref r) = selected {
+                        well_frame().show(ui, |wui| {
+                            wui.set_min_width(wui.available_width());
+                            let disp_title = if r.replay_name.is_empty() { r.friendly_map.as_str() } else { r.replay_name.as_str() };
+                            wui.horizontal(|hui| {
+                                hui.add(egui::Label::new(RichText::new(disp_title).font(FontId::monospace(13.0)).color(TEXT_PRIMARY).strong()).truncate());
+                                hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                    status_badge(
+                                        rui,
+                                        if r.crc_valid { "CRC OK" } else { "CRC BAD" },
+                                        if r.crc_valid { MINT } else { CORAL },
+                                        r.crc_valid,
+                                    );
+                                });
+                            });
+                            wui.add_space(6.0);
+                            let mode_lbl = match (r.team_size, r.match_type.as_str()) {
+                                (ts, mt) if ts > 0 && !mt.is_empty() => format!("{}v{} {}", ts, ts, mt),
+                                (_, mt) if !mt.is_empty() => mt.to_string(),
+                                _ => "Match".into(),
+                            };
+                            wui.label(
+                                RichText::new(format!(
+                                    "Arena: {}   ·   Mode: {}   ·   Score: {} - {}   ·   Length: {}",
+                                    r.friendly_map,
+                                    mode_lbl,
+                                    r.team0_score,
+                                    r.team1_score,
+                                    format_duration_short(r.total_seconds)
+                                ))
+                                .font(FontId::monospace(10.2))
+                                .color(TEXT_SECONDARY),
+                            );
+                            wui.label(
+                                RichText::new(format!("Recorded: {}   ·   Player: {}   ·   File: {}", r.date_str, r.player_name, r.filename))
+                                    .font(FontId::monospace(9.8))
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                        ui.add_space(8.0);
+
+                        well_frame().show(ui, |wui| {
+                            wui.set_min_width(wui.available_width());
+                            wui.label(RichText::new("RENAME IN-GAME REPLAY").font(FontId::monospace(10.0)).color(TEXT_MUTED));
+                            wui.add_space(4.0);
+                            wui.horizontal(|hui| {
+                                let rw = (hui.available_width() - 104.0).max(120.0);
+                                hui.add(
+                                    egui::TextEdit::singleline(&mut self.replays_rename_buf)
+                                        .desired_width(rw)
+                                        .hint_text("Enter replay name...")
+                                        .font(FontId::monospace(11.0)),
+                                );
+                                if hui.add(pill_button("Save Name", MINT)).clicked() {
+                                    match rename_replay_in_place(&r.path, &self.replays_rename_buf) {
+                                        Ok(()) => {
+                                            self.status_is_error = false;
+                                            self.status_text = format!("Renamed replay & updated CRC-32");
+                                            self.replays_dirty = true;
+                                        }
+                                        Err(e) => {
+                                            self.status_is_error = true;
+                                            self.status_text = e;
+                                        }
+                                    }
+                                }
+                            });
+                            wui.add_space(6.0);
+                            wui.horizontal_wrapped(|hui| {
+                                if hui.add(pill_button("Export .replay...", TEXT_PRIMARY)).clicked() {
+                                    let default_nm = if r.replay_name.is_empty() {
+                                        r.filename.clone()
+                                    } else {
+                                        format!("{}.replay", sanitize_folder_label(&r.replay_name))
+                                    };
+                                    if let Some(dest) = rfd::FileDialog::new()
+                                        .set_file_name(&default_nm)
+                                        .add_filter("Rocket League Replay", &["replay"])
+                                        .save_file()
+                                    {
+                                        match export_replay_copy(&r.path, &dest) {
+                                            Ok(()) => {
+                                                self.status_is_error = false;
+                                                self.status_text = format!("Exported replay to {}", dest.display());
+                                            }
+                                            Err(e) => {
+                                                self.status_is_error = true;
+                                                self.status_text = e;
+                                            }
+                                        }
+                                    }
+                                }
+                                let confirm_del = self.replays_confirm_delete.as_ref() == Some(&r.path);
+                                let del_lbl = if confirm_del { "Confirm Delete?" } else { "Delete Replay" };
+                                if hui.add(pill_button(del_lbl, CORAL)).clicked() {
+                                    if confirm_del {
+                                        match fs::remove_file(&r.path) {
+                                            Ok(()) => {
+                                                self.status_is_error = false;
+                                                self.status_text = format!("Deleted {}", r.filename);
+                                                self.replays_dirty = true;
+                                            }
+                                            Err(e) => {
+                                                self.status_is_error = true;
+                                                self.status_text = format!("Delete failed: {e}");
+                                            }
+                                        }
+                                        self.replays_confirm_delete = None;
+                                    } else {
+                                        self.replays_confirm_delete = Some(r.path.clone());
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+
+                        well_frame().show(ui, |wui| {
+                            wui.set_min_width(wui.available_width());
+                            wui.label(
+                                RichText::new(format!("GOALS TIMELINE ({})", r.goals.len()))
+                                    .font(FontId::monospace(10.0))
+                                    .color(TEXT_MUTED),
+                            );
+                            wui.add_space(4.0);
+                            if r.goals.is_empty() {
+                                wui.label(RichText::new("No goals recorded in header").font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                            } else {
+                                let gh = (wui.available_height() - 18.0).clamp(80.0, 220.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("replay_goals_scroll")
+                                    .max_height(gh)
+                                    .show(wui, |sui| {
+                                        for (gi, g) in r.goals.iter().enumerate() {
+                                            let sec = (g.frame as f32 / 30.0).max(0.0);
+                                            let t_col = if g.team == 0 { MINT } else { CORAL };
+                                            sui.horizontal(|hui| {
+                                                status_badge(hui, if g.team == 0 { "BLUE" } else { "ORNG" }, t_col, true);
+                                                hui.label(
+                                                    RichText::new(format!("#{}  {}  @ {}", gi + 1, g.player_name, format_duration_short(sec)))
+                                                        .font(FontId::monospace(10.5))
+                                                        .color(TEXT_PRIMARY),
+                                                );
+                                            });
+                                        }
+                                    });
+                            }
+                        });
+                    } else {
+                        paint_empty_preview(
+                            ui,
+                            Vec2::new(ui.available_width(), list_h),
+                            "Select a Replay",
+                            "Pick a .replay file on the left to inspect, rename, or export",
+                        );
+                    }
+                });
+            });
+
+            if let Some(pos) = pick_pos {
+                self.replays_selected_idx = pos;
+                self.replays_confirm_delete = None;
+            }
+        });
+    }
+}

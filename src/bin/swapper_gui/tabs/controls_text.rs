@@ -367,32 +367,78 @@ impl RLSwapperGui {
                         self.is_busy = true;
                         let cdir = PathBuf::from(&self.cooked_dir);
                         let fname = cur_file.clone();
-                        self.spawn_op_with_repaint(move |tx| match save_coalesced_to_cooked(&cdir, &fname, &arc_cl) {
-                            Ok(msg) => {
-                                let rec = ActiveSwapRecord {
-                                    target_pkg: fname.clone(),
-                                    donor_desc: "Custom Game Text".into(),
-                                    target_desc: fname,
-                                    kind: "TEXT".into(),
-                                    slot: "Localization".into(),
-                                    ..Default::default()
+                        self.spawn_op_with_repaint(move |tx| {
+                            // Compare against vanilla backup (if present) so we record exact changed text overrides for .rlpack export
+                            let overrides = {
+                                let bak = bak_path_for(&cdir.join(&fname));
+                                let base_res = if bak.is_file() {
+                                    fs::read(&bak).map_err(|e| e.to_string()).and_then(|b| parse_coalesced_bytes(&b))
+                                } else {
+                                    load_coalesced_from_cooked(&cdir, &fname)
                                 };
-                                let _ = tx.send(WorkerEvent::OperationDone {
-                                    success: true,
-                                    message: msg,
-                                    swapped_pkgs: vec![rec],
-                                    cleared_pkgs: vec![],
-                                    studio_delta: None,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx.send(WorkerEvent::OperationDone {
-                                    success: false,
-                                    message: e,
-                                    swapped_pkgs: vec![],
-                                    cleared_pkgs: vec![],
-                                    studio_delta: None,
-                                });
+                                let mut diffs = Vec::new();
+                                if let Ok(base_arc) = base_res {
+                                    for f in &arc_cl.files {
+                                        let stem = coalesced_file_stem(&f.filename.text);
+                                        if let Some(bf) = base_arc.files.iter().find(|bf| bf.filename.text.eq_ignore_ascii_case(&f.filename.text)) {
+                                            for s in &f.sections {
+                                                if let Some(bs) = bf.sections.iter().find(|bs| bs.name.text.eq_ignore_ascii_case(&s.name.text)) {
+                                                    for kv in &s.entries {
+                                                        let changed = bs
+                                                            .entries
+                                                            .iter()
+                                                            .find(|bkv| bkv.key.text == kv.key.text)
+                                                            .map_or(false, |bkv| bkv.value.text != kv.value.text);
+                                                        if changed {
+                                                            diffs.push(TextOverrideEntry {
+                                                                file_stem: stem.to_string(),
+                                                                section: s.name.text.clone(),
+                                                                key: kv.key.text.clone(),
+                                                                value: kv.value.text.clone(),
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                diffs
+                            };
+                            match save_coalesced_to_cooked(&cdir, &fname, &arc_cl) {
+                                Ok(msg) => {
+                                    let rec = ActiveSwapRecord {
+                                        target_pkg: fname.clone(),
+                                        donor_desc: "Custom Game Text".into(),
+                                        target_desc: fname.clone(),
+                                        kind: "TEXT".into(),
+                                        slot: "Localization".into(),
+                                        ..Default::default()
+                                    };
+                                    let mut sd = StudioStateDelta::default();
+                                    if !overrides.is_empty() {
+                                        sd.text_edits = Some(ActiveTextEditsRef {
+                                            target_bin: fname,
+                                            overrides,
+                                        });
+                                    }
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: true,
+                                        message: msg,
+                                        swapped_pkgs: vec![rec],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: Some(sd),
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: false,
+                                        message: e,
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                }
                             }
                         });
                     }

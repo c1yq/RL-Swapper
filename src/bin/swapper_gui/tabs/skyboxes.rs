@@ -1,0 +1,332 @@
+//! Custom Arena Skybox Studio (Procedural Night/Space/Sunset skies & custom panoramas).
+
+use crate::*;
+
+impl RLSwapperGui {
+    pub(crate) fn render_skyboxes_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.sky_custom_img.is_none() {
+            let preset_nm = SKY_PRESETS.get(self.sky_preset_idx).copied().unwrap_or(SKY_PRESETS[0]);
+            self.sky_custom_img = Some(generate_procedural_sky(preset_nm, 1024, 512));
+            self.sky_label = preset_nm.into();
+            self.sky_preview_dirty = true;
+        }
+        if self.sky_arenas.is_empty() && self.cooked_dir_exists {
+            self.sky_arenas = list_sky_arenas(Path::new(&self.cooked_dir));
+        }
+
+        let q = self.sky_search.trim().to_ascii_lowercase();
+        let filtered_idxs: Vec<usize> = self
+            .sky_arenas
+            .iter()
+            .enumerate()
+            .filter(|(_, (title, pkg))| {
+                q.is_empty()
+                    || title.to_ascii_lowercase().contains(&q)
+                    || pkg.to_ascii_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if self.sky_selected_idx >= filtered_idxs.len() {
+            self.sky_selected_idx = 0;
+        }
+        let sel_arena = filtered_idxs
+            .get(self.sky_selected_idx)
+            .and_then(|&ri| self.sky_arenas.get(ri))
+            .cloned();
+
+        let mut trigger_single: Option<(String, String)> = None;
+        let mut trigger_batch = false;
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("ARENA SKYBOXES")
+                    .font(FontId::monospace(16.0))
+                    .color(TEXT_PRIMARY)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("NIGHT / SPACE / CUSTOM PANORAMA SKIES")
+                    .font(FontId::monospace(9.4))
+                    .color(TEXT_MUTED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                let can_edit = !self.is_busy && !self.rl_running && self.sky_custom_img.is_some();
+                if white_cta_button(rui, can_edit && sel_arena.is_some(), "Apply Arena", 118.0) {
+                    trigger_single = sel_arena.clone();
+                }
+                if rui
+                    .add_enabled(can_edit && !self.sky_arenas.is_empty(), pill_button("Apply All Arenas", MINT))
+                    .clicked()
+                {
+                    trigger_batch = true;
+                }
+                if let Some((ref title, ref pkg)) = sel_arena {
+                    if self.is_pkg_swapped(pkg)
+                        && rui
+                            .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL))
+                            .clicked()
+                    {
+                        self.restore_target_pkg(pkg, title);
+                    }
+                }
+            });
+        });
+        ui.add_space(10.0);
+
+        if self.sky_preview_dirty || self.sky_preview_tex.is_none() {
+            if let Some(ref im) = self.sky_custom_img {
+                let mut prev = image::DynamicImage::ImageRgba8(im.clone())
+                    .resize_exact(512, 256, FilterType::Triangle)
+                    .to_rgba8();
+                let b = self.sky_brightness.clamp(0.2, 2.5);
+                if (b - 1.0).abs() > 0.01 {
+                    for px in prev.pixels_mut() {
+                        px.0[0] = ((px.0[0] as f32) * b).clamp(0.0, 255.0) as u8;
+                        px.0[1] = ((px.0[1] as f32) * b).clamp(0.0, 255.0) as u8;
+                        px.0[2] = ((px.0[2] as f32) * b).clamp(0.0, 255.0) as u8;
+                    }
+                }
+                self.sky_preview_tex = Some(ctx.load_texture("sky_studio_prev", rgba_to_egui_image(&prev), TextureOptions::LINEAR));
+            }
+            self.sky_preview_dirty = false;
+        }
+
+        surface_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|hui| {
+                for (i, &p) in SKY_PRESETS.iter().enumerate() {
+                    let sel = self.sky_preset_idx == i && self.sky_label == p;
+                    if segmented_btn(hui, sel, p) {
+                        self.sky_preset_idx = i;
+                        self.sky_custom_img = Some(generate_procedural_sky(p, 1024, 512));
+                        self.sky_label = p.into();
+                        self.sky_preview_dirty = true;
+                    }
+                }
+                if hui.add(pill_button("Choose Image...", TEXT_PRIMARY)).clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Sky Panorama", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                    {
+                        if let Ok(im) = image::open(&p) {
+                            let rgba = im.to_rgba8();
+                            let lbl = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Custom Sky").to_string();
+                            let _ = save_custom_image_to_library("Skies", &lbl, &rgba);
+                            self.saved_skies_at = None;
+                            self.sky_custom_img = Some(rgba);
+                            self.sky_label = lbl;
+                            self.sky_preview_dirty = true;
+                        }
+                    }
+                }
+                if self.saved_skies_at.map_or(true, |t| t.elapsed() > Duration::from_secs(3)) {
+                    self.saved_skies_cache = list_saved_custom_images("Skies");
+                    self.saved_skies_at = Some(Instant::now());
+                }
+                if !self.saved_skies_cache.is_empty() {
+                    let mut picked: Option<(String, PathBuf)> = None;
+                    egui::ComboBox::from_id_salt("saved_skies_dd")
+                        .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
+                        .width(110.0)
+                        .show_ui(hui, |dui| {
+                            for (nm, p) in &self.saved_skies_cache {
+                                if dui.selectable_label(false, nm).clicked() {
+                                    picked = Some((nm.clone(), p.clone()));
+                                }
+                            }
+                        });
+                    if let Some((nm, p)) = picked {
+                        if let Ok(im) = image::open(&p) {
+                            self.sky_custom_img = Some(im.to_rgba8());
+                            self.sky_label = nm;
+                            self.sky_preview_dirty = true;
+                        }
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            let mut pick_arena = None;
+            let active_swaps = &self.state.active_swaps;
+            let health_bak_set = &self.health_bak_set;
+            let sel_idx = self.sky_selected_idx;
+
+            ui.columns(2, |cols| {
+                cols[0].vertical(|ui| {
+                    well_frame().show(ui, |wui| {
+                        wui.set_min_width(wui.available_width());
+                        if let Some(ref tex) = self.sky_preview_tex {
+                            let w = wui.available_width().clamp(200.0, 440.0);
+                            wui.image((tex.id(), Vec2::new(w, w * 0.5)));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    well_frame().show(ui, |wui| {
+                        wui.set_min_width(wui.available_width());
+                        wui.horizontal(|hui| {
+                            hui.label(RichText::new("Brightness").font(FontId::monospace(10.4)).color(TEXT_SECONDARY));
+                            if hui
+                                .add(egui::Slider::new(&mut self.sky_brightness, 0.30..=2.00).fixed_decimals(2))
+                                .changed()
+                            {
+                                self.sky_preview_dirty = true;
+                            }
+                        });
+                        wui.add_space(4.0);
+                        minimal_switch(wui, &mut self.sky_hide_clouds, "Hide Arena Clouds & Haze");
+                    });
+                });
+
+                cols[1].vertical(|ui| {
+                    ui.horizontal(|hui| {
+                        hui.label(RichText::new("TARGET ARENAS").font(FontId::monospace(10.8)).color(TEXT_PRIMARY).strong());
+                        hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                            rui.label(
+                                RichText::new(format!("{} arenas", filtered_idxs.len()))
+                                    .font(FontId::monospace(9.8))
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+                    search_line(ui, &mut self.sky_search, "Search arena name...");
+                    ui.add_space(6.0);
+                    let list_h = (ui.available_height() - 18.0).clamp(160.0, 440.0);
+                    list_frame().show(ui, |lui| {
+                        if filtered_idxs.is_empty() {
+                            lui.set_min_size(Vec2::new(lui.available_width(), list_h));
+                            paint_empty_preview(lui, Vec2::new(lui.available_width(), list_h), "No Arenas Found", "Set CookedPCConsole dir");
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("sky_arenas_scroll")
+                                .max_height(list_h)
+                                .show_rows(lui, 28.0, filtered_idxs.len(), |sui, range| {
+                                    for pos in range {
+                                        let ri = filtered_idxs[pos];
+                                        let (ref title, ref pkg) = self.sky_arenas[ri];
+                                        let swapped = is_pkg_swapped_cached(pkg, active_swaps, health_bak_set);
+                                        let tag = if swapped { Some(("Sky", MINT)) } else { None };
+                                        if minimal_row(sui, sel_idx == pos, 26.0, None, 0.0, title, tag) {
+                                            pick_arena = Some(pos);
+                                        }
+                                    }
+                                });
+                        }
+                    });
+                });
+            });
+
+            if let Some(pos) = pick_arena {
+                self.sky_selected_idx = pos;
+            }
+        });
+
+        if let Some((title, pkg)) = trigger_single {
+            if let Some(img) = self.sky_custom_img.clone() {
+                self.is_busy = true;
+                self.status_is_error = false;
+                self.status_text = format!("Injecting '{}' into {}...", self.sky_label, title);
+                let cdir = PathBuf::from(&self.cooked_dir);
+                let lbl = self.sky_label.clone();
+                let bright = self.sky_brightness;
+                let hide = self.sky_hide_clouds;
+                self.spawn_op_with_repaint(move |tx| match inject_custom_sky_into_arena(&cdir, &pkg, &img, bright, hide) {
+                    Ok(msg) => {
+                        let rec = ActiveSwapRecord {
+                            target_pkg: pkg.clone(),
+                            donor_desc: lbl.clone(),
+                            target_desc: title.clone(),
+                            kind: "SKY".into(),
+                            slot: "Arena Skybox".into(),
+                            ..Default::default()
+                        };
+                        let mut sd = StudioStateDelta::default();
+                        if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
+                            sd.sky = Some(ActiveCustomSkyRef {
+                                label: lbl,
+                                target_pkgs: vec![(title, pkg)],
+                                image_file: f,
+                                brightness: bright,
+                                hide_clouds: hide,
+                            });
+                        }
+                        let _ = tx.send(WorkerEvent::OperationDone {
+                            success: true,
+                            message: msg,
+                            swapped_pkgs: vec![rec],
+                            cleared_pkgs: vec![],
+                            studio_delta: Some(sd),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::OperationDone {
+                            success: false,
+                            message: e,
+                            swapped_pkgs: vec![],
+                            cleared_pkgs: vec![],
+                            studio_delta: None,
+                        });
+                    }
+                });
+            }
+        } else if trigger_batch {
+            if let Some(img) = self.sky_custom_img.clone() {
+                let arenas = self.sky_arenas.clone();
+                self.is_busy = true;
+                self.status_is_error = false;
+                self.status_text = format!("Applying '{}' across {} arenas...", self.sky_label, arenas.len());
+                let cdir = PathBuf::from(&self.cooked_dir);
+                let lbl = self.sky_label.clone();
+                let bright = self.sky_brightness;
+                let hide = self.sky_hide_clouds;
+                self.spawn_op_with_repaint(move |tx| match inject_custom_sky_batch(&cdir, &arenas, &img, bright, hide, |_, _, _| {}) {
+                    Ok((succ, skips)) => {
+                        let recs: Vec<ActiveSwapRecord> = succ
+                            .iter()
+                            .map(|(title, pkg)| ActiveSwapRecord {
+                                target_pkg: pkg.clone(),
+                                donor_desc: lbl.clone(),
+                                target_desc: title.clone(),
+                                kind: "SKY".into(),
+                                slot: "Arena Skybox".into(),
+                                ..Default::default()
+                            })
+                            .collect();
+                        let mut sd = StudioStateDelta::default();
+                        if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
+                            sd.sky = Some(ActiveCustomSkyRef {
+                                label: lbl,
+                                target_pkgs: succ.clone(),
+                                image_file: f,
+                                brightness: bright,
+                                hide_clouds: hide,
+                            });
+                        }
+                        let msg = if skips.is_empty() {
+                            format!("Applied custom sky to {} arena(s)", recs.len())
+                        } else {
+                            format!("Applied sky to {} arena(s) ({} skipped)", recs.len(), skips.len())
+                        };
+                        let _ = tx.send(WorkerEvent::OperationDone {
+                            success: !recs.is_empty(),
+                            message: msg,
+                            swapped_pkgs: recs,
+                            cleared_pkgs: vec![],
+                            studio_delta: Some(sd),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::OperationDone {
+                            success: false,
+                            message: e,
+                            swapped_pkgs: vec![],
+                            cleared_pkgs: vec![],
+                            studio_delta: None,
+                        });
+                    }
+                });
+            }
+        }
+    }
+}

@@ -4,6 +4,7 @@
 //! inside `Documents\My Games\Rocket League\TAGame\Config\TAInput.ini` while backing up the
 //! original `.ini` to `TAInput.ini.swapper-bak` and preserving all custom keybindings verbatim.
 
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +75,8 @@ impl InputPresetId {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct InputIniSettings {
     pub preset_label: String,
     pub gamepad_deadzone: f32,

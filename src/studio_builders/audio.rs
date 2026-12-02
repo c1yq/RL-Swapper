@@ -1279,6 +1279,80 @@ pub fn encode_pcm_to_wwise_wem(pcm: &DecodedPcmAudio) -> Vec<u8> {
     out
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct CustomAudioEditParams {
+    pub trim_start_secs: f32,
+    pub trim_end_secs: f32,
+    pub gain_db: f32,
+    pub fade_out_secs: f32,
+}
+
+impl Default for CustomAudioEditParams {
+    fn default() -> Self {
+        Self {
+            trim_start_secs: 0.0,
+            trim_end_secs: 0.0,
+            gain_db: 0.0,
+            fade_out_secs: 0.0,
+        }
+    }
+}
+
+impl CustomAudioEditParams {
+    pub fn is_identity(&self, raw_duration: f32) -> bool {
+        let trim_start_zero = self.trim_start_secs <= 0.01;
+        let trim_end_full = self.trim_end_secs <= 0.0 || (self.trim_end_secs + 0.02 >= raw_duration);
+        let gain_unity = self.gain_db.abs() < 0.05;
+        let no_fade = self.fade_out_secs <= 0.01;
+        trim_start_zero && trim_end_full && gain_unity && no_fade
+    }
+}
+
+/// Applies start/end trim, gain (dB), and linear trailing fade-out to decoded PCM audio.
+pub fn process_pcm_with_edits(pcm: &DecodedPcmAudio, params: &CustomAudioEditParams) -> DecodedPcmAudio {
+    let ch = pcm.channels.max(1) as usize;
+    let total_frames = pcm.samples_i16.len() / ch;
+    if total_frames == 0 {
+        return pcm.clone();
+    }
+    let sr = pcm.sample_rate.max(1) as f32;
+    let start_f = ((params.trim_start_secs.max(0.0) * sr).round() as usize).min(total_frames.saturating_sub(1));
+    let raw_end_f = if params.trim_end_secs > params.trim_start_secs + 0.02 {
+        (params.trim_end_secs * sr).round() as usize
+    } else {
+        total_frames
+    };
+    let end_f = raw_end_f.clamp(start_f + 1, total_frames);
+    let out_frames = end_f - start_f;
+
+    let gain_lin = 10.0f32.powf(params.gain_db.clamp(-24.0, 18.0) / 20.0);
+    let fade_frames = ((params.fade_out_secs.max(0.0) * sr).round() as usize).min(out_frames);
+    let fade_start = out_frames.saturating_sub(fade_frames);
+
+    let mut out_samples = Vec::with_capacity(out_frames * ch);
+    for f in 0..out_frames {
+        let fade_mul = if fade_frames > 0 && f >= fade_start {
+            let rem = out_frames - f;
+            (rem as f32) / (fade_frames as f32)
+        } else {
+            1.0
+        };
+        let scale = gain_lin * fade_mul;
+        let base = (start_f + f) * ch;
+        for c in 0..ch {
+            let s = (pcm.samples_i16[base + c] as f32) * scale;
+            out_samples.push(s.clamp(-32768.0, 32767.0).round() as i16);
+        }
+    }
+    let duration_secs = out_frames as f32 / sr;
+    DecodedPcmAudio {
+        sample_rate: pcm.sample_rate,
+        channels: pcm.channels,
+        samples_i16: out_samples,
+        duration_secs,
+    }
+}
+
 /// Injects a user's custom audio file (`.wav`, `.mp3`, `.ogg`, `.flac`, or `.wem`) into `target_bnk`,
 /// replacing either all streams (`stream_index == None`) or a specific stream (`stream_index == Some(i)`).
 pub fn inject_custom_sound_into_bnk(
@@ -1287,8 +1361,25 @@ pub fn inject_custom_sound_into_bnk(
     custom_audio_path: &Path,
     stream_index: Option<usize>,
 ) -> Result<String, String> {
+    inject_custom_sound_into_bnk_with_edits(cooked_dir, target_bnk, custom_audio_path, stream_index, None)
+}
+
+/// Injects a user's custom audio file with optional trim/gain/fade edits into `target_bnk`.
+pub fn inject_custom_sound_into_bnk_with_edits(
+    cooked_dir: &Path,
+    target_bnk: &str,
+    custom_audio_path: &Path,
+    stream_index: Option<usize>,
+    edits: Option<&CustomAudioEditParams>,
+) -> Result<String, String> {
     ensure_rl_closed_for_write(cooked_dir)?;
-    let (pcm, raw_wem_opt) = decode_user_audio_file(custom_audio_path)?;
+    let (mut pcm, mut raw_wem_opt) = decode_user_audio_file(custom_audio_path)?;
+    if let Some(e) = edits {
+        if !e.is_identity(pcm.duration_secs) {
+            pcm = process_pcm_with_edits(&pcm, e);
+            raw_wem_opt = None;
+        }
+    }
     let dur = pcm.duration_secs;
     let custom_wem = raw_wem_opt.unwrap_or_else(|| encode_pcm_to_wwise_wem(&pcm));
     let plug_id = detect_wem_hirc_plugin_id(&custom_wem).or(Some(0x0001_0001));
@@ -1784,5 +1875,30 @@ mod bnk_tests {
         assert_eq!(dec.sample_rate, 48_000);
         // Expected top 16 bits of each 24-bit signed sample
         assert_eq!(dec.samples_i16, vec![0, 0x2000, -0x2000, 0x7FFF]);
+    }
+
+    #[test]
+    fn process_pcm_with_edits_trims_gains_and_fades_accurately() {
+        let pcm = DecodedPcmAudio {
+            sample_rate: 1000,
+            channels: 1,
+            samples_i16: vec![1000i16; 2000], // 2.0s @ 1000 Hz
+            duration_secs: 2.0,
+        };
+        let params = CustomAudioEditParams {
+            trim_start_secs: 0.25,
+            trim_end_secs: 1.25,
+            gain_db: 6.0206, // ~2x amplitude
+            fade_out_secs: 0.20,
+        };
+        assert!(!params.is_identity(pcm.duration_secs));
+        let edited = process_pcm_with_edits(&pcm, &params);
+        assert_eq!(edited.samples_i16.len(), 1000);
+        assert!((edited.duration_secs - 1.0).abs() < 0.01);
+        // Unfaded start sample should be doubled (~2000)
+        assert!((edited.samples_i16[0] - 2000).abs() <= 5, "got {}", edited.samples_i16[0]);
+        // Trailing fade sample must attenuate smoothly toward 0
+        assert!(edited.samples_i16[999] < 50 && edited.samples_i16[999] >= 0);
+        assert!(CustomAudioEditParams::default().is_identity(2.0));
     }
 }

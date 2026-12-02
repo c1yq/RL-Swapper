@@ -69,18 +69,27 @@ impl RLSwapperGui {
                                         slot: "Antenna".into(),
                                         donor_pkg: String::new(),
                                         donor_asset_path: String::new(),
-                                        target_asset_path: ant.asset_path,
+                                        target_asset_path: ant.asset_path.clone(),
                                         paint_hex: None,
                                         paint_name: None,
                                         strip_paint: false,
                                         ..Default::default()
                                     };
+                                    let mut sd = StudioStateDelta::default();
+                                    if let Some(f) = save_studio_png_file("flag.png", &img, 1024) {
+                                        sd.flag = Some(ActiveCustomFlagRef {
+                                            antenna_pkg: ant.asset_package.clone(),
+                                            antenna_desc: ant.product.clone(),
+                                            antenna_asset_path: ant.asset_path,
+                                            image_file: f,
+                                        });
+                                    }
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: None,
+                                        studio_delta: Some(sd),
                                     });
                                 }
                                 Err(e) => {
@@ -140,12 +149,20 @@ impl RLSwapperGui {
                                             }
                                         })
                                         .collect();
+                                    let mut sd = StudioStateDelta::default();
+                                    if let Some(f) = save_studio_png_file("loading.png", &img_ready, 1280) {
+                                        sd.loading = Some(ActiveCustomLoadingRef {
+                                            target_pkg: pkg_or_all.clone(),
+                                            target_desc: lbl,
+                                            image_file: f,
+                                        });
+                                    }
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,
                                         message: msg,
                                         swapped_pkgs: recs,
                                         cleared_pkgs: vec![],
-                                        studio_delta: None,
+                                        studio_delta: Some(sd),
                                     });
                                 }
                                 Err(e) => {
@@ -238,12 +255,14 @@ impl RLSwapperGui {
                                         slot: "Launch Splash".into(),
                                         ..Default::default()
                                     };
+                                    let mut sd = StudioStateDelta::default();
+                                    sd.splash_file = save_studio_png_file("splash.png", &img, 512);
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: None,
+                                        studio_delta: Some(sd),
                                     });
                                 }
                                 Err(e) => {

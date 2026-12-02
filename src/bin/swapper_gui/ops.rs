@@ -218,6 +218,8 @@ impl RLSwapperGui {
         self.saved_pfps_at = None;
         self.saved_banners_at = None;
         self.saved_balls_at = None;
+        self.saved_skies_at = None;
+        self.replays_dirty = true;
         self.workshop_cached_tex_count = count_cached_workshop_textures();
         self.audio_pkg_bnk_cache.clear();
         self.audio_pkg_resolving.clear();
@@ -244,6 +246,7 @@ impl RLSwapperGui {
         self.avatar_borders = list_avatar_border_packages_with_catalog(&folder, &studio_cat);
         self.player_banners = list_player_banner_packages_with_catalog(&folder, &studio_cat);
         self.loading_targets = list_loading_screen_targets(&folder);
+        self.sky_arenas = list_sky_arenas(&folder);
         self.decal_meshes.clear();
         // Refresh RocketLeague.exe fingerprint for the newly selected folder so switching Epic <-> Steam
         // never triggers a false-positive patch wipe on next launch.
@@ -707,12 +710,29 @@ impl RLSwapperGui {
             self.workshop_missing_deps.clear();
         }
         if low == "splash.bmp" {
+            self.state.active_studio.splash_file = None;
             self.splash_custom_img = None;
             self.splash_custom_label.clear();
             self.splash_source_path = None;
             self.splash_preview_dirty = true;
         }
+        if self.state.active_studio.flag.as_ref().map_or(false, |f| f.antenna_pkg.eq_ignore_ascii_case(pkg_name)) {
+            self.state.active_studio.flag = None;
+        }
+        if self.state.active_studio.loading.as_ref().map_or(false, |l| l.target_pkg.eq_ignore_ascii_case(pkg_name)) {
+            self.state.active_studio.loading = None;
+        }
+        if let Some(ref mut sky) = self.state.active_studio.sky {
+            sky.target_pkgs.retain(|(_, p)| !p.eq_ignore_ascii_case(pkg_name));
+            if sky.target_pkgs.is_empty() {
+                self.state.active_studio.sky = None;
+            }
+        }
+        self.state.active_studio.custom_audio.retain(|ca| !ca.target_bnk.eq_ignore_ascii_case(pkg_name));
         if low.starts_with("coalesced_") && low.ends_with(".bin") {
+            if self.state.active_studio.text_edits.as_ref().map_or(false, |te| te.target_bin.eq_ignore_ascii_case(pkg_name)) {
+                self.state.active_studio.text_edits = None;
+            }
             if self.coalesced_selected_file.eq_ignore_ascii_case(pkg_name) {
                 self.coalesced_archive = None;
                 self.coalesced_dirty = false;
@@ -1414,6 +1434,73 @@ impl RLSwapperGui {
             })
         });
 
+        let custom_flag = self.state.active_studio.flag.as_ref().and_then(|fl| {
+            load_studio_png_b64(&fl.image_file).map(|b64| PresetCustomFlag {
+                antenna_pkg: fl.antenna_pkg.clone(),
+                antenna_desc: fl.antenna_desc.clone(),
+                antenna_asset_path: fl.antenna_asset_path.clone(),
+                image_png_b64: b64,
+            })
+        });
+        let custom_loading = self.state.active_studio.loading.as_ref().and_then(|ld| {
+            load_studio_png_b64(&ld.image_file).map(|b64| PresetCustomLoading {
+                target_pkg: ld.target_pkg.clone(),
+                target_desc: ld.target_desc.clone(),
+                image_png_b64: b64,
+            })
+        });
+        let custom_splash_png_b64 = self
+            .state
+            .active_studio
+            .splash_file
+            .as_deref()
+            .and_then(load_studio_png_b64);
+        let custom_sky = self.state.active_studio.sky.as_ref().and_then(|sk| {
+            load_studio_png_b64(&sk.image_file).map(|b64| PresetCustomSky {
+                label: sk.label.clone(),
+                target_pkgs: sk.target_pkgs.clone(),
+                image_png_b64: b64,
+                brightness: sk.brightness,
+                hide_clouds: sk.hide_clouds,
+            })
+        });
+        let custom_audio: Vec<PresetCustomAudioClip> = self
+            .state
+            .active_studio
+            .custom_audio
+            .iter()
+            .filter_map(|ca| {
+                let p = Path::new(&ca.source_file);
+                let meta = fs::metadata(p).ok()?;
+                if meta.len() > 16 * 1024 * 1024 {
+                    return None;
+                }
+                let raw = fs::read(p).ok()?;
+                let ext = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("wav")
+                    .to_ascii_lowercase();
+                Some(PresetCustomAudioClip {
+                    target_bnk: ca.target_bnk.clone(),
+                    target_desc: ca.target_desc.clone(),
+                    category: ca.category.clone(),
+                    ext,
+                    display_name: ca.display_name.clone(),
+                    stream_index: ca.stream_index,
+                    edits: ca.edits,
+                    audio_b64: base64::engine::general_purpose::STANDARD.encode(raw),
+                })
+            })
+            .collect();
+        let input_cfg = if self.inp_has_backup || self.state.active_swaps.contains_key("tainput.ini") {
+            read_current_input_settings()
+                .map(|(c, _, _)| c)
+                .or_else(|| Some(self.inp_cfg.clone()))
+        } else {
+            None
+        };
+
         LoadoutPreset {
             name: name.trim().to_string(),
             created_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
@@ -1430,6 +1517,13 @@ impl RLSwapperGui {
                 .as_ref()
                 .and_then(|_| read_current_graphics_settings().map(|(c, _, _)| c))
                 .or_else(|| self.state.active_graphics_preset.as_ref().map(|_| self.gfx_cfg.clone())),
+            input_cfg,
+            custom_flag,
+            custom_loading,
+            custom_splash_png_b64,
+            custom_sky,
+            custom_audio,
+            text_edits: self.state.active_studio.text_edits.clone(),
         }
     }
 
@@ -1480,6 +1574,9 @@ impl RLSwapperGui {
                     continue;
                 }
                 if pkg.eq_ignore_ascii_case("TAInput.ini") {
+                    if pr_cl.input_cfg.is_some() {
+                        continue;
+                    }
                     let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
                     if !bak_ex || restore_input_ini_backup().is_ok() {
                         actually_cleared.push(pkg.clone());
@@ -1777,6 +1874,226 @@ impl RLSwapperGui {
                         studio_delta.graphics_synced = true;
                     }
                     Err(e) => err_list.push(e),
+                }
+            }
+
+            if let Some(ref icfg) = pr_cl.input_cfg {
+                match apply_input_ini_settings(icfg, false) {
+                    Ok(_) => {
+                        applied_recs.push(ActiveSwapRecord {
+                            target_pkg: "TAInput.ini".into(),
+                            donor_desc: "Custom Controls".into(),
+                            target_desc: "Controls (TAInput.ini)".into(),
+                            kind: "CONTROLS".into(),
+                            slot: "Config".into(),
+                            ..Default::default()
+                        });
+                        studio_delta.input_synced = true;
+                    }
+                    Err(e) => err_list.push(e),
+                }
+            }
+
+            if let Some(ref fl) = pr_cl.custom_flag {
+                if let Some(img) = decode_b64_png_to_rgba(&fl.image_png_b64) {
+                    let cat_item = CatalogItem {
+                        id: 0,
+                        product: fl.antenna_desc.clone(),
+                        slot: "Antenna".into(),
+                        asset_package: fl.antenna_pkg.clone(),
+                        asset_path: fl.antenna_asset_path.clone(),
+                        quality: String::new(),
+                    };
+                    match inject_custom_antenna_flag(&cdir, &cat_item, &img) {
+                        Ok(_) => {
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: fl.antenna_pkg.clone(),
+                                donor_desc: "Custom Flag".into(),
+                                target_desc: fl.antenna_desc.clone(),
+                                kind: "FLAG".into(),
+                                slot: "Antenna".into(),
+                                target_asset_path: fl.antenna_asset_path.clone(),
+                                ..Default::default()
+                            });
+                            if let Some(f) = save_studio_png_file("flag.png", &img, 1024) {
+                                studio_delta.flag = Some(ActiveCustomFlagRef {
+                                    antenna_pkg: fl.antenna_pkg.clone(),
+                                    antenna_desc: fl.antenna_desc.clone(),
+                                    antenna_asset_path: fl.antenna_asset_path.clone(),
+                                    image_file: f,
+                                });
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            if let Some(ref ld) = pr_cl.custom_loading {
+                if let Some(img) = decode_b64_png_to_rgba(&ld.image_png_b64) {
+                    match inject_custom_loading_screen(&cdir, &ld.target_pkg, &img) {
+                        Ok((_, mod_pkgs)) => {
+                            for mp in mod_pkgs {
+                                applied_recs.push(ActiveSwapRecord {
+                                    target_pkg: mp,
+                                    donor_desc: "Custom Loading Screen".into(),
+                                    target_desc: ld.target_desc.clone(),
+                                    kind: "LOADING".into(),
+                                    ..Default::default()
+                                });
+                            }
+                            if let Some(f) = save_studio_png_file("loading.png", &img, 1280) {
+                                studio_delta.loading = Some(ActiveCustomLoadingRef {
+                                    target_pkg: ld.target_pkg.clone(),
+                                    target_desc: ld.target_desc.clone(),
+                                    image_file: f,
+                                });
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            if let Some(ref sp_b64) = pr_cl.custom_splash_png_b64 {
+                if let Some(img) = decode_b64_png_to_rgba(sp_b64) {
+                    match inject_custom_splash_bmp(&cdir, &img) {
+                        Ok(_) => {
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: "Splash.bmp".into(),
+                                donor_desc: "Custom Splash".into(),
+                                target_desc: "Startup Splash (Splash.bmp)".into(),
+                                kind: "SPLASH".into(),
+                                slot: "Launch Splash".into(),
+                                ..Default::default()
+                            });
+                            if let Some(f) = save_studio_png_file("splash.png", &img, 512) {
+                                studio_delta.splash_file = Some(f);
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            if let Some(ref sk) = pr_cl.custom_sky {
+                if let Some(img) = decode_b64_png_to_rgba(&sk.image_png_b64) {
+                    match inject_custom_sky_batch(&cdir, &sk.target_pkgs, &img, sk.brightness, sk.hide_clouds, |_, _, _| {}) {
+                        Ok((succ, skips)) => {
+                            for (title, pkg) in &succ {
+                                applied_recs.push(ActiveSwapRecord {
+                                    target_pkg: pkg.clone(),
+                                    donor_desc: sk.label.clone(),
+                                    target_desc: title.clone(),
+                                    kind: "SKY".into(),
+                                    slot: "Arena Skybox".into(),
+                                    ..Default::default()
+                                });
+                            }
+                            if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
+                                studio_delta.sky = Some(ActiveCustomSkyRef {
+                                    label: sk.label.clone(),
+                                    target_pkgs: succ,
+                                    image_file: f,
+                                    brightness: sk.brightness,
+                                    hide_clouds: sk.hide_clouds,
+                                });
+                            }
+                            if !skips.is_empty() && applied_recs.iter().all(|r| r.kind != "SKY") {
+                                err_list.push(skips[0].clone());
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                }
+            }
+
+            for (ci, ca) in pr_cl.custom_audio.iter().enumerate() {
+                if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(ca.audio_b64.trim()) {
+                    let lib_dir = get_custom_items_dir("Audio");
+                    let ext = if ca.ext.trim().is_empty() { "wav" } else { ca.ext.trim() };
+                    let dst_nm = format!("{}_{}.{}", sanitize_folder_label(&ca.display_name), ci + 1, ext);
+                    let dst_path = lib_dir.join(&dst_nm);
+                    if fs::write(&dst_path, &raw).is_ok() {
+                        match inject_custom_sound_into_bnk_with_edits(
+                            &cdir,
+                            &ca.target_bnk,
+                            &dst_path,
+                            ca.stream_index,
+                            Some(&ca.edits),
+                        ) {
+                            Ok(_) => {
+                                applied_recs.push(ActiveSwapRecord {
+                                    target_pkg: ca.target_bnk.clone(),
+                                    donor_desc: format!("Custom: {}", ca.display_name),
+                                    target_desc: ca.target_desc.clone(),
+                                    kind: "AUDIO".into(),
+                                    slot: ca.category.clone(),
+                                    ..Default::default()
+                                });
+                                studio_delta.custom_audio_add.push(ActiveCustomAudioEntry {
+                                    target_bnk: ca.target_bnk.clone(),
+                                    target_desc: ca.target_desc.clone(),
+                                    category: ca.category.clone(),
+                                    source_file: dst_path.to_string_lossy().to_string(),
+                                    display_name: ca.display_name.clone(),
+                                    stream_index: ca.stream_index,
+                                    edits: ca.edits,
+                                });
+                            }
+                            Err(e) => err_list.push(e),
+                        }
+                    }
+                }
+            }
+
+            if let Some(ref te) = pr_cl.text_edits {
+                if !te.overrides.is_empty() && !te.target_bin.is_empty() {
+                    let load_res = {
+                        let bak = bak_path_for(&cdir.join(&te.target_bin));
+                        if bak.is_file() {
+                            fs::read(&bak).map_err(|e| e.to_string()).and_then(|b| parse_coalesced_bytes(&b))
+                        } else {
+                            load_coalesced_from_cooked(&cdir, &te.target_bin)
+                        }
+                    };
+                    match load_res {
+                        Ok(mut arc) => {
+                            let mut hits = 0usize;
+                            for f in &mut arc.files {
+                                let stem = coalesced_file_stem(&f.filename.text);
+                                for s in &mut f.sections {
+                                    for kv in &mut s.entries {
+                                        if let Some(ov) = te.overrides.iter().find(|o| {
+                                            stem.eq_ignore_ascii_case(&o.file_stem)
+                                                && s.name.text.eq_ignore_ascii_case(&o.section)
+                                                && kv.key.text == o.key
+                                        }) {
+                                            kv.value = kv.value.with_text(ov.value.clone());
+                                            hits += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            if hits > 0 {
+                                match save_coalesced_to_cooked(&cdir, &te.target_bin, &arc) {
+                                    Ok(_) => {
+                                        applied_recs.push(ActiveSwapRecord {
+                                            target_pkg: te.target_bin.clone(),
+                                            donor_desc: "Custom Game Text".into(),
+                                            target_desc: te.target_bin.clone(),
+                                            kind: "TEXT".into(),
+                                            slot: "Localization".into(),
+                                            ..Default::default()
+                                        });
+                                        studio_delta.text_edits = Some(te.clone());
+                                    }
+                                    Err(e) => err_list.push(e),
+                                }
+                            }
+                        }
+                        Err(e) => err_list.push(e),
+                    }
                 }
             }
 

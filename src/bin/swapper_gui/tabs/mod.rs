@@ -9,5 +9,7 @@ mod audio;
 mod flags_loading;
 mod graphics;
 mod workshop;
+mod skyboxes;
+mod replays;
 mod presets_backups;
 mod controls_text;

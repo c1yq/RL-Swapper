@@ -297,7 +297,8 @@ impl RLSwapperGui {
         self.spawn_op_with_repaint(move |tx| {
             let res = decode_user_audio_file(&saved_path).map(|(pcm, _)| {
                 let wav = build_playable_stereo_wav(&pcm);
-                (wav, pcm.duration_secs)
+                let dur = pcm.duration_secs;
+                (pcm, wav, dur)
             });
             let _ = tx.send(WorkerEvent::CustomAudioLoaded {
                 path: saved_path,
@@ -388,28 +389,40 @@ impl RLSwapperGui {
                         let custom_lbl = self.audio_custom_label.clone();
                         let stream_idx = self.audio_selected_stream_idx;
                         let slot_lbl = bnk.category;
+                        let edits_cl = self.audio_custom_edits;
                         self.spawn_op_with_repaint(move |tx| {
-                            match inject_custom_sound_into_bnk(
+                            match inject_custom_sound_into_bnk_with_edits(
                                 &cdir,
                                 &bnk.filename,
                                 &custom_p,
                                 stream_idx,
+                                Some(&edits_cl),
                             ) {
                                 Ok(msg) => {
                                     let rec = ActiveSwapRecord {
-                                        target_pkg: bnk.filename,
+                                        target_pkg: bnk.filename.clone(),
                                         donor_desc: format!("Custom: {}", custom_lbl),
-                                        target_desc: bnk.label,
+                                        target_desc: bnk.label.clone(),
                                         kind: "AUDIO".into(),
                                         slot: slot_lbl.into(),
                                         ..Default::default()
                                     };
+                                    let mut sd = StudioStateDelta::default();
+                                    sd.custom_audio_add.push(ActiveCustomAudioEntry {
+                                        target_bnk: bnk.filename,
+                                        target_desc: bnk.label,
+                                        category: slot_lbl.into(),
+                                        source_file: custom_p.to_string_lossy().to_string(),
+                                        display_name: custom_lbl,
+                                        stream_index: stream_idx,
+                                        edits: edits_cl,
+                                    });
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: None,
+                                        studio_delta: Some(sd),
                                     });
                                 }
                                 Err(e) => {
@@ -541,14 +554,66 @@ impl RLSwapperGui {
                                 );
                             });
                             wui.add_space(6.0);
-                            wui.add(
-                                egui::Label::new(
-                                    RichText::new("Format auto-converted cleanly to 48kHz 16-bit Wwise PCM (.wem) on Inject.")
-                                        .font(FontId::monospace(9.6))
-                                        .color(TEXT_MUTED),
-                                )
-                                .wrap(),
-                            );
+                            if let Some(raw_pcm) = self.audio_custom_pcm.clone() {
+                                let raw_dur = raw_pcm.duration_secs.max(0.05);
+                                let mut edited_changed = false;
+                                if self.audio_custom_edits.trim_end_secs <= 0.0 || self.audio_custom_edits.trim_end_secs > raw_dur {
+                                    self.audio_custom_edits.trim_end_secs = raw_dur;
+                                }
+                                let max_start = (self.audio_custom_edits.trim_end_secs - 0.05).max(0.0);
+                                wui.horizontal(|sri| {
+                                    sri.label(RichText::new("Start").font(FontId::monospace(9.8)).color(TEXT_MUTED));
+                                    edited_changed |= sri
+                                        .add(egui::Slider::new(&mut self.audio_custom_edits.trim_start_secs, 0.0..=max_start).suffix("s").fixed_decimals(2))
+                                        .changed();
+                                });
+                                let min_end = (self.audio_custom_edits.trim_start_secs + 0.05).min(raw_dur);
+                                wui.horizontal(|sri| {
+                                    sri.label(RichText::new("End  ").font(FontId::monospace(9.8)).color(TEXT_MUTED));
+                                    edited_changed |= sri
+                                        .add(egui::Slider::new(&mut self.audio_custom_edits.trim_end_secs, min_end..=raw_dur).suffix("s").fixed_decimals(2))
+                                        .changed();
+                                });
+                                wui.horizontal(|sri| {
+                                    sri.label(RichText::new("Vol  ").font(FontId::monospace(9.8)).color(TEXT_MUTED));
+                                    edited_changed |= sri
+                                        .add(egui::Slider::new(&mut self.audio_custom_edits.gain_db, -18.0..=12.0).suffix(" dB").fixed_decimals(1))
+                                        .changed();
+                                });
+                                let max_fade = ((self.audio_custom_edits.trim_end_secs - self.audio_custom_edits.trim_start_secs).max(0.0)).min(2.0);
+                                wui.horizontal(|sri| {
+                                    sri.label(RichText::new("Fade ").font(FontId::monospace(9.8)).color(TEXT_MUTED));
+                                    edited_changed |= sri
+                                        .add(egui::Slider::new(&mut self.audio_custom_edits.fade_out_secs, 0.0..=max_fade).suffix("s").fixed_decimals(2))
+                                        .changed();
+                                    if !self.audio_custom_edits.is_identity(raw_dur) && sri.add(pill_button("Reset", TEXT_MUTED)).clicked() {
+                                        self.audio_custom_edits = CustomAudioEditParams {
+                                            trim_start_secs: 0.0,
+                                            trim_end_secs: raw_dur,
+                                            gain_db: 0.0,
+                                            fade_out_secs: 0.0,
+                                        };
+                                        edited_changed = true;
+                                    }
+                                });
+                                if edited_changed {
+                                    if self.audio_player.playing_key.as_deref() == Some("__custom_user_audio__") {
+                                        self.stop_audio_preview();
+                                    }
+                                    let proc_pcm = process_pcm_with_edits(&raw_pcm, &self.audio_custom_edits);
+                                    self.audio_custom_duration = proc_pcm.duration_secs;
+                                    self.audio_custom_wav = Some(build_playable_stereo_wav(&proc_pcm));
+                                }
+                            } else {
+                                wui.add(
+                                    egui::Label::new(
+                                        RichText::new("Format auto-converted cleanly to 48kHz 16-bit Wwise PCM (.wem) on Inject.")
+                                            .font(FontId::monospace(9.6))
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         } else {
                             wui.label(
                                 RichText::new("Supported: .wav, .mp3, .ogg, .flac, .wem")
@@ -1541,28 +1606,40 @@ impl RLSwapperGui {
                             let bnk_lbl = bnk.label.clone();
                             let custom_lbl = self.audio_custom_label.clone();
                             let stream_idx = self.audio_selected_stream_idx;
+                            let edits_cl = self.audio_custom_edits;
                             self.spawn_op_with_repaint(move |tx| {
-                                match inject_custom_sound_into_bnk(
+                                match inject_custom_sound_into_bnk_with_edits(
                                     &cdir,
                                     &bnk_file,
                                     &custom_p,
                                     stream_idx,
+                                    Some(&edits_cl),
                                 ) {
                                     Ok(msg) => {
                                         let rec = ActiveSwapRecord {
-                                            target_pkg: bnk_file,
+                                            target_pkg: bnk_file.clone(),
                                             donor_desc: format!("Custom: {}", custom_lbl),
-                                            target_desc: bnk_lbl,
+                                            target_desc: bnk_lbl.clone(),
                                             kind: "AUDIO".into(),
                                             slot: slot_name.into(),
                                             ..Default::default()
                                         };
+                                        let mut sd = StudioStateDelta::default();
+                                        sd.custom_audio_add.push(ActiveCustomAudioEntry {
+                                            target_bnk: bnk_file,
+                                            target_desc: bnk_lbl,
+                                            category: slot_name.into(),
+                                            source_file: custom_p.to_string_lossy().to_string(),
+                                            display_name: custom_lbl,
+                                            stream_index: stream_idx,
+                                            edits: edits_cl,
+                                        });
                                         let _ = tx.send(WorkerEvent::OperationDone {
                                             success: true,
                                             message: msg,
                                             swapped_pkgs: vec![rec],
                                             cleared_pkgs: vec![],
-                                            studio_delta: None,
+                                            studio_delta: Some(sd),
                                         });
                                     }
                                     Err(e) => {

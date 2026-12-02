@@ -21,6 +21,7 @@ pub const ORDERED_SLOTS: &[&str] = &[
 pub(crate) enum ActiveTab {
     Cosmetics,
     Workshop,
+    Skyboxes,
     Graphics,
     Controls,
     Decals,
@@ -32,6 +33,7 @@ pub(crate) enum ActiveTab {
     FlagsAndLoading,
     TextEditor,
     Presets,
+    Replays,
     Health,
 }
 
@@ -179,6 +181,65 @@ pub(crate) struct ActiveCustomBallRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub(crate) struct ActiveCustomFlagRef {
+    pub antenna_pkg: String,
+    pub antenna_desc: String,
+    #[serde(default)]
+    pub antenna_asset_path: String,
+    pub image_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub(crate) struct ActiveCustomLoadingRef {
+    pub target_pkg: String,
+    pub target_desc: String,
+    pub image_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub(crate) struct ActiveCustomSkyRef {
+    pub label: String,
+    pub target_pkgs: Vec<(String, String)>,
+    pub image_file: String,
+    #[serde(default = "default_one_f32")]
+    pub brightness: f32,
+    #[serde(default)]
+    pub hide_clouds: bool,
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub(crate) struct ActiveCustomAudioEntry {
+    pub target_bnk: String,
+    pub target_desc: String,
+    pub category: String,
+    pub source_file: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub stream_index: Option<usize>,
+    #[serde(default)]
+    pub edits: CustomAudioEditParams,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub(crate) struct TextOverrideEntry {
+    pub file_stem: String,
+    pub section: String,
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub(crate) struct ActiveTextEditsRef {
+    pub target_bin: String,
+    pub overrides: Vec<TextOverrideEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(crate) struct ActiveStudioState {
     #[serde(default)]
     pub decal: Option<ActiveCustomDecalRef>,
@@ -192,6 +253,18 @@ pub(crate) struct ActiveStudioState {
     pub hud: Option<HudStudioConfig>,
     #[serde(default)]
     pub workshop_map_id: Option<String>,
+    #[serde(default)]
+    pub flag: Option<ActiveCustomFlagRef>,
+    #[serde(default)]
+    pub loading: Option<ActiveCustomLoadingRef>,
+    #[serde(default)]
+    pub splash_file: Option<String>,
+    #[serde(default)]
+    pub sky: Option<ActiveCustomSkyRef>,
+    #[serde(default)]
+    pub custom_audio: Vec<ActiveCustomAudioEntry>,
+    #[serde(default)]
+    pub text_edits: Option<ActiveTextEditsRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -269,6 +342,48 @@ pub(crate) struct PresetCustomBall {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PresetCustomFlag {
+    pub antenna_pkg: String,
+    pub antenna_desc: String,
+    #[serde(default)]
+    pub antenna_asset_path: String,
+    pub image_png_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PresetCustomLoading {
+    pub target_pkg: String,
+    pub target_desc: String,
+    pub image_png_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PresetCustomSky {
+    pub label: String,
+    pub target_pkgs: Vec<(String, String)>,
+    pub image_png_b64: String,
+    #[serde(default = "default_one_f32")]
+    pub brightness: f32,
+    #[serde(default)]
+    pub hide_clouds: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PresetCustomAudioClip {
+    pub target_bnk: String,
+    pub target_desc: String,
+    pub category: String,
+    pub ext: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub stream_index: Option<usize>,
+    #[serde(default)]
+    pub edits: CustomAudioEditParams,
+    pub audio_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(crate) struct LoadoutPreset {
     pub name: String,
     pub created_at: String,
@@ -288,6 +403,20 @@ pub(crate) struct LoadoutPreset {
     pub workshop_map_id: Option<String>,
     #[serde(default)]
     pub graphics_cfg: Option<GraphicsIniSettings>,
+    #[serde(default)]
+    pub input_cfg: Option<InputIniSettings>,
+    #[serde(default)]
+    pub custom_flag: Option<PresetCustomFlag>,
+    #[serde(default)]
+    pub custom_loading: Option<PresetCustomLoading>,
+    #[serde(default)]
+    pub custom_splash_png_b64: Option<String>,
+    #[serde(default)]
+    pub custom_sky: Option<PresetCustomSky>,
+    #[serde(default)]
+    pub custom_audio: Vec<PresetCustomAudioClip>,
+    #[serde(default)]
+    pub text_edits: Option<ActiveTextEditsRef>,
 }
 
 #[derive(Default)]
@@ -298,7 +427,14 @@ pub(crate) struct StudioStateDelta {
     pub(crate) ball: Option<ActiveCustomBallRef>,
     pub(crate) hud: Option<HudStudioConfig>,
     pub(crate) workshop_map_id: Option<String>,
+    pub(crate) flag: Option<ActiveCustomFlagRef>,
+    pub(crate) loading: Option<ActiveCustomLoadingRef>,
+    pub(crate) splash_file: Option<String>,
+    pub(crate) sky: Option<ActiveCustomSkyRef>,
+    pub(crate) custom_audio_add: Vec<ActiveCustomAudioEntry>,
+    pub(crate) text_edits: Option<ActiveTextEditsRef>,
     pub(crate) graphics_synced: bool,
+    pub(crate) input_synced: bool,
     pub(crate) clean_reset: bool,
 }
 
@@ -407,7 +543,7 @@ pub(crate) enum WorkerEvent {
     CustomAudioLoaded {
         path: PathBuf,
         name: String,
-        res: Result<(Vec<u8>, f32), String>,
+        res: Result<(DecodedPcmAudio, Vec<u8>, f32), String>,
     },
     ColorProfileReady {
         gen: u64,
@@ -749,6 +885,18 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
             write_b64_png_to_path(b64, &dir.join("ball_mask.png"));
         }
     }
+    if let Some(ref fl) = pr.custom_flag {
+        write_b64_png_to_path(&fl.image_png_b64, &dir.join("flag.png"));
+    }
+    if let Some(ref ld) = pr.custom_loading {
+        write_b64_png_to_path(&ld.image_png_b64, &dir.join("loading.png"));
+    }
+    if let Some(ref b64) = pr.custom_splash_png_b64 {
+        write_b64_png_to_path(b64, &dir.join("splash.png"));
+    }
+    if let Some(ref sk) = pr.custom_sky {
+        write_b64_png_to_path(&sk.image_png_b64, &dir.join("sky.png"));
+    }
     if let Some(ref wid) = pr.workshop_map_id {
         if let Some(entry) = find_library_map_by_id_or_slug(wid) {
             if let Some(ref th) = entry.thumb_file_rel {
@@ -802,6 +950,24 @@ pub(crate) fn load_preset_from_folder(dir: &Path) -> Option<LoadoutPreset> {
         }
         if let Some(b64) = read_path_to_b64_png(&dir.join("ball_mask.png")) {
             ball.mask_png_b64 = Some(b64);
+        }
+    }
+    if let Some(ref mut fl) = pr.custom_flag {
+        if let Some(b64) = read_path_to_b64_png(&dir.join("flag.png")) {
+            fl.image_png_b64 = b64;
+        }
+    }
+    if let Some(ref mut ld) = pr.custom_loading {
+        if let Some(b64) = read_path_to_b64_png(&dir.join("loading.png")) {
+            ld.image_png_b64 = b64;
+        }
+    }
+    if let Some(b64) = read_path_to_b64_png(&dir.join("splash.png")) {
+        pr.custom_splash_png_b64 = Some(b64);
+    }
+    if let Some(ref mut sk) = pr.custom_sky {
+        if let Some(b64) = read_path_to_b64_png(&dir.join("sky.png")) {
+            sk.image_png_b64 = b64;
         }
     }
     Some(pr)
@@ -1009,6 +1175,30 @@ pub(crate) fn format_preset_summary(pr: &LoadoutPreset) -> String {
     }
     if pr.workshop_map_id.is_some() {
         parts.push("Workshop".into());
+    }
+    if pr.custom_sky.is_some() {
+        parts.push("Sky".into());
+    }
+    if pr.custom_flag.is_some() {
+        parts.push("Flag".into());
+    }
+    if pr.custom_loading.is_some() {
+        parts.push("Loading".into());
+    }
+    if pr.custom_splash_png_b64.is_some() {
+        parts.push("Splash".into());
+    }
+    if !pr.custom_audio.is_empty() {
+        parts.push(format!("{} Custom Audio", pr.custom_audio.len()));
+    }
+    if pr.graphics_cfg.is_some() {
+        parts.push("Graphics".into());
+    }
+    if pr.input_cfg.is_some() {
+        parts.push("Controls".into());
+    }
+    if pr.text_edits.is_some() {
+        parts.push("Text".into());
     }
     if parts.is_empty() {
         format!("Empty preset · {}", pr.created_at)

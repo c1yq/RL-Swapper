@@ -8,7 +8,11 @@ pub(crate) use eframe::egui::{
 pub(crate) use image::{imageops, imageops::FilterType, ImageFormat, RgbaImage};
 pub(crate) use rl_swapper::coalesced::{
     apply_text_preset_pack, coalesced_file_stem, list_coalesced_languages,
-    load_coalesced_from_cooked, save_coalesced_to_cooked, CoalescedArchive,
+    load_coalesced_from_cooked, parse_coalesced_bytes, save_coalesced_to_cooked, CoalescedArchive,
+};
+pub(crate) use rl_swapper::replays::{
+    backup_all_replays_to_hub, discover_replay_dirs, export_replay_copy, list_all_replays,
+    rename_replay_in_place, ReplaySummary,
 };
 pub(crate) use rl_swapper::custom_studio::{
     compose_pfp_with_border_preview, inject_alphaconsole_decal_with_options, inject_custom_banner,
@@ -39,13 +43,15 @@ pub(crate) use rl_swapper::studio_builders::{
     extract_and_decode_item_or_bnk_preview,
     format_duration_short, generate_builtin_ball_look_for_cooked, generate_procedural_sky,
     import_decal_project, inject_custom_antenna_flag, inject_custom_ball_all_modes,
-    inject_custom_loading_screen, inject_custom_sound_into_bnk, inject_custom_splash_bmp,
-    is_splash_swapped, list_loading_screen_targets, load_pristine_vanilla_ball_1024,
-    match_catalog_item_to_bnk, mute_bnk_bank, render_flag_preview, render_hud_live_preview,
+    inject_custom_loading_screen, inject_custom_sky_batch, inject_custom_sky_into_arena,
+    inject_custom_sound_into_bnk_with_edits, inject_custom_splash_bmp,
+    is_splash_swapped, list_loading_screen_targets, list_sky_arenas,
+    load_pristine_vanilla_ball_1024, match_catalog_item_to_bnk, mute_bnk_bank,
+    process_pcm_with_edits, render_flag_preview, render_hud_live_preview,
     render_loading_screen_preview, reset_custom_hud, restore_custom_splash_bmp,
     resolve_upk_primary_bnk_filename, scan_all_bnk_summaries, splash_bmp_path,
-    swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary, HudStudioConfig,
-    BUILTIN_BALL_LOOKS, HUD_PACKAGES,
+    swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary, CustomAudioEditParams,
+    DecodedPcmAudio, HudStudioConfig, BUILTIN_BALL_LOOKS, HUD_PACKAGES, SKY_PRESETS,
 };
 pub(crate) use rl_swapper::updater::{
     apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
@@ -314,6 +320,8 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_loading_preview_key: Option<String>,
     pub(crate) audio_custom_path: Option<PathBuf>,
     pub(crate) audio_custom_label: String,
+    pub(crate) audio_custom_pcm: Option<DecodedPcmAudio>,
+    pub(crate) audio_custom_edits: CustomAudioEditParams,
     pub(crate) audio_custom_wav: Option<Vec<u8>>,
     pub(crate) audio_custom_duration: f32,
     pub(crate) audio_custom_filter_cat: usize,
@@ -321,6 +329,29 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_pkg_resolving: HashSet<String>,
     pub(crate) saved_custom_audio_cache: Vec<(String, PathBuf)>,
     pub(crate) saved_custom_audio_at: Option<Instant>,
+
+    // Arena Skyboxes Studio
+    pub(crate) sky_arenas: Vec<(String, String)>,
+    pub(crate) sky_selected_idx: usize,
+    pub(crate) sky_search: String,
+    pub(crate) sky_preset_idx: usize,
+    pub(crate) sky_custom_img: Option<RgbaImage>,
+    pub(crate) sky_label: String,
+    pub(crate) sky_brightness: f32,
+    pub(crate) sky_hide_clouds: bool,
+    pub(crate) sky_preview_tex: Option<TextureHandle>,
+    pub(crate) sky_preview_dirty: bool,
+    pub(crate) saved_skies_cache: Vec<(String, PathBuf)>,
+    pub(crate) saved_skies_at: Option<Instant>,
+
+    // Replay Browser & Exporter
+    pub(crate) replays_cache: Vec<ReplaySummary>,
+    pub(crate) replays_dirty: bool,
+    pub(crate) replays_search: String,
+    pub(crate) replays_selected_idx: usize,
+    pub(crate) replays_rename_buf: String,
+    pub(crate) replays_rename_path: Option<PathBuf>,
+    pub(crate) replays_confirm_delete: Option<PathBuf>,
 
     // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
     pub(crate) crop_modal: Option<ImageCropModal>,
@@ -472,6 +503,7 @@ impl RLSwapperGui {
 
         cleanup_old_update_artifacts();
         let loading_targets = list_loading_screen_targets(&cooked_path);
+        let sky_arenas = list_sky_arenas(&cooked_path);
         let (gfx_ini_dark_now, gfx_inferred_preset, gfx_ini_readonly_now, gfx_has_backup) =
             read_current_graphics_settings()
                 .map(|(c, ro, bak)| {
@@ -697,6 +729,8 @@ impl RLSwapperGui {
             audio_loading_preview_key: None,
             audio_custom_path: None,
             audio_custom_label: String::new(),
+            audio_custom_pcm: None,
+            audio_custom_edits: CustomAudioEditParams::default(),
             audio_custom_wav: None,
             audio_custom_duration: 0.0,
             audio_custom_filter_cat: 0,
@@ -704,6 +738,25 @@ impl RLSwapperGui {
             audio_pkg_resolving: HashSet::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
+            sky_arenas,
+            sky_selected_idx: 0,
+            sky_search: String::new(),
+            sky_preset_idx: 0,
+            sky_custom_img: None,
+            sky_label: String::new(),
+            sky_brightness: 1.0,
+            sky_hide_clouds: false,
+            sky_preview_tex: None,
+            sky_preview_dirty: true,
+            saved_skies_cache: Vec::new(),
+            saved_skies_at: None,
+            replays_cache: Vec::new(),
+            replays_dirty: true,
+            replays_search: String::new(),
+            replays_selected_idx: 0,
+            replays_rename_buf: String::new(),
+            replays_rename_path: None,
+            replays_confirm_delete: None,
             crop_modal: None,
             workshop_library,
             workshop_selected_idx: 0,
@@ -1113,14 +1166,21 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::CustomAudioLoaded { path, name, res } => {
                     match res {
-                        Ok((wav, dur)) => {
+                        Ok((pcm, wav, dur)) => {
                             self.audio_custom_path = Some(path);
                             self.audio_custom_label = name.clone();
+                            self.audio_custom_pcm = Some(pcm);
+                            self.audio_custom_edits = CustomAudioEditParams {
+                                trim_start_secs: 0.0,
+                                trim_end_secs: dur,
+                                gain_db: 0.0,
+                                fade_out_secs: 0.0,
+                            };
                             self.audio_custom_wav = Some(wav);
                             self.audio_custom_duration = dur;
                             self.status_is_error = false;
                             self.status_text = format!(
-                                "Loaded '{}' ({}) — ready to preview or inject",
+                                "Loaded '{}' ({}) — trim, level, preview or inject",
                                 name,
                                 format_duration_short(dur)
                             );
@@ -1433,6 +1493,33 @@ impl eframe::App for RLSwapperGui {
                             self.state.active_studio.workshop_map_id = Some(wid);
                             changed = true;
                         }
+                        if let Some(fl) = sd.flag {
+                            self.state.active_studio.flag = Some(fl);
+                            changed = true;
+                        }
+                        if let Some(ld) = sd.loading {
+                            self.state.active_studio.loading = Some(ld);
+                            changed = true;
+                        }
+                        if let Some(sf) = sd.splash_file {
+                            self.state.active_studio.splash_file = Some(sf);
+                            changed = true;
+                        }
+                        if let Some(sk) = sd.sky {
+                            self.state.active_studio.sky = Some(sk);
+                            changed = true;
+                        }
+                        for ca in sd.custom_audio_add {
+                            self.state.active_studio.custom_audio.retain(|x| {
+                                !(x.target_bnk.eq_ignore_ascii_case(&ca.target_bnk) && x.stream_index == ca.stream_index)
+                            });
+                            self.state.active_studio.custom_audio.push(ca);
+                            changed = true;
+                        }
+                        if let Some(te) = sd.text_edits {
+                            self.state.active_studio.text_edits = Some(te);
+                            changed = true;
+                        }
                         if sd.graphics_synced {
                             if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                                 let inferred = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
@@ -1443,6 +1530,15 @@ impl eframe::App for RLSwapperGui {
                                 self.gfx_has_backup = bak;
                                 self.gfx_cfg = cfg;
                                 self.gfx_diff_cache_dirty = true;
+                                changed = true;
+                            }
+                        }
+                        if sd.input_synced {
+                            self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
+                            if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                                self.inp_cfg = cfg;
+                                self.inp_ini_readonly_now = ro;
+                                self.inp_has_backup = bak;
                                 changed = true;
                             }
                         }
@@ -1567,38 +1663,41 @@ impl eframe::App for RLSwapperGui {
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::Cosmetics, "COSMETICS", None) {
                         self.active_tab = ActiveTab::Cosmetics;
                     }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Workshop, "WORKSHOP", None) {
-                        self.active_tab = ActiveTab::Workshop;
+                    let maps_active = matches!(self.active_tab, ActiveTab::Workshop | ActiveTab::Skyboxes);
+                    if sidebar_nav_item(nui, maps_active, "MAPS & SKY", None) {
+                        if !maps_active {
+                            self.active_tab = ActiveTab::Workshop;
+                        }
                     }
 
                     sidebar_section_label(nui, "STUDIO");
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Decals, "DECALS", None) {
-                        self.active_tab = ActiveTab::Decals;
+                    let garage_active = matches!(self.active_tab, ActiveTab::Decals | ActiveTab::MatchBall);
+                    if sidebar_nav_item(nui, garage_active, "GARAGE", None) {
+                        if !garage_active {
+                            self.active_tab = ActiveTab::Decals;
+                        }
                     }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::AvatarPfp, "AVATAR", None) {
-                        self.active_tab = ActiveTab::AvatarPfp;
+                    let prof_active = matches!(
+                        self.active_tab,
+                        ActiveTab::AvatarPfp | ActiveTab::Banner | ActiveTab::FlagsAndLoading
+                    );
+                    if sidebar_nav_item(nui, prof_active, "PROFILE", None) {
+                        if !prof_active {
+                            self.active_tab = ActiveTab::AvatarPfp;
+                        }
                     }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Banner, "BANNER", None) {
-                        self.active_tab = ActiveTab::Banner;
-                    }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::MatchBall, "BALL", None) {
-                        self.active_tab = ActiveTab::MatchBall;
-                    }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::HudStudio, "BOOST HUD", None) {
-                        self.active_tab = ActiveTab::HudStudio;
+                    let hud_text_active = matches!(self.active_tab, ActiveTab::HudStudio | ActiveTab::TextEditor);
+                    if sidebar_nav_item(nui, hud_text_active, "HUD & TEXT", None) {
+                        if !hud_text_active {
+                            self.active_tab = ActiveTab::HudStudio;
+                        }
                     }
                     if sidebar_nav_item(nui, self.active_tab == ActiveTab::Audio, "AUDIO", None) {
                         self.active_tab = ActiveTab::Audio;
                     }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::FlagsAndLoading, "FLAGS/LOAD", None) {
-                        self.active_tab = ActiveTab::FlagsAndLoading;
-                    }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::TextEditor, "GAME TEXT", None) {
-                        self.active_tab = ActiveTab::TextEditor;
-                    }
 
                     sidebar_section_label(nui, "SYSTEM");
-                    let gfx_badge = self
+                    let cfg_badge = self
                         .state
                         .active_graphics_preset
                         .as_deref()
@@ -1618,53 +1717,37 @@ impl eframe::App for RLSwapperGui {
                                 "INI"
                             };
                             (short.to_string(), MINT)
-                        });
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Graphics, "GRAPHICS", gfx_badge) {
-                        self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
-                        if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
-                            self.gfx_ini_dark_now = cfg.dark_lighting;
-                            self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
-                            self.gfx_ini_readonly_now = ro;
-                            self.gfx_has_backup = bak;
+                        })
+                        .or_else(|| if self.inp_has_backup { Some(("INI".into(), MINT)) } else { None });
+                    let cfg_active = matches!(self.active_tab, ActiveTab::Graphics | ActiveTab::Controls);
+                    if sidebar_nav_item(nui, cfg_active, "CONFIG", cfg_badge) {
+                        if !cfg_active {
+                            self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
+                            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                self.gfx_ini_dark_now = cfg.dark_lighting;
+                                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                self.gfx_ini_readonly_now = ro;
+                                self.gfx_has_backup = bak;
+                            }
+                            self.gfx_diff_cache_dirty = true;
+                            self.active_tab = ActiveTab::Graphics;
                         }
-                        self.gfx_diff_cache_dirty = true;
-                        self.active_tab = ActiveTab::Graphics;
                     }
-                    let inp_badge = if self.inp_has_backup {
-                        Some(("MOD".into(), MINT))
-                    } else {
-                        None
-                    };
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Controls, "CONTROLS", inp_badge) {
-                        self.inp_config_dir_cache = ta_input_ini_path().and_then(|f| f.parent().map(|d| d.to_path_buf()));
-                        if let Some((cfg, ro, bak)) = read_current_input_settings() {
-                            self.inp_cfg = cfg;
-                            self.inp_ini_readonly_now = ro;
-                            self.inp_has_backup = bak;
-                            self.inp_ini_exists = true;
-                        } else {
-                            self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
-                            self.inp_has_backup = false;
-                            self.inp_ini_readonly_now = false;
-                        }
-                        self.active_tab = ActiveTab::Controls;
-                    }
-                    let pr_badge = if !self.presets.is_empty() {
+                    let lib_badge = if swap_cnt > 0 {
+                        Some((swap_cnt.to_string(), MINT))
+                    } else if !self.presets.is_empty() {
                         Some((self.presets.len().to_string(), TEXT_SECONDARY))
                     } else {
                         None
                     };
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Presets, "PRESETS", pr_badge) {
-                        self.active_tab = ActiveTab::Presets;
-                    }
-                    let bk_badge = if swap_cnt > 0 {
-                        Some((swap_cnt.to_string(), MINT))
-                    } else {
-                        None
-                    };
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Health, "BACKUPS", bk_badge) {
-                        self.refresh_health_report();
-                        self.active_tab = ActiveTab::Health;
+                    let lib_active = matches!(
+                        self.active_tab,
+                        ActiveTab::Presets | ActiveTab::Replays | ActiveTab::Health
+                    );
+                    if sidebar_nav_item(nui, lib_active, "LIBRARY", lib_badge) {
+                        if !lib_active {
+                            self.active_tab = ActiveTab::Presets;
+                        }
                     }
                 });
 
@@ -1969,9 +2052,11 @@ impl eframe::App for RLSwapperGui {
                         _ => {}
                     }
                 }
+                self.render_group_subtabs(ui, swap_cnt);
                 match self.active_tab {
                     ActiveTab::Cosmetics => self.render_cosmetics_view(ui),
                     ActiveTab::Workshop => self.render_workshop_maps_studio(ctx, ui),
+                    ActiveTab::Skyboxes => self.render_skyboxes_studio(ctx, ui),
                     ActiveTab::Graphics => self.render_graphics_ini_tab(ui),
                     ActiveTab::Controls => self.render_controls_ini_tab(ui),
                     ActiveTab::Decals => self.render_custom_decal_studio(ctx, ui),
@@ -1983,6 +2068,7 @@ impl eframe::App for RLSwapperGui {
                     ActiveTab::FlagsAndLoading => self.render_flags_and_loading_studio(ctx, ui),
                     ActiveTab::TextEditor => self.render_coalesced_text_tab(ui),
                     ActiveTab::Presets => self.render_presets_tab(ui),
+                    ActiveTab::Replays => self.render_replays_tab(ui),
                     ActiveTab::Health => self.render_active_health_tab(ui),
                 }
             });
@@ -2023,6 +2109,86 @@ impl eframe::App for RLSwapperGui {
 }
 
 impl RLSwapperGui {
+    pub(crate) fn render_group_subtabs(&mut self, ui: &mut egui::Ui, swap_cnt: usize) {
+        let bk_label = if swap_cnt > 0 {
+            format!("Backups ({})", swap_cnt)
+        } else {
+            "Backups".into()
+        };
+        let tabs: Vec<(ActiveTab, String)> = match self.active_tab {
+            ActiveTab::Workshop | ActiveTab::Skyboxes => vec![
+                (ActiveTab::Workshop, "Workshop Maps".into()),
+                (ActiveTab::Skyboxes, "Arena Skyboxes".into()),
+            ],
+            ActiveTab::Decals | ActiveTab::MatchBall => vec![
+                (ActiveTab::Decals, "Decals".into()),
+                (ActiveTab::MatchBall, "Match Ball".into()),
+            ],
+            ActiveTab::AvatarPfp | ActiveTab::Banner | ActiveTab::FlagsAndLoading => vec![
+                (ActiveTab::AvatarPfp, "Avatar".into()),
+                (ActiveTab::Banner, "Banner".into()),
+                (ActiveTab::FlagsAndLoading, "Flags & Screens".into()),
+            ],
+            ActiveTab::HudStudio | ActiveTab::TextEditor => vec![
+                (ActiveTab::HudStudio, "Boost HUD".into()),
+                (ActiveTab::TextEditor, "Game Text".into()),
+            ],
+            ActiveTab::Graphics | ActiveTab::Controls => vec![
+                (ActiveTab::Graphics, "Graphics".into()),
+                (ActiveTab::Controls, "Controls".into()),
+            ],
+            ActiveTab::Presets | ActiveTab::Replays | ActiveTab::Health => vec![
+                (ActiveTab::Presets, "Presets".into()),
+                (ActiveTab::Replays, "Replays".into()),
+                (ActiveTab::Health, bk_label),
+            ],
+            ActiveTab::Cosmetics | ActiveTab::Audio => return,
+        };
+
+        let mut next_tab: Option<ActiveTab> = None;
+        ui.horizontal_wrapped(|hui| {
+            hui.spacing_mut().item_spacing.x = 6.0;
+            for (t, lbl) in &tabs {
+                if segmented_btn(hui, self.active_tab == *t, lbl) {
+                    next_tab = Some(*t);
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        if let Some(t) = next_tab {
+            match t {
+                ActiveTab::Graphics => {
+                    self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
+                    if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                        self.gfx_ini_dark_now = cfg.dark_lighting;
+                        self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                        self.gfx_ini_readonly_now = ro;
+                        self.gfx_has_backup = bak;
+                    }
+                    self.gfx_diff_cache_dirty = true;
+                }
+                ActiveTab::Controls => {
+                    self.inp_config_dir_cache = ta_input_ini_path().and_then(|f| f.parent().map(|d| d.to_path_buf()));
+                    if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                        self.inp_cfg = cfg;
+                        self.inp_ini_readonly_now = ro;
+                        self.inp_has_backup = bak;
+                        self.inp_ini_exists = true;
+                    } else {
+                        self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
+                        self.inp_has_backup = false;
+                        self.inp_ini_readonly_now = false;
+                    }
+                }
+                ActiveTab::Health => self.refresh_health_report(),
+                ActiveTab::Replays => self.replays_dirty = true,
+                _ => {}
+            }
+            self.active_tab = t;
+        }
+    }
+
     fn handle_env_screenshot(&mut self, ctx: &egui::Context) {
         let Some((dir, pfx, idx, phase)) = self.snap_state.clone() else {
             return;
@@ -2341,6 +2507,7 @@ mod tests {
             custom_hud: None,
             workshop_map_id: Some("rings_map".into()),
             graphics_cfg: Some(GraphicsPresetId::DarkTextures.config()),
+            ..Default::default()
         };
         let pr_path = dir.join("preset.json");
         fs::write(&pr_path, serde_json::to_string_pretty(&preset).unwrap()).unwrap();
@@ -2569,6 +2736,8 @@ mod tests {
             audio_loading_preview_key: None,
             audio_custom_path: None,
             audio_custom_label: String::new(),
+            audio_custom_pcm: None,
+            audio_custom_edits: CustomAudioEditParams::default(),
             audio_custom_wav: None,
             audio_custom_duration: 0.0,
             audio_custom_filter_cat: 0,
@@ -2576,6 +2745,25 @@ mod tests {
             audio_pkg_resolving: HashSet::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
+            sky_arenas: Vec::new(),
+            sky_selected_idx: 0,
+            sky_search: String::new(),
+            sky_preset_idx: 0,
+            sky_custom_img: None,
+            sky_label: String::new(),
+            sky_brightness: 1.0,
+            sky_hide_clouds: false,
+            sky_preview_tex: None,
+            sky_preview_dirty: true,
+            saved_skies_cache: Vec::new(),
+            saved_skies_at: None,
+            replays_cache: Vec::new(),
+            replays_dirty: true,
+            replays_search: String::new(),
+            replays_selected_idx: 0,
+            replays_rename_buf: String::new(),
+            replays_rename_path: None,
+            replays_confirm_delete: None,
             crop_modal: None,
             workshop_library: Vec::new(),
             workshop_selected_idx: 0,
@@ -2772,6 +2960,7 @@ mod tests {
             }),
             hud: None,
             workshop_map_id: Some("leth_rings".into()),
+            ..Default::default()
         };
 
         let built = app.build_preset_from_active("Full Custom Loadout");
@@ -2860,6 +3049,7 @@ mod tests {
             }),
             hud: None,
             workshop_map_id: None,
+            ..Default::default()
         };
 
         app.sync_studio_from_active(false);
@@ -2960,6 +3150,7 @@ mod tests {
             custom_hud: None,
             workshop_map_id: None,
             graphics_cfg: None,
+            ..Default::default()
         };
         let folder = save_preset_to_folder(&pr).expect("preset folder created");
         assert!(folder.join("preset.json").is_file());
