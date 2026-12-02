@@ -107,14 +107,15 @@ impl RLSwapperGui {
                         } else {
                             egui::ScrollArea::vertical()
                                 .id_salt("replays_list_scroll")
+                                .auto_shrink([false, false])
                                 .max_height(list_h)
-                                .show_rows(lui, 44.0, filtered_idxs.len(), |sui, range| {
+                                .show_rows(lui, 58.0, filtered_idxs.len(), |sui, range| {
                                     for pos in range {
                                         let ri = filtered_idxs[pos];
                                         let r = &self.replays_cache[ri];
                                         let is_sel = sel_pos == pos;
                                         let avail_w = sui.available_width().max(120.0);
-                                        let (rect, resp) = sui.allocate_exact_size(Vec2::new(avail_w, 40.0), Sense::click());
+                                        let (rect, resp) = sui.allocate_exact_size(Vec2::new(avail_w, 52.0), Sense::click());
                                         if resp.hovered() {
                                             sui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                         }
@@ -128,8 +129,9 @@ impl RLSwapperGui {
                                             } else if resp.hovered() {
                                                 sui.painter().rect_filled(rect, Rounding::ZERO, BG_HOVER);
                                             }
-                                            let inner = rect.shrink2(Vec2::new(8.0, 4.0));
+                                            let inner = rect.shrink2(Vec2::new(10.0, 6.0));
                                             let mut rui = sui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::LEFT)));
+                                            rui.spacing_mut().item_spacing.y = 4.0;
                                             let title = if r.replay_name.is_empty() {
                                                 format!("{} ({}-{})", r.friendly_map, r.team0_score, r.team1_score)
                                             } else {
@@ -145,7 +147,7 @@ impl RLSwapperGui {
                                             });
                                             let sub = format!("{} · {} · {:.1} MB", r.friendly_map, r.date_str, (r.size_bytes as f64) / 1_048_576.0);
                                             rui.add(
-                                                egui::Label::new(RichText::new(sub).font(FontId::monospace(9.6)).color(TEXT_MUTED))
+                                                egui::Label::new(RichText::new(sub).font(FontId::monospace(9.5)).color(TEXT_MUTED))
                                                     .truncate()
                                                     .selectable(false),
                                             );
@@ -178,23 +180,44 @@ impl RLSwapperGui {
                                 (_, mt) if !mt.is_empty() => mt.to_string(),
                                 _ => "Match".into(),
                             };
-                            wui.label(
-                                RichText::new(format!(
-                                    "Arena: {}   ·   Mode: {}   ·   Score: {} - {}   ·   Length: {}",
-                                    r.friendly_map,
-                                    mode_lbl,
-                                    r.team0_score,
-                                    r.team1_score,
-                                    format_duration_short(r.total_seconds)
-                                ))
-                                .font(FontId::monospace(10.2))
-                                .color(TEXT_SECONDARY),
-                            );
-                            wui.label(
-                                RichText::new(format!("Recorded: {}   ·   Player: {}   ·   File: {}", r.date_str, r.player_name, r.filename))
-                                    .font(FontId::monospace(9.8))
-                                    .color(TEXT_MUTED),
-                            );
+                            let col_w = ((wui.available_width() - 16.0) * 0.5).max(110.0);
+                            egui::Grid::new("replay_meta_grid")
+                                .num_columns(2)
+                                .spacing([16.0, 4.0])
+                                .show(wui, |gui| {
+                                    gui.set_max_width(gui.available_width());
+                                    let cell = |cui: &mut egui::Ui, lbl: &str, val: &str, col: Color32| {
+                                        cui.allocate_ui_with_layout(
+                                            Vec2::new(col_w, 16.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |hui| {
+                                                hui.label(RichText::new(lbl).font(FontId::monospace(9.8)).color(TEXT_MUTED));
+                                                hui.add(
+                                                    egui::Label::new(RichText::new(val).font(FontId::monospace(10.0)).color(col))
+                                                        .truncate(),
+                                                );
+                                            },
+                                        );
+                                    };
+                                    cell(gui, "Arena:", &r.friendly_map, TEXT_SECONDARY);
+                                    cell(gui, "Score:", &format!("{} - {} ({})", r.team0_score, r.team1_score, mode_lbl), TEXT_SECONDARY);
+                                    gui.end_row();
+                                    cell(gui, "Length:", &format_duration_short(r.total_seconds), TEXT_SECONDARY);
+                                    cell(gui, "Recorded:", &r.date_str, TEXT_SECONDARY);
+                                    gui.end_row();
+                                    cell(gui, "Player:", &r.player_name, TEXT_SECONDARY);
+                                    cell(gui, "Size:", &format!("{:.1} MB", (r.size_bytes as f64) / 1_048_576.0), TEXT_SECONDARY);
+                                    gui.end_row();
+                                });
+                            wui.add_space(4.0);
+                            wui.horizontal(|hui| {
+                                hui.label(RichText::new("File:").font(FontId::monospace(9.5)).color(TEXT_MUTED));
+                                hui.add(
+                                    egui::Label::new(RichText::new(&r.filename).font(FontId::monospace(9.5)).color(TEXT_MUTED))
+                                        .truncate(),
+                                )
+                                .on_hover_text(&r.filename);
+                            });
                         });
                         ui.add_space(8.0);
 
@@ -287,18 +310,30 @@ impl RLSwapperGui {
                                 let gh = (wui.available_height() - 18.0).clamp(80.0, 220.0);
                                 egui::ScrollArea::vertical()
                                     .id_salt("replay_goals_scroll")
+                                    .auto_shrink([false, false])
                                     .max_height(gh)
                                     .show(wui, |sui| {
+                                        sui.set_min_width(sui.available_width());
                                         for (gi, g) in r.goals.iter().enumerate() {
                                             let sec = (g.frame as f32 / 30.0).max(0.0);
                                             let t_col = if g.team == 0 { MINT } else { CORAL };
                                             sui.horizontal(|hui| {
                                                 status_badge(hui, if g.team == 0 { "BLUE" } else { "ORNG" }, t_col, true);
-                                                hui.label(
-                                                    RichText::new(format!("#{}  {}  @ {}", gi + 1, g.player_name, format_duration_short(sec)))
-                                                        .font(FontId::monospace(10.5))
-                                                        .color(TEXT_PRIMARY),
+                                                hui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("#{}  {}", gi + 1, g.player_name))
+                                                            .font(FontId::monospace(10.5))
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .truncate(),
                                                 );
+                                                hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                                    rui.label(
+                                                        RichText::new(format!("@ {}", format_duration_short(sec)))
+                                                            .font(FontId::monospace(10.2))
+                                                            .color(TEXT_SECONDARY),
+                                                    );
+                                                });
                                             });
                                         }
                                     });

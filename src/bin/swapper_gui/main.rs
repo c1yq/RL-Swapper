@@ -355,6 +355,8 @@ pub(crate) struct RLSwapperGui {
 
     // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
     pub(crate) crop_modal: Option<ImageCropModal>,
+    // Interactive Audio Waveform Cutter Modal
+    pub(crate) audio_trim_modal: Option<AudioTrimModal>,
 
     // Workshop
     pub(crate) workshop_library: Vec<WorkshopMapEntry>,
@@ -745,7 +747,7 @@ impl RLSwapperGui {
             sky_custom_img: None,
             sky_label: String::new(),
             sky_brightness: 1.0,
-            sky_hide_clouds: false,
+            sky_hide_clouds: true,
             sky_preview_tex: None,
             sky_preview_dirty: true,
             saved_skies_cache: Vec::new(),
@@ -758,6 +760,7 @@ impl RLSwapperGui {
             replays_rename_path: None,
             replays_confirm_delete: None,
             crop_modal: None,
+            audio_trim_modal: None,
             workshop_library,
             workshop_selected_idx: 0,
             workshop_selected_online_idx: None,
@@ -1178,9 +1181,10 @@ impl eframe::App for RLSwapperGui {
                             };
                             self.audio_custom_wav = Some(wav);
                             self.audio_custom_duration = dur;
+                            self.open_audio_trim_modal_from_current();
                             self.status_is_error = false;
                             self.status_text = format!(
-                                "Loaded '{}' ({}) — trim, level, preview or inject",
+                                "Loaded '{}' ({}) — slide handles to cut or click Apply Cut",
                                 name,
                                 format_duration_short(dur)
                             );
@@ -1570,6 +1574,9 @@ impl eframe::App for RLSwapperGui {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 if self.crop_modal.is_some() {
                     self.crop_modal = None;
+                } else if self.audio_trim_modal.is_some() {
+                    self.stop_audio_preview();
+                    self.audio_trim_modal = None;
                 } else if self.show_update_modal && !self.update_downloading {
                     self.show_update_modal = false;
                 } else if self.show_reset_modal {
@@ -1578,6 +1585,7 @@ impl eframe::App for RLSwapperGui {
             }
             if !ctx.wants_keyboard_input()
                 && self.crop_modal.is_none()
+                && self.audio_trim_modal.is_none()
                 && !self.show_reset_modal
                 && !self.show_update_modal
                 && !self.is_busy
@@ -1587,6 +1595,7 @@ impl eframe::App for RLSwapperGui {
                 self.undo_last_swap();
             }
             if self.crop_modal.is_none()
+                && self.audio_trim_modal.is_none()
                 && !self.show_reset_modal
                 && !self.show_update_modal
                 && !self.is_busy
@@ -2076,6 +2085,8 @@ impl eframe::App for RLSwapperGui {
         if self.intro.is_none() {
             if self.crop_modal.is_some() {
                 self.render_image_crop_modal(ctx);
+            } else if self.audio_trim_modal.is_some() {
+                self.render_audio_trim_modal(ctx);
             } else if self.show_update_modal {
                 self.render_update_modal(ctx);
             } else if self.show_reset_modal {
@@ -2230,6 +2241,7 @@ impl RLSwapperGui {
                 if st.2 + 1 >= shots.len() {
                     self.show_reset_modal = false;
                     self.crop_modal = None;
+                    self.audio_trim_modal = None;
                     self.snap_state = None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
@@ -2241,6 +2253,7 @@ impl RLSwapperGui {
                     if next_open_crop.is_none() {
                         self.crop_modal = None;
                     }
+                    self.audio_trim_modal = None;
                 }
             } else if phase < 6 {
                 st.3 = phase + 1;
@@ -2752,7 +2765,7 @@ mod tests {
             sky_custom_img: None,
             sky_label: String::new(),
             sky_brightness: 1.0,
-            sky_hide_clouds: false,
+            sky_hide_clouds: true,
             sky_preview_tex: None,
             sky_preview_dirty: true,
             saved_skies_cache: Vec::new(),
@@ -2765,6 +2778,7 @@ mod tests {
             replays_rename_path: None,
             replays_confirm_delete: None,
             crop_modal: None,
+            audio_trim_modal: None,
             workshop_library: Vec::new(),
             workshop_selected_idx: 0,
             workshop_selected_online_idx: None,
@@ -3385,5 +3399,36 @@ mod tests {
             let _ = fs::write(pre_patch_snapshot_path(), bytes);
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compute_waveform_peaks_normalizes_and_clamps() {
+        let empty = DecodedPcmAudio {
+            sample_rate: 48_000,
+            channels: 2,
+            samples_i16: Vec::new(),
+            duration_secs: 0.0,
+        };
+        let p_empty = compute_waveform_peaks(&empty, 64);
+        assert_eq!(p_empty.len(), 64);
+        assert!(p_empty.iter().all(|&v| v >= 0.04 && v <= 1.0));
+
+        let mut samples = Vec::with_capacity(4800 * 2);
+        for i in 0..4800 {
+            let v = if i < 2400 { 4000i16 } else { 16000i16 };
+            samples.push(v);
+            samples.push(-v);
+        }
+        let pcm = DecodedPcmAudio {
+            sample_rate: 48_000,
+            channels: 2,
+            samples_i16: samples,
+            duration_secs: 0.1,
+        };
+        let p = compute_waveform_peaks(&pcm, 48);
+        assert_eq!(p.len(), 48);
+        assert!(p.iter().all(|&v| v >= 0.04 && v <= 1.0));
+        assert!(p[36] > p[12], "Second louder half must normalize higher than quiet first half");
+        assert!((p[36] - 1.0).abs() < 0.01);
     }
 }

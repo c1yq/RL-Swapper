@@ -539,5 +539,458 @@ impl RLSwapperGui {
             self.crop_modal = None;
         }
     }
+
+    pub(crate) fn render_audio_trim_modal(&mut self, ctx: &egui::Context) {
+        let mut scrim_clicked = false;
+        egui::Area::new(egui::Id::new("min_audio_trim_scrim"))
+            .fixed_pos(egui::pos2(0.0, 0.0))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                let r = ctx.screen_rect();
+                if ui.allocate_rect(r, Sense::click()).clicked() {
+                    scrim_clicked = true;
+                }
+                ui.painter()
+                    .rect_filled(r, Rounding::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 195));
+            });
+
+        let preview_key = "__audio_trim_preview__";
+        let is_preview_playing = self.audio_player.playing_key.as_deref() == Some(preview_key);
+        let preview_elapsed_secs = if is_preview_playing {
+            self.audio_player
+                .started_at
+                .map(|t| t.elapsed().as_secs_f32())
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        if is_preview_playing {
+            ctx.request_repaint();
+        }
+
+        let Some(ref mut modal) = self.audio_trim_modal else {
+            return;
+        };
+        let mut open = !scrim_clicked;
+        let mut cancelled = false;
+        let mut toggle_preview = false;
+        let mut stop_preview_now = false;
+        let mut apply_payload: Option<(DecodedPcmAudio, CustomAudioEditParams, String, PathBuf)> = None;
+
+        let raw_dur = modal.raw_pcm.duration_secs.max(0.05);
+        let min_cut_len = 0.05_f32.min(raw_dur * 0.5).max(0.01);
+        modal.edits.trim_start_secs = modal.edits.trim_start_secs.clamp(0.0, (raw_dur - min_cut_len).max(0.0));
+        if modal.edits.trim_end_secs <= modal.edits.trim_start_secs || modal.edits.trim_end_secs > raw_dur {
+            modal.edits.trim_end_secs = raw_dur;
+        } else {
+            modal.edits.trim_end_secs = modal
+                .edits
+                .trim_end_secs
+                .clamp((modal.edits.trim_start_secs + min_cut_len).min(raw_dur), raw_dur);
+        }
+
+        egui::Window::new("Cut Audio")
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .fade_out(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_ACTIVE))
+                    .rounding(Rounding::ZERO)
+                    .shadow(egui::Shadow::NONE)
+                    .inner_margin(egui::Margin::same(12.0)),
+            )
+            .fixed_size(Vec2::new(620.0, 344.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|hui| {
+                    hui.label(
+                        RichText::new("SLIDE LEFT / RIGHT HANDLES TO CUT  ·  DRAG CENTER TO MOVE")
+                            .font(FontId::monospace(10.0))
+                            .color(TEXT_MUTED),
+                    );
+                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        rui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{}  ({})", modal.label, format_duration_short(raw_dur)))
+                                    .font(FontId::monospace(10.2))
+                                    .color(TEXT_SECONDARY),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+
+                // Interactive dual-handle video-style audio timeline
+                let stage_sz = Vec2::new(592.0, 144.0);
+                let (stage_rect, stage_resp) = ui.allocate_exact_size(stage_sz, Sense::click_and_drag());
+                let painter = ui.painter_at(stage_rect);
+                painter.rect_filled(stage_rect, Rounding::ZERO, BG_WELL);
+                painter.rect_stroke(stage_rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+
+                let track = egui::Rect::from_min_max(
+                    egui::pos2(stage_rect.left() + 14.0, stage_rect.top() + 14.0),
+                    egui::pos2(stage_rect.right() - 14.0, stage_rect.bottom() - 24.0),
+                );
+                let sec_to_x = |s: f32| -> f32 { track.left() + (s / raw_dur).clamp(0.0, 1.0) * track.width() };
+                let x_to_sec = |x: f32| -> f32 { ((x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) * raw_dur };
+
+                let x_in_cur = sec_to_x(modal.edits.trim_start_secs);
+                let x_out_cur = sec_to_x(modal.edits.trim_end_secs);
+
+                let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+                let handle_hit_r = 13.0_f32;
+                let pick_hit = |px: f32| -> AudioTrimDrag {
+                    let dl = (px - x_in_cur).abs();
+                    let dr = (px - x_out_cur).abs();
+                    if dl <= handle_hit_r && dr <= handle_hit_r {
+                        if dl <= dr {
+                            AudioTrimDrag::LeftHandle
+                        } else {
+                            AudioTrimDrag::RightHandle
+                        }
+                    } else if dl <= handle_hit_r {
+                        AudioTrimDrag::LeftHandle
+                    } else if dr <= handle_hit_r {
+                        AudioTrimDrag::RightHandle
+                    } else if px > x_in_cur && px < x_out_cur {
+                        AudioTrimDrag::RangeWindow
+                    } else if px < x_in_cur {
+                        AudioTrimDrag::LeftHandle
+                    } else {
+                        AudioTrimDrag::RightHandle
+                    }
+                };
+
+                if stage_resp.hovered() && modal.drag == AudioTrimDrag::None {
+                    if let Some(pos) = pointer_pos {
+                        if stage_rect.contains(pos) {
+                            let dl = (pos.x - x_in_cur).abs();
+                            let dr = (pos.x - x_out_cur).abs();
+                            if dl <= handle_hit_r || dr <= handle_hit_r {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            } else if pos.x > x_in_cur && pos.x < x_out_cur {
+                                ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                            }
+                        }
+                    }
+                }
+
+                if stage_resp.drag_started() || (stage_resp.clicked() && modal.drag == AudioTrimDrag::None) {
+                    if let Some(pos) = pointer_pos {
+                        let mode = pick_hit(pos.x);
+                        modal.drag = mode;
+                        let s = x_to_sec(pos.x);
+                        match mode {
+                            AudioTrimDrag::RangeWindow => {
+                                modal.drag_grab_offset_secs = s - modal.edits.trim_start_secs;
+                            }
+                            AudioTrimDrag::LeftHandle => {
+                                let new_s = s.clamp(0.0, (modal.edits.trim_end_secs - min_cut_len).max(0.0));
+                                if (new_s - modal.edits.trim_start_secs).abs() > 0.002 {
+                                    modal.edits.trim_start_secs = new_s;
+                                    stop_preview_now = true;
+                                }
+                            }
+                            AudioTrimDrag::RightHandle => {
+                                let new_e = s.clamp((modal.edits.trim_start_secs + min_cut_len).min(raw_dur), raw_dur);
+                                if (new_e - modal.edits.trim_end_secs).abs() > 0.002 {
+                                    modal.edits.trim_end_secs = new_e;
+                                    stop_preview_now = true;
+                                }
+                            }
+                            AudioTrimDrag::None => {}
+                        }
+                    }
+                }
+
+                if stage_resp.dragged() {
+                    if let Some(pos) = pointer_pos {
+                        let s = x_to_sec(pos.x);
+                        match modal.drag {
+                            AudioTrimDrag::LeftHandle => {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                modal.edits.trim_start_secs = s.clamp(0.0, (modal.edits.trim_end_secs - min_cut_len).max(0.0));
+                                stop_preview_now = true;
+                            }
+                            AudioTrimDrag::RightHandle => {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                modal.edits.trim_end_secs = s.clamp((modal.edits.trim_start_secs + min_cut_len).min(raw_dur), raw_dur);
+                                stop_preview_now = true;
+                            }
+                            AudioTrimDrag::RangeWindow => {
+                                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                                let span = (modal.edits.trim_end_secs - modal.edits.trim_start_secs).max(min_cut_len);
+                                let new_s = (s - modal.drag_grab_offset_secs).clamp(0.0, (raw_dur - span).max(0.0));
+                                modal.edits.trim_start_secs = new_s;
+                                modal.edits.trim_end_secs = (new_s + span).min(raw_dur);
+                                stop_preview_now = true;
+                            }
+                            AudioTrimDrag::None => {}
+                        }
+                    }
+                }
+                if stage_resp.drag_stopped() || !stage_resp.dragged() {
+                    modal.drag = AudioTrimDrag::None;
+                }
+
+                let max_fade = ((modal.edits.trim_end_secs - modal.edits.trim_start_secs).max(0.0)).min(2.0);
+                modal.edits.fade_out_secs = modal.edits.fade_out_secs.clamp(0.0, max_fade);
+
+                let x_in = sec_to_x(modal.edits.trim_start_secs);
+                let x_out = sec_to_x(modal.edits.trim_end_secs);
+
+                // Waveform center axis + peaks
+                let mid_y = track.center().y;
+                painter.line_segment(
+                    [egui::pos2(track.left(), mid_y), egui::pos2(track.right(), mid_y)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
+                );
+                let n_bins = modal.peaks.len().max(1);
+                let step = track.width() / n_bins as f32;
+                let bar_w = (step * 0.66).clamp(1.5, 4.0);
+                let gain_mul = 10.0_f32.powf(modal.edits.gain_db.clamp(-18.0, 12.0) / 20.0);
+                let half_max_h = track.height() * 0.44;
+                for (bi, &pk) in modal.peaks.iter().enumerate() {
+                    let bx = track.left() + (bi as f32 + 0.5) * step;
+                    let inside = bx >= x_in && bx <= x_out;
+                    let scaled = if inside { (pk * gain_mul).clamp(0.04, 1.0) } else { pk };
+                    let hh = (scaled * half_max_h).max(2.0);
+                    let bar_r = egui::Rect::from_center_size(egui::pos2(bx, mid_y), Vec2::new(bar_w, hh * 2.0));
+                    let col = if inside {
+                        MINT
+                    } else {
+                        Color32::from_rgba_unmultiplied(120, 130, 145, 85)
+                    };
+                    painter.rect_filled(bar_r, Rounding::ZERO, col);
+                }
+
+                // Dim scrim over trimmed-out left & right tails
+                let scrim_col = Color32::from_rgba_unmultiplied(0, 0, 0, 148);
+                if x_in > track.left() {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(track.min, egui::pos2(x_in, track.bottom())),
+                        Rounding::ZERO,
+                        scrim_col,
+                    );
+                }
+                if x_out < track.right() {
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(x_out, track.top()), track.max),
+                        Rounding::ZERO,
+                        scrim_col,
+                    );
+                }
+
+                // Selected region highlight rails (video-editor trim bracket)
+                let sel_rect = egui::Rect::from_min_max(egui::pos2(x_in, track.top()), egui::pos2(x_out, track.bottom()));
+                painter.rect_filled(sel_rect, Rounding::ZERO, Color32::from_rgba_unmultiplied(112, 243, 152, 16));
+                painter.line_segment(
+                    [egui::pos2(x_in, track.top()), egui::pos2(x_out, track.top())],
+                    Stroke::new(2.5_f32, MINT),
+                );
+                painter.line_segment(
+                    [egui::pos2(x_in, track.bottom()), egui::pos2(x_out, track.bottom())],
+                    Stroke::new(2.5_f32, MINT),
+                );
+
+                // Left (IN) and Right (OUT) draggable vertical slide handles
+                for (hx, is_left) in [(x_in, true), (x_out, false)] {
+                    let active = (is_left && modal.drag == AudioTrimDrag::LeftHandle)
+                        || (!is_left && modal.drag == AudioTrimDrag::RightHandle);
+                    let hov = pointer_pos.map_or(false, |p| stage_rect.contains(p) && (p.x - hx).abs() <= handle_hit_r);
+                    let h_rect = egui::Rect::from_min_max(
+                        egui::pos2(hx - 6.0, track.top() - 4.0),
+                        egui::pos2(hx + 6.0, track.bottom() + 4.0),
+                    );
+                    let h_fill = if active || hov { WHITE_CTA_BG } else { MINT };
+                    painter.rect_filled(h_rect, Rounding::ZERO, h_fill);
+                    painter.rect_stroke(h_rect, Rounding::ZERO, Stroke::new(1.0_f32, Color32::BLACK));
+                    for gx in [-2.0_f32, 0.0, 2.0] {
+                        painter.line_segment(
+                            [egui::pos2(hx + gx, h_rect.center().y - 11.0), egui::pos2(hx + gx, h_rect.center().y + 11.0)],
+                            Stroke::new(1.0_f32, Color32::from_rgb(12, 16, 14)),
+                        );
+                    }
+                }
+
+                // Live animated playhead
+                if is_preview_playing {
+                    let play_s = (modal.edits.trim_start_secs + preview_elapsed_secs).min(modal.edits.trim_end_secs);
+                    let px = sec_to_x(play_s);
+                    painter.line_segment(
+                        [egui::pos2(px, track.top() - 3.0), egui::pos2(px, track.bottom() + 3.0)],
+                        Stroke::new(2.0_f32, WHITE_CTA_BG),
+                    );
+                }
+
+                // Bottom time ruler ticks (5 marks)
+                let ruler_y = stage_rect.bottom() - 12.0;
+                for i in 0..=4 {
+                    let f = i as f32 / 4.0;
+                    let tx = track.left() + f * track.width();
+                    let ts = f * raw_dur;
+                    let align = if i == 0 {
+                        egui::Align2::LEFT_CENTER
+                    } else if i == 4 {
+                        egui::Align2::RIGHT_CENTER
+                    } else {
+                        egui::Align2::CENTER_CENTER
+                    };
+                    painter.text(
+                        egui::pos2(tx, ruler_y),
+                        align,
+                        format!("{:.2}s", ts),
+                        FontId::monospace(9.2),
+                        TEXT_MUTED,
+                    );
+                }
+
+                ui.add_space(8.0);
+
+                // Timecode summary + Preview Cut button
+                let sel_dur = (modal.edits.trim_end_secs - modal.edits.trim_start_secs).max(0.0);
+                ui.horizontal(|hui| {
+                    hui.label(
+                        RichText::new(format!("IN {:.2}s", modal.edits.trim_start_secs))
+                            .font(FontId::monospace(10.8))
+                            .color(TEXT_SECONDARY),
+                    );
+                    hui.add_space(10.0);
+                    hui.label(
+                        RichText::new(format!("OUT {:.2}s", modal.edits.trim_end_secs))
+                            .font(FontId::monospace(10.8))
+                            .color(TEXT_SECONDARY),
+                    );
+                    hui.add_space(10.0);
+                    hui.label(
+                        RichText::new(format!("CUT {:.2}s", sel_dur))
+                            .font(FontId::monospace(11.0))
+                            .color(MINT)
+                            .strong(),
+                    );
+                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        let space_play = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
+                        if rui
+                            .add(pill_button(
+                                if is_preview_playing { "■ Stop" } else { "▶ Preview Cut" },
+                                if is_preview_playing { CORAL } else { MINT },
+                            ))
+                            .clicked()
+                            || space_play
+                        {
+                            toggle_preview = true;
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // Compact Volume + Fade Out controls
+                ui.horizontal(|hui| {
+                    hui.label(RichText::new("Volume").font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    if hui
+                        .add(
+                            egui::Slider::new(&mut modal.edits.gain_db, -18.0..=12.0)
+                                .suffix(" dB")
+                                .fixed_decimals(1),
+                        )
+                        .changed()
+                    {
+                        stop_preview_now = true;
+                    }
+                    hui.add_space(14.0);
+                    hui.label(RichText::new("Fade Out").font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    if hui
+                        .add(
+                            egui::Slider::new(&mut modal.edits.fade_out_secs, 0.0..=max_fade)
+                                .suffix("s")
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                    {
+                        stop_preview_now = true;
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Footer CTA bar
+                ui.horizontal(|ui| {
+                    if ui.add(pill_button("Reset", TEXT_SECONDARY)).clicked() {
+                        modal.edits = CustomAudioEditParams {
+                            trim_start_secs: 0.0,
+                            trim_end_secs: raw_dur,
+                            gain_db: 0.0,
+                            fade_out_secs: 0.0,
+                        };
+                        stop_preview_now = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        let enter_apply = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                        if white_cta_button(rui, true, "Apply Cut", 104.0) || enter_apply {
+                            apply_payload = Some((
+                                modal.raw_pcm.clone(),
+                                modal.edits,
+                                modal.label.clone(),
+                                modal.source_path.clone(),
+                            ));
+                        }
+                        if rui.add(pill_button("Cancel", CORAL)).clicked() {
+                            cancelled = true;
+                        }
+                    });
+                });
+            });
+
+        if stop_preview_now && !toggle_preview && is_preview_playing {
+            self.stop_audio_preview();
+        }
+        if toggle_preview {
+            if is_preview_playing {
+                self.stop_audio_preview();
+            } else if let Some((dur, wav)) = self.audio_trim_modal.as_ref().map(|m| {
+                let proc_pcm = process_pcm_with_edits(&m.raw_pcm, &m.edits);
+                (proc_pcm.duration_secs, build_playable_stereo_wav(&proc_pcm))
+            }) {
+                self.stop_audio_preview();
+                if let Err(e) = self.audio_player.play_wav(preview_key.to_string(), wav, dur) {
+                    self.status_is_error = true;
+                    self.status_text = e;
+                }
+            }
+        }
+
+        open &= !cancelled;
+        if let Some((raw_pcm, edits, lbl, sp)) = apply_payload {
+            self.stop_audio_preview();
+            let proc_pcm = process_pcm_with_edits(&raw_pcm, &edits);
+            let dur = proc_pcm.duration_secs;
+            self.audio_custom_path = Some(sp);
+            self.audio_custom_label = lbl.clone();
+            self.audio_custom_pcm = Some(raw_pcm);
+            self.audio_custom_edits = edits;
+            self.audio_custom_duration = dur;
+            self.audio_custom_wav = Some(build_playable_stereo_wav(&proc_pcm));
+            self.audio_trim_modal = None;
+            self.status_is_error = false;
+            self.status_text = format!(
+                "Cut applied to '{}' ({} -> {})",
+                lbl,
+                format_duration_short(edits.trim_start_secs),
+                format_duration_short(edits.trim_end_secs)
+            );
+        } else if !open {
+            if is_preview_playing {
+                self.stop_audio_preview();
+            }
+            self.audio_trim_modal = None;
+        }
+    }
 }
 

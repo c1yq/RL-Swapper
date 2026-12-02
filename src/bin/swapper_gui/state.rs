@@ -81,6 +81,61 @@ pub(crate) struct ImageCropModal {
     pub(crate) pan_y: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AudioTrimDrag {
+    None,
+    LeftHandle,
+    RightHandle,
+    RangeWindow,
+}
+
+pub(crate) struct AudioTrimModal {
+    pub(crate) label: String,
+    pub(crate) source_path: PathBuf,
+    pub(crate) raw_pcm: DecodedPcmAudio,
+    pub(crate) peaks: Vec<f32>,
+    pub(crate) edits: CustomAudioEditParams,
+    pub(crate) drag: AudioTrimDrag,
+    pub(crate) drag_grab_offset_secs: f32,
+}
+
+pub(crate) fn compute_waveform_peaks(pcm: &DecodedPcmAudio, bins: usize) -> Vec<f32> {
+    let bins = bins.max(16);
+    if pcm.samples_i16.is_empty() {
+        return vec![0.05; bins];
+    }
+    let ch = (pcm.channels as usize).max(1);
+    let total_frames = pcm.samples_i16.len() / ch;
+    if total_frames == 0 {
+        return vec![0.05; bins];
+    }
+    let mut out = vec![0.0f32; bins];
+    let mut max_p = 0.0f32;
+    for b in 0..bins {
+        let f0 = (b * total_frames) / bins;
+        let f1 = (((b + 1) * total_frames) / bins).max(f0 + 1).min(total_frames);
+        let s0 = f0 * ch;
+        let s1 = (f1 * ch).min(pcm.samples_i16.len());
+        let mut pk = 0i32;
+        for &s in &pcm.samples_i16[s0..s1] {
+            let a = (s as i32).abs();
+            if a > pk {
+                pk = a;
+            }
+        }
+        let v = (pk as f32) / 32768.0;
+        if v > max_p {
+            max_p = v;
+        }
+        out[b] = v;
+    }
+    let inv = if max_p > 1e-4 { 1.0 / max_p } else { 1.0 };
+    for v in &mut out {
+        *v = (*v * inv).clamp(0.04, 1.0);
+    }
+    out
+}
+
 pub(crate) struct IconJob {
     pub(crate) cache_key: String,
     pub(crate) cooked_dir: PathBuf,

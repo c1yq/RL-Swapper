@@ -490,6 +490,7 @@ impl RLSwapperGui {
             let mut pick_custom = false;
             let mut pick_saved: Option<PathBuf> = None;
             let mut play_custom = false;
+            let mut open_cutter = false;
             let targets_snap = self.audio_cached_targets.clone();
             let playing_key = self.audio_player.playing_key.clone();
             let loading_key = self.audio_loading_preview_key.clone();
@@ -540,6 +541,14 @@ impl RLSwapperGui {
                                 {
                                     play_custom = true;
                                 }
+                                if self.audio_custom_pcm.is_some()
+                                    && hui
+                                        .add(pill_button("Cut Audio", LEMON))
+                                        .on_hover_text("Open dual-handle waveform trimmer")
+                                        .clicked()
+                                {
+                                    open_cutter = true;
+                                }
                                 hui.add(
                                     egui::Label::new(
                                         RichText::new(format!(
@@ -556,54 +565,40 @@ impl RLSwapperGui {
                             wui.add_space(6.0);
                             if let Some(raw_pcm) = self.audio_custom_pcm.clone() {
                                 let raw_dur = raw_pcm.duration_secs.max(0.05);
-                                let mut edited_changed = false;
-                                if self.audio_custom_edits.trim_end_secs <= 0.0 || self.audio_custom_edits.trim_end_secs > raw_dur {
-                                    self.audio_custom_edits.trim_end_secs = raw_dur;
-                                }
-                                let max_start = (self.audio_custom_edits.trim_end_secs - 0.05).max(0.0);
-                                wui.horizontal(|sri| {
-                                    sri.label(RichText::new("Start").font(FontId::monospace(9.8)).color(TEXT_MUTED));
-                                    edited_changed |= sri
-                                        .add(egui::Slider::new(&mut self.audio_custom_edits.trim_start_secs, 0.0..=max_start).suffix("s").fixed_decimals(2))
-                                        .changed();
-                                });
-                                let min_end = (self.audio_custom_edits.trim_start_secs + 0.05).min(raw_dur);
-                                wui.horizontal(|sri| {
-                                    sri.label(RichText::new("End  ").font(FontId::monospace(9.8)).color(TEXT_MUTED));
-                                    edited_changed |= sri
-                                        .add(egui::Slider::new(&mut self.audio_custom_edits.trim_end_secs, min_end..=raw_dur).suffix("s").fixed_decimals(2))
-                                        .changed();
-                                });
-                                wui.horizontal(|sri| {
-                                    sri.label(RichText::new("Vol  ").font(FontId::monospace(9.8)).color(TEXT_MUTED));
-                                    edited_changed |= sri
-                                        .add(egui::Slider::new(&mut self.audio_custom_edits.gain_db, -18.0..=12.0).suffix(" dB").fixed_decimals(1))
-                                        .changed();
-                                });
-                                let max_fade = ((self.audio_custom_edits.trim_end_secs - self.audio_custom_edits.trim_start_secs).max(0.0)).min(2.0);
-                                wui.horizontal(|sri| {
-                                    sri.label(RichText::new("Fade ").font(FontId::monospace(9.8)).color(TEXT_MUTED));
-                                    edited_changed |= sri
-                                        .add(egui::Slider::new(&mut self.audio_custom_edits.fade_out_secs, 0.0..=max_fade).suffix("s").fixed_decimals(2))
-                                        .changed();
-                                    if !self.audio_custom_edits.is_identity(raw_dur) && sri.add(pill_button("Reset", TEXT_MUTED)).clicked() {
+                                let edited = !self.audio_custom_edits.is_identity(raw_dur);
+                                let summary = if edited {
+                                    format!(
+                                        "Cut: {:.2}s – {:.2}s ({:.2}s)  ·  Vol {:+.1} dB  ·  Fade {:.2}s",
+                                        self.audio_custom_edits.trim_start_secs,
+                                        self.audio_custom_edits.trim_end_secs,
+                                        (self.audio_custom_edits.trim_end_secs - self.audio_custom_edits.trim_start_secs).max(0.0),
+                                        self.audio_custom_edits.gain_db,
+                                        self.audio_custom_edits.fade_out_secs
+                                    )
+                                } else {
+                                    format!("Full clip ({}) — click Cut Audio to trim with sliders.", format_duration_short(raw_dur))
+                                };
+                                wui.horizontal_wrapped(|hui| {
+                                    hui.label(
+                                        RichText::new(summary)
+                                            .font(FontId::monospace(9.8))
+                                            .color(if edited { MINT } else { TEXT_MUTED }),
+                                    );
+                                    if edited && hui.add(pill_button("Reset Cut", TEXT_MUTED)).clicked() {
+                                        if self.audio_player.playing_key.as_deref() == Some("__custom_user_audio__") {
+                                            self.stop_audio_preview();
+                                        }
                                         self.audio_custom_edits = CustomAudioEditParams {
                                             trim_start_secs: 0.0,
                                             trim_end_secs: raw_dur,
                                             gain_db: 0.0,
                                             fade_out_secs: 0.0,
                                         };
-                                        edited_changed = true;
+                                        let proc_pcm = process_pcm_with_edits(&raw_pcm, &self.audio_custom_edits);
+                                        self.audio_custom_duration = proc_pcm.duration_secs;
+                                        self.audio_custom_wav = Some(build_playable_stereo_wav(&proc_pcm));
                                     }
                                 });
-                                if edited_changed {
-                                    if self.audio_player.playing_key.as_deref() == Some("__custom_user_audio__") {
-                                        self.stop_audio_preview();
-                                    }
-                                    let proc_pcm = process_pcm_with_edits(&raw_pcm, &self.audio_custom_edits);
-                                    self.audio_custom_duration = proc_pcm.duration_secs;
-                                    self.audio_custom_wav = Some(build_playable_stereo_wav(&proc_pcm));
-                                }
                             } else {
                                 wui.add(
                                     egui::Label::new(
@@ -788,6 +783,9 @@ impl RLSwapperGui {
             }
             if play_custom {
                 self.toggle_play_custom_sound();
+            }
+            if open_cutter {
+                self.open_audio_trim_modal_from_current();
             }
         });
     }
@@ -1519,6 +1517,7 @@ impl RLSwapperGui {
                                     .color(MINT),
                             );
                             ui.add_space(5.0);
+                            let mut open_cutter = false;
                             ui.horizontal_wrapped(|hui| {
                                 if hui
                                     .add_enabled(!self.is_busy, pill_button("Choose File...", TEXT_PRIMARY))
@@ -1539,6 +1538,14 @@ impl RLSwapperGui {
                                 {
                                     play_custom = true;
                                 }
+                                if self.audio_custom_pcm.is_some()
+                                    && hui
+                                        .add(pill_button("Cut Audio", LEMON))
+                                        .on_hover_text("Open dual-handle waveform trimmer")
+                                        .clicked()
+                                {
+                                    open_cutter = true;
+                                }
                                 let can_inj = !self.is_busy
                                     && !self.rl_running
                                     && self.audio_custom_path.is_some()
@@ -1551,14 +1558,30 @@ impl RLSwapperGui {
                                     do_inject = true;
                                 }
                             });
+                            if open_cutter {
+                                self.open_audio_trim_modal_from_current();
+                            }
                             ui.add_space(6.0);
                             if !self.audio_custom_label.is_empty() {
+                                let cut_tag = self
+                                    .audio_custom_pcm
+                                    .as_ref()
+                                    .filter(|p| !self.audio_custom_edits.is_identity(p.duration_secs.max(0.05)))
+                                    .map(|_| {
+                                        format!(
+                                            " · Cut {:.2}s–{:.2}s",
+                                            self.audio_custom_edits.trim_start_secs,
+                                            self.audio_custom_edits.trim_end_secs
+                                        )
+                                    })
+                                    .unwrap_or_default();
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(format!(
-                                            "Loaded: {}  ({})  ->  replaces {} in {}",
+                                            "Loaded: {}  ({}{})  ->  replaces {} in {}",
                                             self.audio_custom_label,
                                             format_duration_short(self.audio_custom_duration),
+                                            cut_tag,
                                             match self.audio_selected_stream_idx {
                                                 Some(idx) => format!("Clip #{}", idx + 1),
                                                 None => format!("all {} stream(s)", bnk.streams.len()),

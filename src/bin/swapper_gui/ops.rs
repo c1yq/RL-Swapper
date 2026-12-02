@@ -652,6 +652,37 @@ impl RLSwapperGui {
         self.audio_player.stop();
     }
 
+    pub(crate) fn open_audio_trim_modal_from_current(&mut self) {
+        let (Some(path), Some(pcm)) = (self.audio_custom_path.clone(), self.audio_custom_pcm.clone()) else {
+            return;
+        };
+        self.stop_audio_preview();
+        let raw_dur = pcm.duration_secs.max(0.05);
+        let mut edits = self.audio_custom_edits;
+        if edits.trim_end_secs <= 0.0 || edits.trim_end_secs > raw_dur {
+            edits.trim_end_secs = raw_dur;
+        }
+        edits.trim_start_secs = edits.trim_start_secs.clamp(0.0, (edits.trim_end_secs - 0.01).max(0.0));
+        let peaks = compute_waveform_peaks(&pcm, 180);
+        let label = if self.audio_custom_label.is_empty() {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Custom Sound")
+                .to_string()
+        } else {
+            self.audio_custom_label.clone()
+        };
+        self.audio_trim_modal = Some(AudioTrimModal {
+            label,
+            source_path: path,
+            raw_pcm: pcm,
+            peaks,
+            edits,
+            drag: AudioTrimDrag::None,
+            drag_grab_offset_secs: 0.0,
+        });
+    }
+
     pub(crate) fn bump_swaps_revision(&mut self) {
         self.swaps_revision = self.swaps_revision.wrapping_add(1);
     }

@@ -21,6 +21,8 @@ pub const KNOWN_SKY_ARENAS: &[(&str, &str)] = &[
     ("EuroStadium_Dusk_P.upk", "Mannfield (Dusk)"),
     ("EuroStadium_P.upk", "Mannfield"),
     ("EuroStadium_Night_P.upk", "Mannfield (Night)"),
+    ("EuroStadium_Rainy_P.upk", "Mannfield (Stormy)"),
+    ("EuroStadium_SnowNight_P.upk", "Mannfield (Snowy)"),
     ("Farm_P.upk", "Farmstead"),
     ("Farm_Night_P.upk", "Farmstead (Night)"),
     ("Farm_GRS_P.upk", "Farmstead (Pitched)"),
@@ -29,23 +31,45 @@ pub const KNOWN_SKY_ARENAS: &[(&str, &str)] = &[
     ("Outlaw_Oasis_P.upk", "Deadeye Canyon (Oasis)"),
     ("FF_Dusk_P.upk", "Estadio Vida"),
     ("UF_Day_P.upk", "Futura Garden"),
+    ("UF_Night_P.upk", "Futura Garden (Night)"),
     ("Mall_Day_P.upk", "Sovereign Heights"),
+    ("Paname_Dusk_P.upk", "Parc de Paris"),
+    ("Street_P.upk", "Sovereign Heights (Street)"),
+    ("HoopsStreet_P.upk", "The Block (Hoops)"),
     ("CS_P.upk", "Champions Field"),
     ("CS_Day_P.upk", "Champions Field (Day)"),
     ("BB_P.upk", "Champions Field (NFL)"),
     ("Swoosh_P.upk", "Champions Field (Nike FC)"),
     ("Stadium_P.upk", "DFH Stadium"),
+    ("Stadium_Day_P.upk", "DFH Stadium (Day)"),
+    ("Stadium_Winter_P.upk", "DFH Stadium (Snowy)"),
+    ("Stadium_Foggy_P.upk", "DFH Stadium (Stormy)"),
+    ("Stadium_10A_P.upk", "DFH Stadium (10th Anniv)"),
+    ("Stadium_Race_Day_P.upk", "DFH Stadium (Circuit)"),
     ("Park_P.upk", "Beckwith Park"),
     ("Park_Night_P.upk", "Beckwith Park (Midnight)"),
+    ("Park_Rainy_P.upk", "Beckwith Park (Stormy)"),
+    ("Park_Snowy_P.upk", "Beckwith Park (Snowy)"),
     ("UtopiaStadium_P.upk", "Utopia Coliseum"),
     ("UtopiaStadium_Dusk_P.upk", "Utopia Coliseum (Dusk)"),
     ("UtopiaStadium_Snow_P.upk", "Utopia Coliseum (Snowy)"),
+    ("UtopiaStadium_Lux_P.upk", "Utopia Coliseum (Gilded)"),
     ("Beach_Night_P.upk", "Salty Shores (Night)"),
     ("NeoTokyo_Standard_P.upk", "Neo Tokyo"),
     ("NeoTokyo_P.upk", "Tokyo Underpass"),
+    ("NeoTokyo_Arcade_P.upk", "Neo Tokyo (Arcade)"),
+    ("NeoTokyo_Toon_P.upk", "Neo Tokyo (Comic)"),
+    ("NeoTokyo_Hax_P.upk", "Neo Tokyo (Hacked)"),
     ("TrainStation_P.upk", "Urban Central"),
     ("TrainStation_Night_P.upk", "Urban Central (Night)"),
     ("TrainStation_Dawn_P.upk", "Urban Central (Dawn)"),
+    ("Haunted_TrainStation_P.upk", "Urban Central (Haunted)"),
+    ("Wasteland_P.upk", "Wasteland"),
+    ("Wasteland_Night_P.upk", "Wasteland (Night)"),
+    ("Wasteland_S_P.upk", "Wasteland (Pitched)"),
+    ("Wasteland_Night_S_P.upk", "Wasteland (Night Pitched)"),
+    ("ARC_Standard_Sky.upk", "Starbase ARC"),
+    ("Underwater_P.upk", "AquaDome"),
 ];
 
 pub const SKY_PRESETS: [&str; 5] = [
@@ -77,61 +101,309 @@ pub fn list_sky_arenas(cooked_dir: &Path) -> Vec<(String, String)> {
     out
 }
 
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn hash3(ix: i32, iy: i32, iz: i32) -> u32 {
+    let mut h = (ix as u32).wrapping_mul(374761393)
+        ^ (iy as u32).wrapping_mul(668265263)
+        ^ (iz as u32).wrapping_mul(2147483647);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+    h ^ (h >> 16)
+}
+
+#[inline]
+fn hash3_f(ix: i32, iy: i32, iz: i32, salt: u32) -> f32 {
+    let h = hash3(ix, iy, iz) ^ salt.wrapping_mul(2654435761);
+    let h = h.wrapping_mul(2246822519);
+    ((h >> 8) & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+fn value_noise3(x: f32, y: f32, z: f32) -> f32 {
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let iz = z.floor() as i32;
+    let fx = x - ix as f32;
+    let fy = y - iy as f32;
+    let fz = z - iz as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+
+    let mut acc = 0.0f32;
+    for dz in 0..=1 {
+        let wz = if dz == 0 { 1.0 - uz } else { uz };
+        for dy in 0..=1 {
+            let wy = if dy == 0 { 1.0 - uy } else { uy };
+            for dx in 0..=1 {
+                let wx = if dx == 0 { 1.0 - ux } else { ux };
+                acc += wx * wy * wz * hash3_f(ix + dx, iy + dy, iz + dz, 11);
+            }
+        }
+    }
+    acc
+}
+
+fn fbm3(mut x: f32, mut y: f32, mut z: f32) -> f32 {
+    let mut sum = 0.0f32;
+    let mut amp = 0.55f32;
+    for _ in 0..4 {
+        sum += amp * value_noise3(x, y, z);
+        x *= 2.07;
+        y *= 2.07;
+        z *= 2.07;
+        amp *= 0.5;
+    }
+    sum.clamp(0.0, 1.0)
+}
+
+/// Evaluates an isotropic 3D spherical starfield on direction `(dx, dy, dz)` so stars are
+/// crisp round dots everywhere including directly overhead at the zenith pole.
+fn sample_3d_stars(dx: f32, dy: f32, dz: f32) -> f32 {
+    // Attenuate right inside the <1.5 deg zenith texel ring so row 0 stays strictly uniform
+    let pole_guard = smoothstep(0.008, 0.032, (1.0 - dz.abs()).max(0.0));
+    if pole_guard <= 0.001 {
+        return 0.0;
+    }
+    let scale = 28.0f32;
+    let sx = dx * scale;
+    let sy = dy * scale;
+    let sz = dz * scale;
+    let ix = sx.floor() as i32;
+    let iy = sy.floor() as i32;
+    let iz = sz.floor() as i32;
+    let mut best = 0.0f32;
+    for oz in -1..=1 {
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let cx = ix + ox;
+                let cy = iy + oy;
+                let cz = iz + oz;
+                if (hash3(cx, cy, cz) & 0x7) != 1 {
+                    continue;
+                }
+                let px = cx as f32 + 0.15 + 0.70 * hash3_f(cx, cy, cz, 1);
+                let py = cy as f32 + 0.15 + 0.70 * hash3_f(cx, cy, cz, 2);
+                let pz = cz as f32 + 0.15 + 0.70 * hash3_f(cx, cy, cz, 3);
+                let d2 = (sx - px) * (sx - px) + (sy - py) * (sy - py) + (sz - pz) * (sz - pz);
+                let r = 0.08 + 0.12 * hash3_f(cx, cy, cz, 4);
+                if d2 < r * r {
+                    let bright = (1.0 - d2.sqrt() / r).powf(2.2) * (0.45 + 0.55 * hash3_f(cx, cy, cz, 5));
+                    if bright > best {
+                        best = bright;
+                    }
+                }
+            }
+        }
+    }
+    best * pole_guard
+}
+
 pub fn generate_procedural_sky(preset: &str, width: u32, height: u32) -> RgbaImage {
     let w = width.max(64);
     let h = height.max(32);
+    if preset == "OLED Pitch Black" {
+        return RgbaImage::from_pixel(w, h, Rgba([4, 4, 6, 255]));
+    }
     RgbaImage::from_fn(w, h, |x, y| {
-        let u = x as f32 / w as f32;
-        let v = y as f32 / h as f32; // 0 = zenith, 1 = horizon/nadir
-        let star_hash = (x.wrapping_mul(2654435761) ^ y.wrapping_mul(2246822519)).wrapping_mul(3266489917);
-        let star = if (star_hash & 0x3FF) == 1 {
-            ((star_hash >> 12) & 0xFF) as f32 / 255.0
-        } else {
-            0.0
-        };
+        let u = (x as f32 + 0.5) / w as f32;
+        let v = y as f32 / (h.saturating_sub(1).max(1)) as f32; // 0.0 = exact zenith, 1.0 = horizon
+        let phi = u * std::f32::consts::TAU;
+        let theta = v * std::f32::consts::FRAC_PI_2;
+        let st = theta.sin();
+        let dx = st * phi.cos();
+        let dy = st * phi.sin();
+        let dz = theta.cos(); // 1.0 at zenith, 0.0 at horizon
+
+        let star = sample_3d_stars(dx, dy, dz);
 
         match preset {
             "Aurora Borealis" => {
-                let wave = ((u * 18.8 + (v * 6.0).sin() * 1.4).sin() * 0.5 + 0.5)
-                    * (1.0 - (v - 0.36).abs() * 3.1).clamp(0.0, 1.0);
-                let r = (6.0 + 24.0 * wave + star * 190.0).clamp(0.0, 255.0) as u8;
-                let g = (12.0 + 195.0 * wave + star * 210.0).clamp(0.0, 255.0) as u8;
-                let b = (24.0 + 150.0 * wave + star * 240.0).clamp(0.0, 255.0) as u8;
+                let flow = fbm3(dx * 2.6 + 1.3, dy * 2.6 - 0.7, dz * 2.2);
+                let curtain = ((dx * 4.2 + dy * 2.1 + flow * 3.4).sin() * 0.5 + 0.5).powf(1.5);
+                let arch = smoothstep(0.04, 0.28, dz) * (0.35 + 0.65 * (1.0 - dz * 0.65));
+                let wave = (curtain * arch * (0.55 + 0.45 * flow)).clamp(0.0, 1.0);
+                let r = (7.0 + 28.0 * wave + star * 210.0).clamp(0.0, 255.0) as u8;
+                let g = (14.0 + 198.0 * wave + star * 225.0).clamp(0.0, 255.0) as u8;
+                let b = (26.0 + 148.0 * wave + star * 245.0).clamp(0.0, 255.0) as u8;
                 Rgba([r, g, b, 255])
             }
             "Neon Synth Sunset" => {
-                let hz = (1.0 - (v - 0.62).abs() * 2.4).clamp(0.0, 1.0);
-                let r = (18.0 + 225.0 * hz.powf(0.8) + star * 140.0 * (1.0 - hz)).clamp(0.0, 255.0) as u8;
-                let g = (10.0 + 95.0 * hz.powf(1.6) + star * 140.0 * (1.0 - hz)).clamp(0.0, 255.0) as u8;
-                let b = (42.0 + 145.0 * (1.0 - v) + 60.0 * hz).clamp(0.0, 255.0) as u8;
+                let horizon = (1.0 - dz).clamp(0.0, 1.0);
+                let sun_dir = (dx * 0.85 + dy * 0.52).max(0.0);
+                let sun_glow = sun_dir.powf(5.0) * (1.0 - dz * 0.85).max(0.0);
+                let glow = horizon.powf(2.1);
+                let wisps = fbm3(dx * 3.0, dy * 3.0, dz * 3.0);
+                let r = (20.0 + 215.0 * glow + 50.0 * sun_glow + 18.0 * wisps + star * 140.0 * dz).clamp(0.0, 255.0) as u8;
+                let g = (12.0 + 82.0 * glow.powf(1.5) + 45.0 * sun_glow + star * 130.0 * dz).clamp(0.0, 255.0) as u8;
+                let b = (46.0 + 125.0 * dz + 55.0 * horizon * (1.0 - horizon) + star * 160.0 * dz).clamp(0.0, 255.0) as u8;
                 Rgba([r, g, b, 255])
             }
             "Crimson Nebula" => {
-                let neb = ((u * 12.56).sin() * (v * 9.42).cos() * 0.5 + 0.5) * (1.0 - v * 0.55);
-                let r = (12.0 + 165.0 * neb + star * 210.0).clamp(0.0, 255.0) as u8;
-                let g = (6.0 + 22.0 * neb + star * 190.0).clamp(0.0, 255.0) as u8;
-                let b = (18.0 + 68.0 * neb + star * 220.0).clamp(0.0, 255.0) as u8;
+                let neb = (fbm3(dx * 2.8 + 0.5, dy * 2.8 + 1.1, dz * 2.8 - 0.4) * 1.25 - 0.15).clamp(0.0, 1.0);
+                let dust = fbm3(dx * 5.2 - 1.2, dy * 5.2 + 0.8, dz * 5.2);
+                let r = (12.0 + 165.0 * neb + 25.0 * dust + star * 220.0).clamp(0.0, 255.0) as u8;
+                let g = (6.0 + 22.0 * neb.powf(1.4) + 10.0 * dust + star * 195.0).clamp(0.0, 255.0) as u8;
+                let b = (20.0 + 68.0 * neb + 22.0 * (1.0 - dust) + star * 235.0).clamp(0.0, 255.0) as u8;
                 Rgba([r, g, b, 255])
             }
-            "OLED Pitch Black" => Rgba([4, 4, 6, 255]),
             _ => {
                 // Deep Space Starfield
-                let band = (1.0 - ((v - 0.42 + (u * std::f32::consts::TAU).sin() * 0.12).abs() * 5.2)).clamp(0.0, 1.0);
-                let r = (5.0 + 18.0 * band + star * 235.0).clamp(0.0, 255.0) as u8;
-                let g = (7.0 + 26.0 * band + star * 240.0).clamp(0.0, 255.0) as u8;
-                let b = (14.0 + 48.0 * band + star * 255.0).clamp(0.0, 255.0) as u8;
+                let gal_plane = (0.48 * dx - 0.28 * dy + 0.83 * dz - 0.42).abs();
+                let band = (1.0 - gal_plane * 2.6).clamp(0.0, 1.0).powf(1.5);
+                let cloud = fbm3(dx * 3.1, dy * 3.1, dz * 3.1);
+                let glow = band * (0.45 + 0.55 * cloud);
+                let r = (5.0 + 22.0 * glow + star * 235.0).clamp(0.0, 255.0) as u8;
+                let g = (7.0 + 30.0 * glow + star * 240.0).clamp(0.0, 255.0) as u8;
+                let b = (14.0 + 56.0 * glow + star * 255.0).clamp(0.0, 255.0) as u8;
                 Rgba([r, g, b, 255])
             }
         }
     })
 }
 
+/// Eliminates zenith pole pinching and vertical edge seams when projecting any sky image onto a
+/// Rocket League hemispherical sky dome (`v = 0` zenith pole, `u = 0..1` azimuth wrap).
+/// If the image already has a uniform zenith cap and matched edges (e.g. a real equirectangular
+/// sky or procedural sky), it is preserved without blurring.
+pub fn condition_sky_dome_image(src: &RgbaImage) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    if w < 8 || h < 8 {
+        return src.clone();
+    }
+
+    // 1. First measure horizontal seam mismatch between x=0 and x=w-1
+    let mut seam_diff_sum = 0.0f32;
+    for y in 0..h {
+        let l = src.get_pixel(0, y).0;
+        let r = src.get_pixel(w - 1, y).0;
+        seam_diff_sum += ((l[0] as f32 - r[0] as f32).abs()
+            + (l[1] as f32 - r[1] as f32).abs()
+            + (l[2] as f32 - r[2] as f32).abs())
+            / 3.0;
+    }
+    let avg_seam_diff = seam_diff_sum / h as f32;
+
+    let mut out = src.clone();
+    if avg_seam_diff > 14.0 {
+        let margin = ((w as f32 * 0.04) as u32).clamp(2, w / 4);
+        for y in 0..h {
+            let l0 = src.get_pixel(0, y).0;
+            let r0 = src.get_pixel(w - 1, y).0;
+            let edge_mid = [
+                (l0[0] as f32 + r0[0] as f32) * 0.5,
+                (l0[1] as f32 + r0[1] as f32) * 0.5,
+                (l0[2] as f32 + r0[2] as f32) * 0.5,
+            ];
+            for dx in 0..margin {
+                let t = dx as f32 / margin as f32;
+                let a = 1.0 - smoothstep(0.0, 1.0, t);
+                let lp = src.get_pixel(dx, y).0;
+                out.put_pixel(
+                    dx,
+                    y,
+                    Rgba([
+                        (lp[0] as f32 * (1.0 - a) + edge_mid[0] * a).clamp(0.0, 255.0) as u8,
+                        (lp[1] as f32 * (1.0 - a) + edge_mid[1] * a).clamp(0.0, 255.0) as u8,
+                        (lp[2] as f32 * (1.0 - a) + edge_mid[2] * a).clamp(0.0, 255.0) as u8,
+                        lp[3],
+                    ]),
+                );
+                let rx = w - 1 - dx;
+                let rp = src.get_pixel(rx, y).0;
+                out.put_pixel(
+                    rx,
+                    y,
+                    Rgba([
+                        (rp[0] as f32 * (1.0 - a) + edge_mid[0] * a).clamp(0.0, 255.0) as u8,
+                        (rp[1] as f32 * (1.0 - a) + edge_mid[1] * a).clamp(0.0, 255.0) as u8,
+                        (rp[2] as f32 * (1.0 - a) + edge_mid[2] * a).clamp(0.0, 255.0) as u8,
+                        rp[3],
+                    ]),
+                );
+            }
+        }
+    }
+
+    // 2. Measure zenith row band variance across the top 4% of rows
+    let top_rows = ((h as f32 * 0.04) as u32).clamp(1, h);
+    let mut sum_rgb = [0.0f64; 3];
+    let mut cnt = 0usize;
+    for y in 0..top_rows {
+        for x in 0..w {
+            let p = out.get_pixel(x, y).0;
+            sum_rgb[0] += p[0] as f64;
+            sum_rgb[1] += p[1] as f64;
+            sum_rgb[2] += p[2] as f64;
+            cnt += 1;
+        }
+    }
+    let inv = 1.0 / cnt.max(1) as f64;
+    let zenith = [
+        (sum_rgb[0] * inv) as f32,
+        (sum_rgb[1] * inv) as f32,
+        (sum_rgb[2] * inv) as f32,
+    ];
+    let mut max_dev = 0.0f32;
+    for x in 0..w {
+        let p = out.get_pixel(x, 0).0;
+        let d = ((p[0] as f32 - zenith[0]).abs())
+            .max((p[1] as f32 - zenith[1]).abs())
+            .max((p[2] as f32 - zenith[2]).abs());
+        if d > max_dev {
+            max_dev = d;
+        }
+    }
+
+    if max_dev > 12.0 {
+        let blend_rows = ((h as f32 * 0.16) as u32).clamp(2, h);
+        for y in 0..blend_rows {
+            let t = smoothstep(0.0, blend_rows as f32, y as f32);
+            for x in 0..w {
+                let p = out.get_pixel(x, y).0;
+                out.put_pixel(
+                    x,
+                    y,
+                    Rgba([
+                        (zenith[0] * (1.0 - t) + p[0] as f32 * t).clamp(0.0, 255.0) as u8,
+                        (zenith[1] * (1.0 - t) + p[1] as f32 * t).clamp(0.0, 255.0) as u8,
+                        (zenith[2] * (1.0 - t) + p[2] as f32 * t).clamp(0.0, 255.0) as u8,
+                        p[3],
+                    ]),
+                );
+            }
+        }
+    }
+
+    out
+}
+
 pub(super) fn is_sky_dome_mesh_name(mesh_name: &str) -> bool {
     let low = mesh_name.to_ascii_lowercase();
     matches!(
         low.as_str(),
-        "skysphere01" | "skydome01" | "sm_skysphere" | "chn_skysphere_sm" | "skysphere" | "skysphere_uxfix" | "skydome"
+        "skysphere01"
+            | "skydome01"
+            | "sm_skysphere"
+            | "chn_skysphere_sm"
+            | "skysphere"
+            | "skysphere_uxfix"
+            | "skydome"
+            | "skydome_01"
+            | "sm_skydome"
     )
+}
+
+fn is_cloud_or_filter_smc(sm_name: &str, mat_names_low: &[String]) -> bool {
+    let sm_low = sm_name.to_ascii_lowercase();
+    sm_low.contains("cloudplane")
+        || sm_low.contains("clouds_combined")
+        || sm_low.contains("sh_cloudplane")
+        || mat_names_low.iter().any(|m| m.contains("skyboxfilter"))
 }
 
 pub(super) fn scale_image_brightness(src: &RgbaImage, brightness_scale: f32) -> RgbaImage {
@@ -233,44 +505,72 @@ pub(super) fn reset_mic_tint_in_place(upk: &UnpackedUpk, mic_exp_idx: usize, mod
         return;
     };
     let props = find_export_properties(upk, exp, mod_bytes);
-    let Some(vpv) = props.iter().find(|p| p.name == "VectorParameterValues" && p.tag_type == "ArrayProperty" && p.size >= 4) else {
-        return;
-    };
-    let arr_abs = exp.serial_offset + vpv.value_offset;
-    let cnt = read_i32_le(mod_bytes, arr_abs).clamp(0, 32) as usize;
-    let mut rel = 4usize;
-    for _ in 0..cnt {
-        let slice = &mod_bytes[arr_abs..arr_abs + vpv.size];
-        let (nr, eps, ok) = parse_property_stream_with_extra(upk, &[], slice, rel);
-        if !ok && eps.is_empty() {
-            break;
-        }
-        let pname = eps
-            .iter()
-            .find(|ep| ep.name == "ParameterName" && ep.size >= 8)
-            .map(|ep| upk.resolve_name(read_i32_le(mod_bytes, arr_abs + ep.value_offset)).to_ascii_lowercase())
-            .unwrap_or_default();
-        if pname.contains("tint") || pname.contains("skycolor") {
-            if let Some(pv) = eps.iter().find(|ep| ep.name == "ParameterValue" && ep.size == 16) {
-                let va = arr_abs + pv.value_offset;
-                write_f32_le(mod_bytes, va, 1.0);
-                write_f32_le(mod_bytes, va + 4, 1.0);
-                write_f32_le(mod_bytes, va + 8, 1.0);
-                write_f32_le(mod_bytes, va + 12, 1.0);
+    if let Some(vpv) = props
+        .iter()
+        .find(|p| p.name == "VectorParameterValues" && p.tag_type == "ArrayProperty" && p.size >= 4)
+    {
+        let arr_abs = exp.serial_offset + vpv.value_offset;
+        let cnt = read_i32_le(mod_bytes, arr_abs).clamp(0, 32) as usize;
+        let mut rel = 4usize;
+        for _ in 0..cnt {
+            let slice = &mod_bytes[arr_abs..arr_abs + vpv.size];
+            let (nr, eps, ok) = parse_property_stream_with_extra(upk, &[], slice, rel);
+            if !ok && eps.is_empty() {
+                break;
             }
+            let pname = eps
+                .iter()
+                .find(|ep| ep.name == "ParameterName" && ep.size >= 8)
+                .map(|ep| upk.resolve_name(read_i32_le(mod_bytes, arr_abs + ep.value_offset)).to_ascii_lowercase())
+                .unwrap_or_default();
+            if pname.contains("tint") || pname.contains("skycolor") {
+                if let Some(pv) = eps.iter().find(|ep| ep.name == "ParameterValue" && ep.size == 16) {
+                    let va = arr_abs + pv.value_offset;
+                    write_f32_le(mod_bytes, va, 1.0);
+                    write_f32_le(mod_bytes, va + 4, 1.0);
+                    write_f32_le(mod_bytes, va + 8, 1.0);
+                    write_f32_le(mod_bytes, va + 12, 1.0);
+                }
+            }
+            rel = nr;
         }
-        rel = nr;
+    }
+    if let Some(spv) = props
+        .iter()
+        .find(|p| p.name == "ScalarParameterValues" && p.tag_type == "ArrayProperty" && p.size >= 4)
+    {
+        let arr_abs = exp.serial_offset + spv.value_offset;
+        let cnt = read_i32_le(mod_bytes, arr_abs).clamp(0, 32) as usize;
+        let mut rel = 4usize;
+        for _ in 0..cnt {
+            let slice = &mod_bytes[arr_abs..arr_abs + spv.size];
+            let (nr, eps, ok) = parse_property_stream_with_extra(upk, &[], slice, rel);
+            if !ok && eps.is_empty() {
+                break;
+            }
+            let pname = eps
+                .iter()
+                .find(|ep| ep.name == "ParameterName" && ep.size >= 8)
+                .map(|ep| upk.resolve_name(read_i32_le(mod_bytes, arr_abs + ep.value_offset)).to_ascii_lowercase())
+                .unwrap_or_default();
+            if pname.contains("flowamount") || pname == "speed" {
+                if let Some(pv) = eps.iter().find(|ep| ep.name == "ParameterValue" && ep.size == 4) {
+                    write_f32_le(mod_bytes, arr_abs + pv.value_offset, 0.0);
+                }
+            }
+            rel = nr;
+        }
     }
 }
 
 /// Injects `sky_img`, `brightness_scale` (`0.2 ..= 2.5`), and optional `hide_clouds` into ANY Rocket League
-/// arena `*_P.upk`:
+/// arena `*_P.upk` (and `ARC_Standard_Sky.upk`):
 /// - **Path A** (Direct textured sky arenas like `CHN_Stadium_P`, `Woods_P`, `EuroStadium_Dusk_P`, `Farm_P`):
-///   rewrites the sky dome MIC's inline `Texture2D` in-place at native resolution and resets dusk `Tint`.
+///   rewrites the sky dome MIC's inline `Texture2D` in-place at native resolution, resets dusk `Tint`, and stops sky flow swirl.
 /// - **Path B** (Procedural/color-ramp sky arenas like `Park_Night_P`, `Stadium_P`, `CS_P`, `Beach_Night_P`,
-///   `NeoTokyo_Standard_P`, `UtopiaStadium_P`, `EuroStadium_P`, `TrainStation_P`, etc.):
+///   `NeoTokyo_Standard_P`, `UtopiaStadium_P`, `EuroStadium_P`, `TrainStation_P`, `Wasteland_P`, etc.):
 ///   synthesizes `RLSwapper_Sky.Sky_D` (single-mip inline `Texture2D`) + `RLSwapper_Sky.Sky_MIC`
-///   (parent `EngineMaterials.EmissiveTexturedMaterial`, `Texture = Sky_D`) and binds it directly onto
+///   (parent `EngineMaterials.ScreenMaterial` with `bUsedWithStaticLighting = 1`, `ScreenTex = Sky_D`) and binds it directly onto
 ///   every sky dome `StaticMeshComponent`'s `Materials` array.
 pub fn inject_custom_sky_into_arena(
     cooked_dir: &Path,
@@ -289,14 +589,14 @@ pub fn inject_custom_sky_into_arena(
     let pristine = if bak.is_file() { bak.clone() } else { target_path.clone() };
     let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
 
-    let bright_sky = scale_image_brightness(sky_img, brightness_scale);
+    let bright_sky = condition_sky_dome_image(&scale_image_brightness(sky_img, brightness_scale));
     let mut mod_bytes = upk.file_bytes.clone();
     let mut replacements: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut added_exports: Vec<AddedExportSpec> = Vec::new();
     let mut added_imports: Vec<AddedImportSpec> = Vec::new();
     let mut added_names: Vec<String> = Vec::new();
 
-    // 1. Locate real Sky Dome StaticMeshComponents (SkySphere01, SkyDome01, SM_SkySphere, CHN_SkySphere_SM, etc.)
+    // 1. Locate real Sky Dome StaticMeshComponents and separate fog/cloud/skybox-filter overlays
     let mut sky_smcs: Vec<(usize, Vec<i32>)> = Vec::new();
     let mut fog_dome_smcs: Vec<usize> = Vec::new();
     for (idx, exp) in upk.exports.iter().enumerate() {
@@ -332,20 +632,32 @@ pub fn inject_custom_sky_into_arena(
                 }
             }
         }
+        let mat_names_low: Vec<String> = mat_refs
+            .iter()
+            .filter_map(|&r| {
+                if r > 0 {
+                    upk.exports.get((r - 1) as usize).map(|e| upk.resolve_name(e.object_name).to_ascii_lowercase())
+                } else if r < 0 {
+                    upk.imports.get((-r - 1) as usize).map(|im| upk.resolve_name(im.object_name).to_ascii_lowercase())
+                } else {
+                    None
+                }
+            })
+            .collect();
         if is_sky_dome_mesh_name(&sm_name) {
-            let is_fog = mat_refs.iter().any(|&r| {
-                r > 0
-                    && upk
-                        .exports
-                        .get((r - 1) as usize)
-                        .map(|e| upk.resolve_name(e.object_name).to_ascii_lowercase().contains("fog"))
-                        .unwrap_or(false)
+            let is_overlay = mat_names_low.iter().any(|nm| {
+                nm.contains("foghemisphere")
+                    || nm.contains("midclouds")
+                    || nm.contains("cloudlayer")
+                    || nm.contains("atmosphere")
             });
-            if is_fog {
+            if is_overlay {
                 fog_dome_smcs.push(idx);
             } else {
                 sky_smcs.push((idx, mat_refs));
             }
+        } else if is_cloud_or_filter_smc(&sm_name, &mat_names_low) {
+            fog_dome_smcs.push(idx);
         }
     }
 
@@ -379,9 +691,11 @@ pub fn inject_custom_sky_into_arena(
         }
     }
 
-    // 3. Path B: For procedural / color-ramp sky domes (Park_Night_P, Stadium_P, CS_P, Beach_Night_P, NeoTokyo, etc.),
-    //    synthesize RLSwapper_Sky (Package) + Sky_D (inline Texture2D) + Sky_MIC (EmissiveTexturedMaterial MIC)
-    //    and assign Sky_MIC to every sky dome StaticMeshComponent's Materials array!
+    // 3. Path B: For procedural / color-ramp sky domes (Park_Night_P, Stadium_P, CS_P, Beach_Night_P,
+    //    NeoTokyo_Standard_P, UtopiaStadium_P, EuroStadium_P, TrainStation_P, etc.),
+    //    synthesize RLSwapper_Sky (Package) + Sky_D (inline Texture2D) + Sky_MIC (ScreenMaterial MIC,
+    //    which has bUsedWithStaticLighting = 1 for static sky domes!) and assign Sky_MIC to every
+    //    sky dome StaticMeshComponent's Materials array!
     let mut grafted_domes = 0usize;
     if direct_tex_hits == 0 && !sky_smcs.is_empty() {
         let pkg_tmpl_idx = upk
@@ -428,14 +742,14 @@ pub fn inject_custom_sky_into_arena(
         let pkg_cls_imp = ensure_import(&upk, &mut added_imports, &mut added_names, "Core", "Class", core_pkg_imp, "Package");
         let tex_cls_imp = ensure_import(&upk, &mut added_imports, &mut added_names, "Core", "Class", engine_pkg_imp, "Texture2D");
         let mic_cls_imp = ensure_import(&upk, &mut added_imports, &mut added_names, "Core", "Class", engine_pkg_imp, "MaterialInstanceConstant");
-        let emissive_mat_imp = ensure_import(
+        let screen_mat_imp = ensure_import(
             &upk,
             &mut added_imports,
             &mut added_names,
             "Engine",
             "Material",
             engmat_pkg_imp,
-            "EmissiveTexturedMaterial",
+            "ScreenMaterial",
         );
 
         let base_exp_count = upk.exports.len();
@@ -476,7 +790,7 @@ pub fn inject_custom_sky_into_arena(
             serial_bytes: sky_tex_ser,
         });
 
-        // Export 3: RLSwapper_Sky.Sky_MIC (Engine.MaterialInstanceConstant -> EngineMaterials.EmissiveTexturedMaterial)
+        // Export 3: RLSwapper_Sky.Sky_MIC (Engine.MaterialInstanceConstant -> EngineMaterials.ScreenMaterial)
         let tpv_n = ensure_name(&upk, &mut added_names, "TextureParameterValues");
         let arr_t = ensure_name(&upk, &mut added_names, "ArrayProperty");
         let pname_n = ensure_name(&upk, &mut added_names, "ParameterName");
@@ -486,9 +800,14 @@ pub fn inject_custom_sky_into_arena(
         let struct_t = ensure_name(&upk, &mut added_names, "StructProperty");
         let guid_p = ensure_name(&upk, &mut added_names, "ExpressionGUID");
         let guid_s = ensure_name(&upk, &mut added_names, "Guid");
-        let tex_param_n = ensure_name(&upk, &mut added_names, "Texture");
+        let tex_param_n = ensure_name(&upk, &mut added_names, "ScreenTex");
         let parent_n = ensure_name(&upk, &mut added_names, "Parent");
         let none_i = ensure_name(&upk, &mut added_names, "None");
+        // Exact ExpressionGUID of EngineMaterials.ScreenMaterial.MaterialExpressionTextureSampleParameter2D_0 in Startup.upk
+        const SCREEN_TEX_GUID: [u8; 16] = [
+            0x92, 0x8A, 0x06, 0x3C, 0x0B, 0xEA, 0x75, 0x41,
+            0xA5, 0xC9, 0x37, 0xBF, 0x98, 0xFD, 0x9F, 0x0E,
+        ];
 
         let mut tpv_elem = Vec::with_capacity(124);
         push_prop_tag(&mut tpv_elem, pname_n, name_t, 8);
@@ -497,16 +816,16 @@ pub fn inject_custom_sky_into_arena(
         tpv_elem.extend_from_slice(&sky_tex_exp1.to_le_bytes());
         push_prop_tag(&mut tpv_elem, guid_p, struct_t, 16);
         push_fname(&mut tpv_elem, guid_s);
-        tpv_elem.extend_from_slice(&[0u8; 16]);
+        tpv_elem.extend_from_slice(&SCREEN_TEX_GUID);
         push_fname(&mut tpv_elem, none_i);
 
         let mut mic_ser = Vec::with_capacity(200);
-        mic_ser.extend_from_slice(&(-1i32).to_le_bytes()); // NetIndex = -1 (matches CHN_Sky_MAT_INST)
+        mic_ser.extend_from_slice(&(-1i32).to_le_bytes()); // NetIndex = -1
         push_prop_tag(&mut mic_ser, tpv_n, arr_t, (4 + tpv_elem.len()) as i32);
         mic_ser.extend_from_slice(&1i32.to_le_bytes());
         mic_ser.extend_from_slice(&tpv_elem);
         push_prop_tag(&mut mic_ser, parent_n, obj_t, 4);
-        mic_ser.extend_from_slice(&emissive_mat_imp.to_le_bytes());
+        mic_ser.extend_from_slice(&screen_mat_imp.to_le_bytes());
         push_fname(&mut mic_ser, none_i);
 
         added_exports.push(AddedExportSpec {
@@ -680,5 +999,90 @@ where
         }
     }
     Ok((succeeded, skipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn procedural_skies_are_zenith_uniform_and_horizontally_seamless() {
+        for &preset in &SKY_PRESETS {
+            let im = generate_procedural_sky(preset, 256, 128);
+            let (w, h) = im.dimensions();
+            assert_eq!((w, h), (256, 128));
+
+            // Row 0 (zenith pole): every pixel must stay within a tight color tolerance
+            let mut min_c = [255u8; 3];
+            let mut max_c = [0u8; 3];
+            for x in 0..w {
+                let p = im.get_pixel(x, 0).0;
+                for c in 0..3 {
+                    min_c[c] = min_c[c].min(p[c]);
+                    max_c[c] = max_c[c].max(p[c]);
+                }
+            }
+            let spread = (max_c[0] - min_c[0]).max(max_c[1] - min_c[1]).max(max_c[2] - min_c[2]);
+            assert!(
+                spread <= 4,
+                "Preset '{}' zenith row (y=0) must be uniform to avoid pole pinching, spread={}",
+                preset,
+                spread
+            );
+
+            // Left/right wrap seam (x=0 vs x=w-1)
+            let mut seam_acc = 0.0f32;
+            for y in 0..h {
+                let l = im.get_pixel(0, y).0;
+                let r = im.get_pixel(w - 1, y).0;
+                seam_acc += ((l[0] as f32 - r[0] as f32).abs()
+                    + (l[1] as f32 - r[1] as f32).abs()
+                    + (l[2] as f32 - r[2] as f32).abs())
+                    / 3.0;
+            }
+            let avg_seam = seam_acc / h as f32;
+            assert!(
+                avg_seam <= 6.0,
+                "Preset '{}' horizontal wrap seam avg diff must be <= 6.0, got {}",
+                preset,
+                avg_seam
+            );
+        }
+    }
+
+    #[test]
+    fn condition_sky_dome_image_smooths_non_uniform_zenith_and_seam() {
+        // High-contrast striped rectangle that would pinch badly at zenith and seam on a dome
+        let src = RgbaImage::from_fn(256, 128, |x, _y| {
+            let r = if x < 128 { 240 } else { 20 };
+            let b = ((x * 255) / 255) as u8;
+            Rgba([r, 80, b, 255])
+        });
+        let cond = condition_sky_dome_image(&src);
+
+        // Zenith row (y=0) must be completely uniform
+        let mut min_c = [255u8; 3];
+        let mut max_c = [0u8; 3];
+        for x in 0..256 {
+            let p = cond.get_pixel(x, 0).0;
+            for c in 0..3 {
+                min_c[c] = min_c[c].min(p[c]);
+                max_c[c] = max_c[c].max(p[c]);
+            }
+        }
+        let spread = (max_c[0] - min_c[0]).max(max_c[1] - min_c[1]).max(max_c[2] - min_c[2]);
+        assert!(spread <= 2, "Conditioned zenith row must be uniform, got spread={}", spread);
+
+        // Left and right edges must match cleanly at x=0 and x=w-1
+        for y in 0..128 {
+            let l = cond.get_pixel(0, y).0;
+            let r = cond.get_pixel(255, y).0;
+            let d = (l[0] as i32 - r[0] as i32)
+                .abs()
+                .max((l[1] as i32 - r[1] as i32).abs())
+                .max((l[2] as i32 - r[2] as i32).abs());
+            assert!(d <= 2, "Horizontal edges must match after conditioning at y={}, d={}", y, d);
+        }
+    }
 }
 
