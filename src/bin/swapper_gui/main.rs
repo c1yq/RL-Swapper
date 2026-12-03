@@ -72,8 +72,8 @@ pub(crate) use rl_swapper::upk_engine::{
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
     load_catalog_items, official_paints, repair_cooked_health, restart_rocket_league,
     restore_single_package, swap_item_packages_with_options, swap_item_packages_with_paint_options,
-    CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
-    MultiTonePaintOptions, PaintChannelOverride, PaintColorSpec,
+    vault_backup_path, CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
+    MultiTonePaintOptions, PaintChannelOverride, PaintColorSpec, RlPlatform,
 };
 pub(crate) use rl_swapper::workshop::{
     count_cached_workshop_textures, delete_library_map,
@@ -88,6 +88,7 @@ pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use std::collections::{HashMap, HashSet, VecDeque};
 pub(crate) use std::fs;
 pub(crate) use std::path::{Path, PathBuf};
+pub(crate) use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) use std::sync::mpsc::{self, Receiver, Sender};
 pub(crate) use std::sync::{Arc, Mutex};
 pub(crate) use std::thread;
@@ -329,6 +330,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_custom_filter_cat: usize,
     pub(crate) audio_pkg_bnk_cache: HashMap<String, Option<String>>,
     pub(crate) audio_pkg_resolving: HashSet<String>,
+    pub(crate) audio_item_bnk_map: HashMap<String, usize>,
     pub(crate) saved_custom_audio_cache: Vec<(String, PathBuf)>,
     pub(crate) saved_custom_audio_at: Option<Instant>,
     pub(crate) custom_audio_load_gen: u64,
@@ -410,8 +412,9 @@ pub(crate) struct RLSwapperGui {
     pub(crate) update_dl_progress: Option<(u64, Option<u64>)>,
     pub(crate) update_error: Option<String>,
     pub(crate) rl_running: bool,
+    pub(crate) rl_running_flag: Arc<AtomicBool>,
     pub(crate) rl_restarting: bool,
-    pub(crate) last_proc_check: Instant,
+    pub(crate) rl_platform: RlPlatform,
     pub(crate) dwm_blackout_applied: bool,
     pub(crate) intro_small_icon_hidden: bool,
     pub(crate) owned_hicons: Vec<isize>,
@@ -510,10 +513,23 @@ impl RLSwapperGui {
 
         let presets = load_all_presets_from_hub();
         let workshop_library = list_library_maps();
-        let initial_ws_deps = workshop_library
-            .first()
-            .map(|e| scan_upk_external_dependencies(&get_workshop_library_dir().join(&e.id).join(&e.map_file_rel), &cooked_path))
-            .unwrap_or_default();
+        let rl_platform = infer_platform_from_cooked_dir(&cooked_path);
+        let initial_rl_running = is_rocket_league_running();
+        let rl_running_flag = Arc::new(AtomicBool::new(initial_rl_running));
+        if std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_none() {
+            let flag_bg = rl_running_flag.clone();
+            let ctx_bg = cc.egui_ctx.clone();
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs(2));
+                    let now = is_rocket_league_running();
+                    let prev = flag_bg.swap(now, Ordering::Relaxed);
+                    if now != prev {
+                        ctx_bg.request_repaint();
+                    }
+                }
+            });
+        }
 
         cleanup_old_update_artifacts();
         let loading_targets = list_loading_screen_targets(&cooked_path);
@@ -750,6 +766,7 @@ impl RLSwapperGui {
             audio_custom_filter_cat: 0,
             audio_pkg_bnk_cache: HashMap::new(),
             audio_pkg_resolving: HashSet::new(),
+            audio_item_bnk_map: HashMap::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
             custom_audio_load_gen: 0,
@@ -787,7 +804,7 @@ impl RLSwapperGui {
             workshop_selected_idx: 0,
             workshop_selected_online_idx: None,
             workshop_local_thumb: (String::new(), None),
-            workshop_missing_deps: initial_ws_deps,
+            workshop_missing_deps: Vec::new(),
             workshop_online_items: Vec::new(),
             workshop_online_loading: false,
             workshop_online_attempted: false,
@@ -819,9 +836,10 @@ impl RLSwapperGui {
             update_downloading: false,
             update_dl_progress: None,
             update_error: None,
-            rl_running: is_rocket_league_running(),
+            rl_running: initial_rl_running,
+            rl_running_flag,
             rl_restarting: false,
-            last_proc_check: Instant::now(),
+            rl_platform,
             dwm_blackout_applied: false,
             intro_small_icon_hidden: false,
             owned_hicons: Vec::new(),
@@ -1158,6 +1176,7 @@ impl eframe::App for RLSwapperGui {
                     if cooked_dir == self.cooked_dir && revision == self.swaps_revision {
                         self.audio_bnk_cache = banks;
                         self.audio_bnk_cache_key = (cooked_dir, revision);
+                        self.rebuild_audio_item_bnk_map();
                     }
                 }
                 WorkerEvent::GameplaySfxCatalogReady { cooked_dir, revision, entries } => {
@@ -1171,6 +1190,7 @@ impl eframe::App for RLSwapperGui {
                     self.audio_pkg_resolving.remove(&pkg_key);
                     if gen == self.cooked_dir_gen {
                         self.audio_pkg_bnk_cache.insert(pkg_key, bnk_name);
+                        self.rebuild_audio_item_bnk_map();
                     }
                 }
                 WorkerEvent::AudioPreviewReady { gen, key, stream_idx, res } => {
@@ -1360,8 +1380,9 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::RlRestartDone(res) => {
                     self.rl_restarting = false;
-                    self.rl_running = is_rocket_league_running();
-                    self.last_proc_check = Instant::now();
+                    let now_run = is_rocket_league_running();
+                    self.rl_running_flag.store(now_run, Ordering::Relaxed);
+                    self.rl_running = now_run;
                     match res {
                         Ok(msg) => {
                             self.status_is_error = false;
@@ -1437,6 +1458,7 @@ impl eframe::App for RLSwapperGui {
                     self.status_text = message;
                     let mut changed = false;
                     let mut cosmetic_pairs: Vec<(String, String)> = Vec::new();
+                    let no_swapped_pkgs = swapped_pkgs.is_empty();
                     for pkg in cleared_pkgs {
                         let key = pkg.to_lowercase();
                         self.color_profile_cache.remove(&key);
@@ -1465,6 +1487,10 @@ impl eframe::App for RLSwapperGui {
                     if let Some(sd) = studio_delta {
                         if sd.clean_reset {
                             self.state.active_studio = ActiveStudioState::default();
+                            if no_swapped_pkgs {
+                                self.state.active_preset_name = None;
+                                self.workshop_missing_deps.clear();
+                            }
                             self.sync_studio_from_active(true);
                             changed = true;
                         }
@@ -1476,6 +1502,9 @@ impl eframe::App for RLSwapperGui {
                             || sd.banner.is_some()
                             || sd.ball.is_some()
                             || sd.hud.is_some()
+                            || sd.flag.is_some()
+                            || sd.loading.is_some()
+                            || sd.splash_file.is_some()
                             || sd.sky.is_some();
                         if let Some(d) = sd.decal {
                             self.state.active_studio.decal = Some(d);
@@ -1601,6 +1630,12 @@ impl eframe::App for RLSwapperGui {
                             changed = true;
                         }
                         if let Some(te) = sd.text_edits {
+                            if self.coalesced_selected_file.eq_ignore_ascii_case(&te.target_bin) {
+                                self.coalesced_archive = None;
+                                self.coalesced_load_attempted = false;
+                                self.coalesced_dirty = false;
+                                self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
+                            }
                             self.state.active_studio.text_edits = Some(te);
                             changed = true;
                         }
@@ -1609,10 +1644,21 @@ impl eframe::App for RLSwapperGui {
                                 let inferred = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
                                 self.gfx_ini_dark_now = cfg.dark_lighting;
                                 self.gfx_inferred_preset = inferred.clone();
-                                self.state.active_graphics_preset = inferred.or_else(|| Some("CUSTOM".into()));
+                                self.state.active_graphics_preset = if bak {
+                                    inferred.or_else(|| Some("CUSTOM".into()))
+                                } else {
+                                    None
+                                };
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
                                 self.gfx_cfg = cfg;
+                                self.gfx_diff_cache_dirty = true;
+                                changed = true;
+                            } else {
+                                self.state.active_graphics_preset = None;
+                                self.gfx_inferred_preset = None;
+                                self.gfx_has_backup = false;
+                                self.gfx_ini_readonly_now = false;
                                 self.gfx_diff_cache_dirty = true;
                                 changed = true;
                             }
@@ -1684,10 +1730,7 @@ impl eframe::App for RLSwapperGui {
             }
         }
 
-        if self.last_proc_check.elapsed() > Duration::from_secs(2) {
-            self.rl_running = is_rocket_league_running() || self.rl_restarting;
-            self.last_proc_check = Instant::now();
-        }
+        self.rl_running = self.rl_running_flag.load(Ordering::Relaxed) || self.rl_restarting;
 
         let mut swap_cnt = self.state.active_swaps.len();
         if let Some(ref rep) = self.health_report {
@@ -1905,7 +1948,7 @@ impl eframe::App for RLSwapperGui {
                     });
 
                     if cooked_ok {
-                        let plat = infer_platform_from_cooked_dir(Path::new(&self.cooked_dir));
+                        let plat = self.rl_platform;
                         let accent = if self.rl_running { LEMON } else { MINT };
                         let btn_lbl = if self.rl_restarting { "RESTARTING..." } else { "RESTART RL" };
                         let tip = format!(
@@ -1925,10 +1968,11 @@ impl eframe::App for RLSwapperGui {
                         .min_size(Vec2::new(fw, 28.0));
                         let lresp = fui.add_enabled(!self.is_busy && !self.rl_restarting, btn).on_hover_text(tip);
                         if lresp.clicked() {
+                            let was_running = self.rl_running;
                             self.rl_restarting = true;
                             self.rl_running = true;
                             self.status_is_error = false;
-                            self.status_text = if self.rl_running {
+                            self.status_text = if was_running {
                                 "Closing & restarting Rocket League...".into()
                             } else {
                                 "Launching Rocket League...".into()
@@ -2084,7 +2128,7 @@ impl eframe::App for RLSwapperGui {
                         });
                     ui.add_space(6.0);
                 }
-                if let Some(snap) = self.pre_patch_snapshot.clone() {
+                if let Some(snap) = self.pre_patch_snapshot.as_ref() {
                     let mut action: u8 = 0; // 1 = re-apply, 2 = save preset, 3 = dismiss
                     egui::Frame::none()
                         .fill(Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 12))
@@ -2093,7 +2137,7 @@ impl eframe::App for RLSwapperGui {
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |bui| {
                             bui.horizontal(|hui| {
-                                let sum = format_preset_summary(&snap);
+                                let sum = format_preset_summary(snap);
                                 let tw = (hui.available_width() - 290.0).max(120.0);
                                 hui.allocate_ui(Vec2::new(tw, 24.0), |tui| {
                                     tui.add(
@@ -2121,21 +2165,23 @@ impl eframe::App for RLSwapperGui {
                     ui.add_space(6.0);
                     match action {
                         1 => {
-                            self.applying_pre_patch = true;
-                            self.apply_preset(snap, false);
+                            if let Some(snap) = self.pre_patch_snapshot.clone() {
+                                self.applying_pre_patch = true;
+                                self.apply_preset(snap, false);
+                            }
                         }
                         2 => {
-                            let mut saved = snap;
-                            if self.presets.iter().any(|p| p.name.eq_ignore_ascii_case(&saved.name)) {
-                                saved.name = format!("Pre-Patch {}", saved.created_at.replace(':', "-"));
+                            if let Some(mut saved) = self.pre_patch_snapshot.take() {
+                                if self.presets.iter().any(|p| p.name.eq_ignore_ascii_case(&saved.name)) {
+                                    saved.name = format!("Pre-Patch {}", saved.created_at.replace(':', "-"));
+                                }
+                                let _ = save_preset_to_folder(&saved);
+                                self.presets.push(saved);
+                                self.save_presets();
+                                clear_pre_patch_snapshot();
+                                self.status_is_error = false;
+                                self.status_text = "Saved pre-patch loadout into Presets".into();
                             }
-                            let _ = save_preset_to_folder(&saved);
-                            self.presets.push(saved);
-                            self.save_presets();
-                            self.pre_patch_snapshot = None;
-                            clear_pre_patch_snapshot();
-                            self.status_is_error = false;
-                            self.status_text = "Saved pre-patch loadout into Presets".into();
                         }
                         3 => {
                             self.pre_patch_snapshot = None;
@@ -2839,6 +2885,7 @@ mod tests {
             audio_custom_filter_cat: 0,
             audio_pkg_bnk_cache: HashMap::new(),
             audio_pkg_resolving: HashSet::new(),
+            audio_item_bnk_map: HashMap::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
             custom_audio_load_gen: 0,
@@ -2909,8 +2956,9 @@ mod tests {
             update_dl_progress: None,
             update_error: None,
             rl_running: false,
+            rl_running_flag: Arc::new(AtomicBool::new(false)),
             rl_restarting: false,
-            last_proc_check: Instant::now(),
+            rl_platform: RlPlatform::Manual,
             dwm_blackout_applied: true,
             intro_small_icon_hidden: true,
             owned_hicons: Vec::new(),

@@ -250,7 +250,12 @@ pub fn list_loading_screen_targets(cooked_dir: &Path) -> Vec<(String, String)> {
     out
 }
 
-pub(super) fn patch_single_loading_pkg(cooked_dir: &Path, pkg_name: &str, screen_img: &RgbaImage) -> Result<(), String> {
+pub(super) fn patch_single_loading_pkg(
+    cooked_dir: &Path,
+    pkg_name: &str,
+    screen_img: &RgbaImage,
+    batch_cache: &EncodedTextureBatchCache,
+) -> Result<(), String> {
     let target_path = cooked_dir.join(pkg_name);
     if !target_path.is_file() {
         return Err(format!("{} not found", pkg_name));
@@ -270,12 +275,12 @@ pub(super) fn patch_single_loading_pkg(cooked_dir: &Path, pkg_name: &str, screen
         }
         let obj_low = upk.resolve_name(exp.object_name).to_lowercase();
         if matches!(obj_low.as_str(), "background_01" | "externalbackgroundtexture" | "mapimage") {
-            if patch_single_inline_mip_in_place(&upk, idx, &mut mod_bytes, screen_img).is_ok() {
+            if patch_single_inline_mip_in_place_cached(&upk, idx, &mut mod_bytes, screen_img, Some((0, batch_cache))).is_ok() {
                 hits += 1;
             } else {
                 let (tw, th) = read_tex2d_native_dims(&upk, idx);
                 let orig_ser = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
-                let (new_ser, _, _) = build_single_mip_texture2d_serial_with_names(
+                let (new_ser, _, _) = build_single_mip_texture2d_serial_cached(
                     &upk,
                     orig_ser,
                     screen_img,
@@ -283,6 +288,8 @@ pub(super) fn patch_single_loading_pkg(cooked_dir: &Path, pkg_name: &str, screen
                     th.max(512),
                     false,
                     &mut added_names,
+                    0,
+                    batch_cache,
                 )?;
                 replacements.push((idx, new_ser));
                 hits += 1;
@@ -317,26 +324,33 @@ pub fn inject_custom_loading_screen(
     screen_img: &RgbaImage,
 ) -> Result<(String, Vec<String>), String> {
     ensure_rl_closed_for_write(cooked_dir)?;
+    let batch_cache = EncodedTextureBatchCache::default();
     let mut modified = Vec::new();
     if target_pkg_or_sentinel == "__ALL_MAP_IMAGES__" {
-        // Also patch GFx_LoadingScreen_SF.upk alongside all *_MapImage_SF.upk so every loading transition matches!
-        if cooked_dir.join("GFx_LoadingScreen_SF.upk").is_file()
-            && patch_single_loading_pkg(cooked_dir, "GFx_LoadingScreen_SF.upk", screen_img).is_ok()
-        {
-            modified.push("GFx_LoadingScreen_SF.upk".into());
+        let mut pkgs: Vec<String> = Vec::new();
+        if cooked_dir.join("GFx_LoadingScreen_SF.upk").is_file() {
+            pkgs.push("GFx_LoadingScreen_SF.upk".into());
         }
         if let Ok(entries) = fs::read_dir(cooked_dir) {
             for e in entries.flatten() {
                 let nm = e.file_name().to_string_lossy().to_string();
-                if nm.to_lowercase().ends_with("_mapimage_sf.upk")
-                    && patch_single_loading_pkg(cooked_dir, &nm, screen_img).is_ok()
-                {
-                    modified.push(nm);
+                if nm.to_lowercase().ends_with("_mapimage_sf.upk") {
+                    pkgs.push(nm);
                 }
             }
         }
+        pkgs.sort();
+        pkgs.dedup();
+        modified = pkgs
+            .par_iter()
+            .filter_map(|nm| {
+                patch_single_loading_pkg(cooked_dir, nm, screen_img, &batch_cache)
+                    .ok()
+                    .map(|_| nm.clone())
+            })
+            .collect();
     } else {
-        patch_single_loading_pkg(cooked_dir, target_pkg_or_sentinel, screen_img)?;
+        patch_single_loading_pkg(cooked_dir, target_pkg_or_sentinel, screen_img, &batch_cache)?;
         modified.push(target_pkg_or_sentinel.to_string());
     }
     if modified.is_empty() {

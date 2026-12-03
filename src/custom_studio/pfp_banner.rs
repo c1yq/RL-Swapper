@@ -49,13 +49,14 @@ pub fn list_avatar_border_packages_with_catalog(cooked_dir: &Path, catalog: &[Ca
     for (low, nm) in &disk_map {
         if low.starts_with("avatarborder_") && low.ends_with("_sf.upk") && !low.ends_with("_t_sf.upk") {
             if seen_pkgs.insert(low.clone()) {
-                let label = nm
+                let no_pfx = nm
                     .strip_prefix("AvatarBorder_")
                     .or_else(|| nm.strip_prefix("avatarborder_"))
-                    .unwrap_or(nm)
+                    .unwrap_or(nm);
+                let label = no_pfx
                     .strip_suffix("_SF.upk")
-                    .or_else(|| nm.strip_suffix("_sf.upk"))
-                    .unwrap_or(nm)
+                    .or_else(|| no_pfx.strip_suffix("_sf.upk"))
+                    .unwrap_or(no_pfx)
                     .replace('_', " ");
                 out.push((label, nm.clone()));
             }
@@ -399,7 +400,8 @@ pub fn compose_pfp_with_border_preview(
         // Legacy byte-pattern fallback for any 120x120 BGRA8 border
         let marker = [0x00, 0xE1, 0x00, 0x00, 0x00, 0xE1, 0x00, 0x00];
         let rel = upk.file_bytes.windows(8).position(|w| w == marker)?;
-        let pix = &upk.file_bytes[rel + 8..rel.checked_add(8 + 57600)?];
+        let end = rel.checked_add(8 + 57600)?;
+        let pix = upk.file_bytes.get(rel + 8..end)?;
         decode_bgra8(120, 120, pix)?
     };
 
@@ -682,11 +684,10 @@ pub fn inject_custom_banner(
         }
         cands.sort_by_key(|&(prio, idx, sx, _)| (prio, std::cmp::Reverse(sx), idx));
         for (_prio, idx, sx, sy) in cands {
-            let exp = &unpacked.exports[idx];
-            let inline_hits = patch_texture2d_export_mips(&mut mod_bytes, exp.serial_offset, exp.serial_size, user_img, 32);
-            if inline_hits > 0 {
-                patched_count += inline_hits;
+            if patch_single_inline_mip_in_place(&unpacked, idx, &mut mod_bytes, user_img).is_ok() {
+                patched_count += 1;
             } else {
+                let exp = &unpacked.exports[idx];
                 let ser = &unpacked.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
                 let (tw, th) = if sx >= sy * 2 {
                     (sx.clamp(256, 1024).next_power_of_two(), sy.clamp(64, 256).next_power_of_two())

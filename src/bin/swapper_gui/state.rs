@@ -938,43 +938,79 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
     let dir = preset_folder_for_name(&pr.name);
     fs::create_dir_all(&dir).ok()?;
 
+    let remove_if = |fname: &str, cond: bool| {
+        if cond {
+            let _ = fs::remove_file(dir.join(fname));
+        }
+    };
+
     if let Some(ref dec) = pr.custom_decal {
         if let Some(ref b64) = dec.skin_png_b64 {
             write_b64_png_to_path(b64, &dir.join("decal_skin.png"));
+        } else {
+            let _ = fs::remove_file(dir.join("decal_skin.png"));
         }
         if let Some(ref b64) = dec.diffuse_base_png_b64 {
             write_b64_png_to_path(b64, &dir.join("decal_base.png"));
+        } else {
+            let _ = fs::remove_file(dir.join("decal_base.png"));
         }
         if let Some(ref b64) = dec.mask_png_b64 {
             write_b64_png_to_path(b64, &dir.join("decal_mask.png"));
+        } else {
+            let _ = fs::remove_file(dir.join("decal_mask.png"));
         }
+    } else {
+        remove_if("decal_skin.png", true);
+        remove_if("decal_base.png", true);
+        remove_if("decal_mask.png", true);
     }
     if let Some(ref pfp) = pr.custom_pfp {
         write_b64_png_to_path(&pfp.image_png_b64, &dir.join("pfp.png"));
+    } else {
+        remove_if("pfp.png", true);
     }
     if let Some(ref ban) = pr.custom_banner {
         write_b64_png_to_path(&ban.image_png_b64, &dir.join("banner.png"));
+    } else {
+        remove_if("banner.png", true);
     }
     if let Some(ref ball) = pr.custom_ball {
         write_b64_png_to_path(&ball.diffuse_png_b64, &dir.join("ball_diffuse.png"));
         if let Some(ref b64) = ball.normal_png_b64 {
             write_b64_png_to_path(b64, &dir.join("ball_normal.png"));
+        } else {
+            remove_if("ball_normal.png", true);
         }
         if let Some(ref b64) = ball.mask_png_b64 {
             write_b64_png_to_path(b64, &dir.join("ball_mask.png"));
+        } else {
+            remove_if("ball_mask.png", true);
         }
+    } else {
+        remove_if("ball_diffuse.png", true);
+        remove_if("ball_normal.png", true);
+        remove_if("ball_mask.png", true);
     }
     if let Some(ref fl) = pr.custom_flag {
         write_b64_png_to_path(&fl.image_png_b64, &dir.join("flag.png"));
+    } else {
+        remove_if("flag.png", true);
     }
     if let Some(ref ld) = pr.custom_loading {
         write_b64_png_to_path(&ld.image_png_b64, &dir.join("loading.png"));
+    } else {
+        remove_if("loading.png", true);
     }
     if let Some(ref b64) = pr.custom_splash_png_b64 {
         write_b64_png_to_path(b64, &dir.join("splash.png"));
+    } else {
+        remove_if("splash.png", true);
     }
     if let Some(ref sk) = pr.custom_sky {
         write_b64_png_to_path(&sk.image_png_b64, &dir.join("sky.png"));
+    } else {
+        remove_if("sky.png", true);
     }
     if let Some(ref wid) = pr.workshop_map_id {
         if let Some(entry) = find_library_map_by_id_or_slug(wid) {
@@ -985,6 +1021,8 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
                 }
             }
         }
+    } else {
+        remove_if("workshop_preview.png", true);
     }
 
     let json = serde_json::to_string_pretty(pr).ok()?;
@@ -1000,14 +1038,20 @@ pub(crate) fn load_preset_from_folder(dir: &Path) -> Option<LoadoutPreset> {
     let mut pr: LoadoutPreset = serde_json::from_str(&txt).ok()?;
 
     if let Some(ref mut dec) = pr.custom_decal {
-        if let Some(b64) = read_path_to_b64_png(&dir.join("decal_skin.png")) {
-            dec.skin_png_b64 = Some(b64);
+        if dec.skin_png_b64.is_some() {
+            if let Some(b64) = read_path_to_b64_png(&dir.join("decal_skin.png")) {
+                dec.skin_png_b64 = Some(b64);
+            }
         }
-        if let Some(b64) = read_path_to_b64_png(&dir.join("decal_base.png")) {
-            dec.diffuse_base_png_b64 = Some(b64);
+        if dec.diffuse_base_png_b64.is_some() {
+            if let Some(b64) = read_path_to_b64_png(&dir.join("decal_base.png")) {
+                dec.diffuse_base_png_b64 = Some(b64);
+            }
         }
-        if let Some(b64) = read_path_to_b64_png(&dir.join("decal_mask.png")) {
-            dec.mask_png_b64 = Some(b64);
+        if dec.mask_png_b64.is_some() {
+            if let Some(b64) = read_path_to_b64_png(&dir.join("decal_mask.png")) {
+                dec.mask_png_b64 = Some(b64);
+            }
         }
     }
     if let Some(ref mut pfp) = pr.custom_pfp {
@@ -1024,11 +1068,15 @@ pub(crate) fn load_preset_from_folder(dir: &Path) -> Option<LoadoutPreset> {
         if let Some(b64) = read_path_to_b64_png(&dir.join("ball_diffuse.png")) {
             ball.diffuse_png_b64 = b64;
         }
-        if let Some(b64) = read_path_to_b64_png(&dir.join("ball_normal.png")) {
-            ball.normal_png_b64 = Some(b64);
+        if ball.normal_png_b64.is_some() {
+            if let Some(b64) = read_path_to_b64_png(&dir.join("ball_normal.png")) {
+                ball.normal_png_b64 = Some(b64);
+            }
         }
-        if let Some(b64) = read_path_to_b64_png(&dir.join("ball_mask.png")) {
-            ball.mask_png_b64 = Some(b64);
+        if ball.mask_png_b64.is_some() {
+            if let Some(b64) = read_path_to_b64_png(&dir.join("ball_mask.png")) {
+                ball.mask_png_b64 = Some(b64);
+            }
         }
     }
     if let Some(ref mut fl) = pr.custom_flag {
@@ -1041,8 +1089,10 @@ pub(crate) fn load_preset_from_folder(dir: &Path) -> Option<LoadoutPreset> {
             ld.image_png_b64 = b64;
         }
     }
-    if let Some(b64) = read_path_to_b64_png(&dir.join("splash.png")) {
-        pr.custom_splash_png_b64 = Some(b64);
+    if pr.custom_splash_png_b64.is_some() {
+        if let Some(b64) = read_path_to_b64_png(&dir.join("splash.png")) {
+            pr.custom_splash_png_b64 = Some(b64);
+        }
     }
     if let Some(ref mut sk) = pr.custom_sky {
         if let Some(b64) = read_path_to_b64_png(&dir.join("sky.png")) {

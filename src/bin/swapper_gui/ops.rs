@@ -223,19 +223,16 @@ impl RLSwapperGui {
         self.workshop_cached_tex_count = count_cached_workshop_textures();
         self.audio_pkg_bnk_cache.clear();
         self.audio_pkg_resolving.clear();
+        self.audio_item_bnk_map.clear();
+        self.workshop_missing_deps.clear();
         self.stop_audio_preview();
-        if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
-            self.workshop_missing_deps = scan_upk_external_dependencies(
-                &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
-                Path::new(&self.cooked_dir),
-            );
-        }
     }
 
     pub(crate) fn apply_cooked_dir(&mut self, folder: PathBuf) {
         self.cooked_dir = folder.to_string_lossy().to_string();
         self.state.cooked_dir = self.cooked_dir.clone();
         self.cooked_dir_exists = folder.is_dir();
+        self.rl_platform = infer_platform_from_cooked_dir(&folder);
         self.icon_mgr.index_cooked_dir(&folder);
         let studio_cat: Vec<CatalogItem> = self
             .items_by_slot
@@ -390,17 +387,21 @@ impl RLSwapperGui {
                 if let Some(lbl) = detect_car_uv_label(&format!("{} {}", d.target_desc, d.target_pkg)) {
                     self.decal_car_label = lbl;
                 }
-                let seed_pack = AlphaConsoleDecalPack {
-                    name: if d.name.trim().is_empty() { d.target_desc.clone() } else { d.name.clone() },
-                    body_id: None,
-                    skin_id: None,
-                    diffuse_base_img: base_im.clone(),
-                    skin_img: loaded_skin.clone(),
-                    mask_img: mask_im.clone(),
-                    chassis_diffuse_img: None,
-                    source_label: "Active".into(),
-                };
-                save_custom_decal_to_library(&seed_pack, self.decal_car_label);
+                let seed_name = if d.name.trim().is_empty() { d.target_desc.clone() } else { d.name.clone() };
+                let lib_dir = get_custom_items_dir("Decals").join(sanitize_folder_label(&seed_name));
+                if !lib_dir.join("decal_meta.json").is_file() {
+                    let seed_pack = AlphaConsoleDecalPack {
+                        name: seed_name,
+                        body_id: None,
+                        skin_id: None,
+                        diffuse_base_img: base_im.clone(),
+                        skin_img: loaded_skin.clone(),
+                        mask_img: mask_im.clone(),
+                        chassis_diffuse_img: None,
+                        source_label: "Active".into(),
+                    };
+                    save_custom_decal_to_library(&seed_pack, self.decal_car_label);
+                }
                 self.ac_decal_packs.clear();
                 self.ac_decal_idx = 0;
                 self.decal_diffuse_base_img = base_im.clone();
@@ -430,13 +431,18 @@ impl RLSwapperGui {
             self.ac_decal_idx = 0;
             self.decal_diffuse_base_img = None;
             self.decal_mask_img = None;
+            self.decal_finish_override = None;
+            self.decal_cover_glass = false;
             self.decal_custom_path = format!("{} UV", self.decal_car_label);
             self.decal_preview_dirty = true;
         }
 
         if let Some(ref p) = self.state.active_studio.pfp {
             if let Some(im) = load_studio_png_rgba(&p.image_file) {
-                let _ = save_custom_image_to_library("PFP", &p.border_desc, &im);
+                let pfp_lib = get_custom_items_dir("PFP").join(format!("{}.png", sanitize_folder_label(&p.border_desc)));
+                if !pfp_lib.is_file() {
+                    let _ = save_custom_image_to_library("PFP", &p.border_desc, &im);
+                }
                 self.pfp_custom_img = Some(im);
                 self.pfp_custom_path = format!("Active: {}", p.border_desc);
                 self.pfp_search.clear();
@@ -460,7 +466,10 @@ impl RLSwapperGui {
 
         if let Some(ref b) = self.state.active_studio.banner {
             if let Some(im) = load_studio_png_rgba(&b.image_file) {
-                let _ = save_custom_image_to_library("Banners", &b.banner_desc, &im);
+                let ban_lib = get_custom_items_dir("Banners").join(format!("{}.png", sanitize_folder_label(&b.banner_desc)));
+                if !ban_lib.is_file() {
+                    let _ = save_custom_image_to_library("Banners", &b.banner_desc, &im);
+                }
                 self.banner_custom_img = Some(im);
                 self.banner_player_name = b.player_name.clone();
                 self.banner_bake_name = b.bake_name;
@@ -487,14 +496,17 @@ impl RLSwapperGui {
             if let Some(diff) = load_studio_png_rgba(&bl.diffuse_file) {
                 let norm = bl.normal_file.as_deref().and_then(load_studio_png_rgba);
                 let mask = bl.mask_file.as_deref().and_then(load_studio_png_rgba);
-                save_custom_ball_to_library(&AlphaConsoleBallPack {
-                    name: bl.name.clone(),
-                    group: String::new(),
-                    diffuse_img: diff.clone(),
-                    normal_img: norm.clone(),
-                    mask_img: mask.clone(),
-                    source_label: "Active".into(),
-                });
+                let ball_lib = get_custom_items_dir("Balls").join(sanitize_folder_label(&bl.name));
+                if !ball_lib.join("diffuse.png").is_file() {
+                    save_custom_ball_to_library(&AlphaConsoleBallPack {
+                        name: bl.name.clone(),
+                        group: String::new(),
+                        diffuse_img: diff.clone(),
+                        normal_img: norm.clone(),
+                        mask_img: mask.clone(),
+                        source_label: "Active".into(),
+                    });
+                }
                 self.ac_ball_packs.clear();
                 self.ac_ball_idx = 0;
                 self.ball_custom_img = Some(diff);
@@ -522,6 +534,48 @@ impl RLSwapperGui {
         } else if clear_unsaved {
             self.hud_cfg = HudStudioConfig::default();
             self.hud_preview_dirty = true;
+        }
+
+        if let Some(ref fl) = self.state.active_studio.flag {
+            if let Some(im) = load_studio_png_rgba(&fl.image_file) {
+                self.flag_custom_img = Some(im);
+                self.flag_custom_label = fl.antenna_desc.clone();
+                self.flag_source_path = None;
+                self.flag_preview_dirty = true;
+            }
+        } else if clear_unsaved {
+            self.flag_custom_img = None;
+            self.flag_custom_label.clear();
+            self.flag_source_path = None;
+            self.flag_preview_dirty = true;
+        }
+
+        if let Some(ref ld) = self.state.active_studio.loading {
+            if let Some(im) = load_studio_png_rgba(&ld.image_file) {
+                self.loading_custom_img = Some(im);
+                self.loading_custom_label = ld.target_desc.clone();
+                self.loading_source_path = None;
+                self.loading_preview_dirty = true;
+            }
+        } else if clear_unsaved {
+            self.loading_custom_img = None;
+            self.loading_custom_label = "Neon Synth Sunset (Built-in)".into();
+            self.loading_source_path = None;
+            self.loading_preview_dirty = true;
+        }
+
+        if let Some(ref sf) = self.state.active_studio.splash_file {
+            if let Some(im) = load_studio_png_rgba(sf) {
+                self.splash_custom_img = Some(im);
+                self.splash_custom_label = "Active Splash".into();
+                self.splash_source_path = None;
+                self.splash_preview_dirty = true;
+            }
+        } else if clear_unsaved {
+            self.splash_custom_img = None;
+            self.splash_custom_label.clear();
+            self.splash_source_path = None;
+            self.splash_preview_dirty = true;
         }
 
         if let Some(ref sk) = self.state.active_studio.sky {
@@ -713,6 +767,8 @@ impl RLSwapperGui {
             self.ac_decal_idx = 0;
             self.decal_diffuse_base_img = None;
             self.decal_mask_img = None;
+            self.decal_finish_override = None;
+            self.decal_cover_glass = false;
             self.decal_custom_path = format!("{} UV", self.decal_car_label);
             self.decal_preview_dirty = true;
         }
@@ -781,6 +837,34 @@ impl RLSwapperGui {
             }
         }
         self.state.active_studio.custom_audio.retain(|ca| !ca.target_bnk.eq_ignore_ascii_case(pkg_name));
+        if low == "tainput.ini" {
+            self.health_bak_set.remove("tainput.ini");
+            self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
+            if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                self.inp_cfg = cfg;
+                self.inp_ini_readonly_now = ro;
+                self.inp_has_backup = bak;
+            } else {
+                self.inp_has_backup = false;
+                self.inp_ini_readonly_now = false;
+            }
+        }
+        if low == "tasystemsettings.ini" {
+            self.health_bak_set.remove("tasystemsettings.ini");
+            self.state.active_graphics_preset = None;
+            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                self.gfx_ini_dark_now = cfg.dark_lighting;
+                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                self.gfx_cfg = cfg;
+                self.gfx_ini_readonly_now = ro;
+                self.gfx_has_backup = bak;
+            } else {
+                self.gfx_inferred_preset = None;
+                self.gfx_has_backup = false;
+                self.gfx_ini_readonly_now = false;
+            }
+            self.gfx_diff_cache_dirty = true;
+        }
         if low.starts_with("coalesced_") && low.ends_with(".bin") {
             if self.state.active_studio.text_edits.as_ref().map_or(false, |te| te.target_bin.eq_ignore_ascii_case(pkg_name)) {
                 self.state.active_studio.text_edits = None;
@@ -909,7 +993,7 @@ impl RLSwapperGui {
             }
         }
         let target_p = cdir.join(pkg_name);
-        let bak_existed = bak_path_for(&target_p).exists();
+        let bak_existed = bak_path_for(&target_p).exists() || vault_backup_path(&target_p).exists();
         let ok = restore_single_package(&target_p);
         if !ok && bak_existed {
             self.status_is_error = true;
@@ -1105,10 +1189,20 @@ impl RLSwapperGui {
         if self.is_busy || self.rl_restarting {
             return;
         }
-        if let Err(e) = ensure_rl_closed_for_write(Path::new(&self.cooked_dir)) {
-            self.status_is_error = true;
-            self.status_text = e;
+        let Some(peek_key) = self.state.swap_history.last().cloned() else {
+            self.status_text = "Nothing to undo".into();
             return;
+        };
+        let skip_rl_check = matches!(
+            peek_key.as_str(),
+            "tainput.ini" | "tasystemsettings.ini"
+        ) || peek_key.eq_ignore_ascii_case(WORKSHOP_SAFE_SLOT);
+        if !skip_rl_check {
+            if let Err(e) = ensure_rl_closed_for_write(Path::new(&self.cooked_dir)) {
+                self.status_is_error = true;
+                self.status_text = e;
+                return;
+            }
         }
         self.stop_audio_preview();
         let cdir = Path::new(&self.cooked_dir);
@@ -1210,7 +1304,7 @@ impl RLSwapperGui {
                     return;
                 }
                 let target_p = cdir.join(&rec.target_pkg);
-                let bak_existed = bak_path_for(&target_p).exists();
+                let bak_existed = bak_path_for(&target_p).exists() || vault_backup_path(&target_p).exists();
                 let ok = restore_single_package(&target_p);
                 if !ok && bak_existed {
                     // Put key back so undo isn't lost on locked file
@@ -1221,8 +1315,21 @@ impl RLSwapperGui {
                 }
                 self.health_bak_set.remove(&last_key);
                 self.state.active_swaps.remove(&last_key);
-                clear_rl_texture_cache();
                 self.mark_package_restored_side_effects(&rec.target_pkg);
+                if let Some(comp) = sky_lighting_companion_pkg(&rec.target_pkg) {
+                    let comp_p = Path::new(&self.cooked_dir).join(comp);
+                    let comp_bak = bak_path_for(&comp_p).exists() || vault_backup_path(&comp_p).exists();
+                    if self.is_pkg_swapped(comp) || comp_bak {
+                        if restore_single_package(&comp_p) || !comp_bak {
+                            let clow = comp.to_lowercase();
+                            self.health_bak_set.remove(&clow);
+                            self.state.active_swaps.remove(&clow);
+                            self.state.swap_history.retain(|x| x != &clow);
+                            self.mark_package_restored_side_effects(comp);
+                        }
+                    }
+                }
+                clear_rl_texture_cache();
                 append_swap_history_log(&format!("UNDO {} ({})", rec.target_desc, rec.target_pkg));
                 self.bump_swaps_revision();
                 self.save_state();
@@ -1246,130 +1353,109 @@ impl RLSwapperGui {
             return;
         }
         self.stop_audio_preview();
-        let mut failed_pkgs: Vec<String> = Vec::new();
-        let active_keys: Vec<(String, String)> = self
+        let active_pkgs: Vec<String> = self
             .state
             .active_swaps
-            .iter()
-            .map(|(k, r)| (k.clone(), r.target_pkg.clone()))
+            .values()
+            .map(|r| r.target_pkg.clone())
             .collect();
-        for (k, pkg) in active_keys {
-            if pkg.eq_ignore_ascii_case("Splash.bmp") {
-                if !is_splash_swapped(&cdir) || restore_custom_splash_bmp(&cdir).is_ok() {
-                    self.health_bak_set.remove(&k);
-                    self.state.active_swaps.remove(&k);
-                    self.state.swap_history.retain(|x| x != &k);
-                    self.mark_package_restored_side_effects("Splash.bmp");
+        self.is_busy = true;
+        self.status_is_error = false;
+        self.status_text = "Restoring all modded files back to vanilla...".into();
+        self.spawn_op_with_repaint(move |tx| {
+            let mut failed_pkgs: Vec<String> = Vec::new();
+            let mut cleared_pkgs: Vec<String> = Vec::new();
+            let mut seen_low: HashSet<String> = HashSet::new();
+
+            // 1. Collect all active targets + any orphaned .bak files on disk without unpacking UPKs
+            let mut candidate_pkgs: Vec<String> = active_pkgs;
+            if let Ok(entries) = fs::read_dir(&cdir) {
+                for entry in entries.flatten() {
+                    let nm = entry.file_name().to_string_lossy().to_string();
+                    let low = nm.to_ascii_lowercase();
+                    if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
+                        candidate_pkgs.push(nm[..nm.len() - 4].to_string());
+                    }
+                }
+            }
+            if is_splash_swapped(&cdir) {
+                candidate_pkgs.push("Splash.bmp".into());
+            }
+            if ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file()) {
+                candidate_pkgs.push("TAInput.ini".into());
+            }
+            if ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file()) {
+                candidate_pkgs.push("TASystemSettings.ini".into());
+            }
+
+            for pkg in candidate_pkgs {
+                let low = pkg.to_ascii_lowercase();
+                if !seen_low.insert(low) {
+                    continue;
+                }
+                if pkg.eq_ignore_ascii_case("Splash.bmp") {
+                    if !is_splash_swapped(&cdir) || restore_custom_splash_bmp(&cdir).is_ok() {
+                        cleared_pkgs.push(pkg);
+                    } else {
+                        failed_pkgs.push(pkg);
+                    }
+                    continue;
+                }
+                if pkg.eq_ignore_ascii_case("TAInput.ini") {
+                    let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
+                    if !bak_ex || restore_input_ini_backup().is_ok() {
+                        cleared_pkgs.push(pkg);
+                    } else {
+                        failed_pkgs.push(pkg);
+                    }
+                    continue;
+                }
+                if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
+                    let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
+                    if !bak_ex || restore_graphics_ini_backup().is_ok() {
+                        cleared_pkgs.push(pkg);
+                    } else {
+                        failed_pkgs.push(pkg);
+                    }
+                    continue;
+                }
+                let tp = cdir.join(&pkg);
+                let bak_ex = bak_path_for(&tp).exists() || vault_backup_path(&tp).exists();
+                if restore_single_package(&tp) || !bak_ex {
+                    cleared_pkgs.push(pkg);
                 } else {
                     failed_pkgs.push(pkg);
                 }
-                continue;
             }
-            if pkg.eq_ignore_ascii_case("TAInput.ini") {
-                let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
-                if !bak_ex || restore_input_ini_backup().is_ok() {
-                    self.health_bak_set.remove(&k);
-                    self.state.active_swaps.remove(&k);
-                    self.state.swap_history.retain(|x| x != &k);
-                } else {
-                    failed_pkgs.push(pkg);
-                }
-                continue;
+
+            clear_rl_texture_cache();
+            let all_ok = failed_pkgs.is_empty();
+            if all_ok {
+                append_swap_history_log("RESET ALL VANILLA");
             }
-            if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
-                let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
-                if !bak_ex || restore_graphics_ini_backup().is_ok() {
-                    self.health_bak_set.remove(&k);
-                    self.state.active_swaps.remove(&k);
-                    self.state.swap_history.retain(|x| x != &k);
-                } else {
-                    failed_pkgs.push(pkg);
-                }
-                continue;
-            }
-            let tp = cdir.join(&pkg);
-            let bak_ex = bak_path_for(&tp).exists();
-            if restore_single_package(&tp) || !bak_ex {
-                self.health_bak_set.remove(&k);
-                self.state.active_swaps.remove(&k);
-                self.state.swap_history.retain(|x| x != &k);
-                self.mark_package_restored_side_effects(&pkg);
+            let message = if all_ok {
+                "Restored all files to vanilla".into()
             } else {
-                failed_pkgs.push(pkg);
-            }
-        }
-        let fresh_rep = inspect_cooked_health(&cdir);
-        for pkg in &fresh_rep.bak_filenames {
-            if pkg.eq_ignore_ascii_case("Splash.bmp") {
-                if restore_custom_splash_bmp(&cdir).is_ok() {
-                    self.health_bak_set.remove("splash.bmp");
-                    self.mark_package_restored_side_effects("Splash.bmp");
-                } else if is_splash_swapped(&cdir) {
-                    failed_pkgs.push(pkg.clone());
-                }
-                continue;
-            }
-            if restore_single_package(&cdir.join(pkg)) {
-                self.health_bak_set.remove(&pkg.to_lowercase());
-            } else if !failed_pkgs.iter().any(|f| f.eq_ignore_ascii_case(pkg)) {
-                failed_pkgs.push(pkg.clone());
-            }
-        }
-        self.inp_has_backup = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
-        if self.inp_has_backup {
-            let _ = restore_input_ini_backup();
-        }
-        self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
-        if let Some((cfg, ro, bak)) = read_current_input_settings() {
-            self.inp_cfg = cfg;
-            self.inp_ini_readonly_now = ro;
-            self.inp_has_backup = bak;
-        } else {
-            self.inp_has_backup = false;
-            self.inp_ini_readonly_now = false;
-        }
-        self.gfx_has_backup = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
-        if self.gfx_has_backup {
-            let _ = restore_graphics_ini_backup();
-        }
-        self.state.active_graphics_preset = None;
-        if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
-            self.gfx_ini_dark_now = cfg.dark_lighting;
-            self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
-            self.gfx_cfg = cfg;
-            self.gfx_ini_readonly_now = ro;
-            self.gfx_has_backup = bak;
-        } else {
-            self.gfx_inferred_preset = None;
-            self.gfx_has_backup = false;
-        }
-        self.gfx_diff_cache_dirty = true;
-        self.coalesced_archive = None;
-        self.coalesced_dirty = false;
-        self.coalesced_load_attempted = false;
-        clear_rl_texture_cache();
-        if failed_pkgs.is_empty() {
-            self.health_bak_set.clear();
-            self.state.active_swaps.clear();
-            self.state.swap_history.clear();
-            self.state.active_studio = ActiveStudioState::default();
-            self.state.active_preset_name = None;
-            self.sync_studio_from_active(true);
-            self.workshop_missing_deps.clear();
-            append_swap_history_log("RESET ALL VANILLA");
-            self.status_is_error = false;
-            self.status_text = "Restored all files to vanilla".into();
-        } else {
-            self.status_is_error = true;
-            self.status_text = format!(
-                "Could not restore {} locked file(s) (e.g. {}) — close Rocket League and retry",
-                failed_pkgs.len(),
-                failed_pkgs[0]
-            );
-        }
-        self.bump_swaps_revision();
-        self.save_state();
-        self.refresh_health_report();
+                format!(
+                    "Could not restore {} locked file(s) (e.g. {}) — close Rocket League and retry",
+                    failed_pkgs.len(),
+                    failed_pkgs[0]
+                )
+            };
+            let _ = tx.send(WorkerEvent::OperationDone {
+                success: all_ok,
+                message,
+                swapped_pkgs: vec![],
+                cleared_pkgs,
+                studio_delta: Some(StudioStateDelta {
+                    clean_reset: all_ok,
+                    graphics_synced: true,
+                    input_synced: true,
+                    force_refresh_swaps: true,
+                    ..Default::default()
+                }),
+            });
+        });
     }
 
     pub(crate) fn trigger_workshop_load(&mut self, sel: WorkshopMapEntry) {
@@ -1652,6 +1738,12 @@ impl RLSwapperGui {
                 for pkg in &rep.bak_filenames {
                     set.insert(pkg.clone());
                 }
+            }
+            if self.inp_has_backup {
+                set.insert("TAInput.ini".into());
+            }
+            if self.gfx_has_backup {
+                set.insert("TASystemSettings.ini".into());
             }
             set.into_iter().collect()
         } else {
@@ -2492,6 +2584,8 @@ impl RLSwapperGui {
             self.decal_diffuse_base_img = pack.diffuse_base_img.clone();
             self.decal_custom_img = pack.skin_img.or(pack.diffuse_base_img);
             self.decal_mask_img = pack.mask_img;
+            self.decal_finish_override = None;
+            self.decal_cover_glass = false;
             self.decal_custom_path = format!("{} ({})", pack.name, pack.source_label);
 
             if let Some(bid) = pack.body_id {
@@ -2501,8 +2595,10 @@ impl RLSwapperGui {
                     }
                 }
             }
+            let mut matched_skin = false;
             if let Some(sid) = pack.skin_id {
                 if let Some(skin_item) = find_item_by_id_in_slots(&self.items_by_slot, sid) {
+                    matched_skin = true;
                     if let Some(lbl) = detect_car_uv_label(&format!("{} {}", skin_item.product, skin_item.asset_package)) {
                         self.decal_car_label = lbl;
                     }
@@ -2520,7 +2616,8 @@ impl RLSwapperGui {
                         self.decal_target_idx = 0;
                     }
                 }
-            } else {
+            }
+            if !matched_skin {
                 self.cache_decal_key = None;
                 self.ensure_decal_target_cache();
                 self.decal_target_idx = 0;
@@ -2561,6 +2658,16 @@ impl RLSwapperGui {
             .and_then(|s| s.to_str())
             .map_or(false, |e| e.eq_ignore_ascii_case("rldecal"))
         {
+            if let Ok(txt) = fs::read_to_string(p) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.trim_start_matches('\u{feff}')) {
+                    if let Some(b) = v.get("body").and_then(|x| x.as_str()) {
+                        if let Some(lbl) = detect_car_uv_label(b) {
+                            self.decal_car_label = lbl;
+                            self.cache_decal_key = None;
+                        }
+                    }
+                }
+            }
             let car = self.decal_car_label;
             self.ensure_car_mesh_loaded(car);
             let mesh_ref = self.decal_meshes.get(car);

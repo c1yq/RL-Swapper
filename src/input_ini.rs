@@ -342,7 +342,7 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
     let patched = patch_input_ini_text(&orig, cfg);
     fs::write(&ini, patched).map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
     if lock_readonly {
-        let _ = set_readonly_flag(&ini, true);
+        set_readonly_flag(&ini, true)?;
     }
     Ok(format!(
         "Applied TAInput.ini controls (Deadzone {:.2}, Trigger {:.2}{})",
@@ -362,6 +362,7 @@ pub fn restore_input_ini_backup() -> Result<String, String> {
         let _ = set_readonly_flag(&ini, false);
     }
     fs::copy(&bak, &ini).map_err(|e| format!("Failed restoring TAInput.ini: {e}"))?;
+    let _ = set_readonly_flag(&ini, false);
     let _ = set_readonly_flag(&bak, false);
     let _ = fs::remove_file(&bak);
     Ok("Restored original TAInput.ini from backup".into())
@@ -373,6 +374,9 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
     if !txt.contains('[') {
         return Err("Selected file does not look like a valid Rocket League .ini file.".into());
     }
+    if let Some(parent) = ini.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     let bak = ta_input_bak_path(&ini);
     if ini.is_file() && !bak.is_file() {
         fs::copy(&ini, &bak).map_err(|e| format!("Failed creating TAInput backup: {e}"))?;
@@ -383,7 +387,7 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
     }
     fs::write(&ini, txt).map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
     if lock_readonly {
-        let _ = set_readonly_flag(&ini, true);
+        set_readonly_flag(&ini, true)?;
     }
     Ok(format!("Imported {} -> TAInput.ini", src.file_name().unwrap_or_default().to_string_lossy()))
 }

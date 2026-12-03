@@ -105,6 +105,10 @@ impl GraphicsPresetId {
                 zero_frame_lag: true,
                 high_quality_materials: true,
                 static_decals: true,
+                dynamic_decals: true,
+                fog_volumes: false,
+                vsync: false,
+                wait_for_gpu: false,
                 detail_mode: 2,
                 max_anisotropy: 0,
                 particle_lod_bias: 0,
@@ -133,6 +137,10 @@ impl GraphicsPresetId {
                 zero_frame_lag: true,
                 high_quality_materials: true,
                 static_decals: true,
+                dynamic_decals: true,
+                fog_volumes: false,
+                vsync: false,
+                wait_for_gpu: false,
                 detail_mode: 1,
                 max_anisotropy: 4,
                 particle_lod_bias: 1,
@@ -161,6 +169,10 @@ impl GraphicsPresetId {
                 zero_frame_lag: true,
                 high_quality_materials: false,
                 static_decals: false,
+                dynamic_decals: false,
+                fog_volumes: false,
+                vsync: false,
+                wait_for_gpu: false,
                 detail_mode: 0,
                 max_anisotropy: 0,
                 particle_lod_bias: 2,
@@ -189,6 +201,10 @@ impl GraphicsPresetId {
                 zero_frame_lag: true,
                 high_quality_materials: true,
                 static_decals: false,
+                dynamic_decals: true,
+                fog_volumes: false,
+                vsync: false,
+                wait_for_gpu: false,
                 detail_mode: 1,
                 max_anisotropy: 8,
                 particle_lod_bias: 1,
@@ -217,6 +233,10 @@ impl GraphicsPresetId {
                 zero_frame_lag: true,
                 high_quality_materials: true,
                 static_decals: true,
+                dynamic_decals: true,
+                fog_volumes: true,
+                vsync: false,
+                wait_for_gpu: false,
                 detail_mode: 2,
                 max_anisotropy: 16,
                 particle_lod_bias: 0,
@@ -256,6 +276,10 @@ impl DisplayModeOverride {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphicsIniSettings {
     pub preset_label: String,
@@ -272,6 +296,14 @@ pub struct GraphicsIniSettings {
     pub zero_frame_lag: bool,
     pub high_quality_materials: bool,
     pub static_decals: bool,
+    #[serde(default = "default_true")]
+    pub dynamic_decals: bool,
+    #[serde(default)]
+    pub fog_volumes: bool,
+    #[serde(default)]
+    pub vsync: bool,
+    #[serde(default)]
+    pub wait_for_gpu: bool,
     pub detail_mode: i32,
     pub max_anisotropy: i32,
     pub particle_lod_bias: i32,
@@ -335,8 +367,8 @@ impl GraphicsIniSettings {
         let lights_on = !self.dark_lighting;
         let mut pairs: Vec<(String, String)> = vec![
             ("StaticDecals".into(), b_str(self.static_decals).into()),
-            ("DynamicDecals".into(), "True".into()),
-            ("UnbatchedDecals".into(), "True".into()),
+            ("DynamicDecals".into(), b_str(self.dynamic_decals).into()),
+            ("UnbatchedDecals".into(), b_str(self.dynamic_decals || self.static_decals).into()),
             ("DecalCullDistanceScale".into(), if self.static_decals { "1.000000" } else { "0.500000" }.into()),
             ("DynamicLights".into(), b_str(lights_on).into()),
             ("DynamicShadows".into(), b_str(self.dynamic_shadows).into()),
@@ -357,11 +389,11 @@ impl GraphicsIniSettings {
             ("SpeedTreeLeaves".into(), b_str(lights_on).into()),
             ("SpeedTreeFronds".into(), b_str(lights_on).into()),
             ("LensFlares".into(), b_str(self.lens_flares).into()),
-            ("FogVolumes".into(), b_str(lights_on && self.detail_mode >= 2).into()),
+            ("FogVolumes".into(), b_str(self.fog_volumes).into()),
             ("FloatingPointRenderTargets".into(), b_str(lights_on).into()),
             ("OneFrameThreadLag".into(), b_str(!self.zero_frame_lag).into()),
-            ("WaitForGPU".into(), "False".into()),
-            ("UseVsync".into(), "False".into()),
+            ("WaitForGPU".into(), b_str(self.wait_for_gpu).into()),
+            ("UseVsync".into(), b_str(self.vsync).into()),
             ("AllowRadialBlur".into(), b_str(self.motion_blur).into()),
             ("AllowImageReflections".into(), b_str(self.reflections).into()),
             ("AllowImageReflectionShadowing".into(), b_str(self.reflections && self.dynamic_shadows).into()),
@@ -612,16 +644,9 @@ pub fn patch_system_settings_ini_text(existing_ini: &str, overrides: &[(String, 
     out_lines.join("\r\n") + "\r\n"
 }
 
-/// Reads the current `[SystemSettings]` from `TASystemSettings.ini` into a `GraphicsIniSettings` summary.
-pub fn read_current_graphics_settings() -> Option<(GraphicsIniSettings, bool, bool)> {
-    let p = ta_system_settings_path()?;
-    if !p.is_file() {
-        return None;
-    }
-    let read_only = fs::metadata(&p).map(|m| m.permissions().readonly()).unwrap_or(false);
-    let has_bak = ta_system_settings_bak_path(&p).is_file();
-    let txt_raw = read_ini_text_lossy(&p).ok()?;
-    let txt = txt_raw.strip_prefix('\u{feff}').unwrap_or(&txt_raw);
+/// Parses `[SystemSettings]` from `TASystemSettings.ini` text into a `GraphicsIniSettings` snapshot.
+pub fn parse_graphics_settings_from_text(txt_raw: &str) -> GraphicsIniSettings {
+    let txt = txt_raw.strip_prefix('\u{feff}').unwrap_or(txt_raw);
 
     let mut kv: HashMap<String, String> = HashMap::new();
     let mut in_sec = false;
@@ -643,6 +668,10 @@ pub fn read_current_graphics_settings() -> Option<(GraphicsIniSettings, bool, bo
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
             .unwrap_or(def)
     };
+    let get_opt_bool = |k: &str| -> Option<bool> {
+        kv.get(k)
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+    };
     let get_i32 = |k: &str, def: i32| -> i32 {
         kv.get(k)
             .and_then(|v| {
@@ -653,20 +682,59 @@ pub fn read_current_graphics_settings() -> Option<(GraphicsIniSettings, bool, bo
             .unwrap_or(def)
     };
 
+    let parse_tg_max_lod = |key: &str| -> Option<u32> {
+        kv.get(key)?
+            .split("MaxLODSize=")
+            .nth(1)
+            .and_then(|s| s.split([',', ')']).next())
+            .and_then(|s| s.trim().parse::<u32>().ok())
+    };
+    let parse_tg_bias = |key: &str| -> Option<i32> {
+        kv.get(key)?
+            .split("LODBias=")
+            .nth(1)
+            .and_then(|s| s.split([',', ')']).next())
+            .and_then(|s| s.trim().parse::<i32>().ok())
+    };
+
     let dyn_lights = get_bool("dynamiclights", true);
     let dir_maps = get_bool("directionallightmaps", true);
     let dark_lighting = !dyn_lights && !dir_maps;
+    let detail_mode = get_i32("detailmode", 0);
 
-    let mut max_lod = 1024u32;
-    let mut lod_bias = 0i32;
-    if let Some(w_tg) = kv.get("texturegroup_world") {
-        if let Some(m) = w_tg.split("MaxLODSize=").nth(1).and_then(|s| s.split([',', ')']).next()).and_then(|s| s.parse().ok()) {
-            max_lod = m;
-        }
-        if let Some(b) = w_tg.split("LODBias=").nth(1).and_then(|s| s.split([',', ')']).next()).and_then(|s| s.parse().ok()) {
-            lod_bias = b;
-        }
-    }
+    let max_lod = parse_tg_max_lod("texturegroup_world").unwrap_or(1024);
+    let lod_bias = parse_tg_bias("texturegroup_world").unwrap_or(0);
+    let ui_lod_size = parse_tg_max_lod("texturegroup_ui").unwrap_or(2048);
+
+    let display_mode = match (get_opt_bool("fullscreen"), get_opt_bool("borderless")) {
+        (Some(true), _) => DisplayModeOverride::Fullscreen,
+        (Some(false), Some(true)) => DisplayModeOverride::Borderless,
+        (Some(false), Some(false)) => DisplayModeOverride::Windowed,
+        _ => DisplayModeOverride::Keep,
+    };
+
+    let smooth_opt = get_opt_bool("bsmoothframerate");
+    let custom_fps_val = kv.get("customfps").and_then(|v| {
+        v.parse::<i32>()
+            .ok()
+            .or_else(|| v.parse::<f32>().ok().map(|f| f.round() as i32))
+    });
+    let max_smoothed_val = kv.get("maxsmoothedframerate").and_then(|v| {
+        v.parse::<i32>()
+            .ok()
+            .or_else(|| v.parse::<f32>().ok().map(|f| f.round() as i32))
+    });
+    let custom_fps = if custom_fps_val == Some(0) || smooth_opt == Some(false) {
+        Some(0)
+    } else if let Some(c) = custom_fps_val.filter(|&v| (30..=1000).contains(&v)) {
+        Some(c as u32)
+    } else if smooth_opt == Some(true) {
+        max_smoothed_val
+            .filter(|&v| (30..=1000).contains(&v))
+            .map(|v| v as u32)
+    } else {
+        None
+    };
 
     let mut cfg = GraphicsIniSettings {
         preset_label: if dark_lighting { "Dark Textures (Active)".into() } else { "Current INI".into() },
@@ -683,23 +751,39 @@ pub fn read_current_graphics_settings() -> Option<(GraphicsIniSettings, bool, bo
         zero_frame_lag: !get_bool("oneframethreadlag", true),
         high_quality_materials: get_bool("ballowhighqualitymaterials", false),
         static_decals: get_bool("staticdecals", false),
-        detail_mode: get_i32("detailmode", 0),
+        dynamic_decals: get_bool("dynamicdecals", true),
+        fog_volumes: get_bool("fogvolumes", !dark_lighting && detail_mode >= 2),
+        vsync: get_bool("usevsync", false),
+        wait_for_gpu: get_bool("waitforgpu", false),
+        detail_mode,
         max_anisotropy: get_i32("maxanisotropy", 4),
         particle_lod_bias: get_i32("particlelodbias", 1),
         skeletal_lod_bias: get_i32("skeletalmeshlodbias", 0),
         max_draw_distance_scale: get_i32("maxdrawdistancescale", 1),
         max_filter_blur: get_i32("maxfilterblursamplecount", 16),
         max_lod_size: max_lod,
-        ui_lod_size: 2048,
+        ui_lod_size,
         lod_bias,
         shadow_res: get_i32("maxshadowresolution", 1120).max(128) as u32,
-        display_mode: DisplayModeOverride::Keep,
-        custom_fps: None,
+        display_mode,
+        custom_fps,
     };
     if dark_lighting && cfg.bloom && cfg.ambient_occlusion {
         cfg.preset_label = "Dark Textures (Community)".into();
     }
-    Some((cfg, read_only, has_bak))
+    cfg
+}
+
+/// Reads the current `[SystemSettings]` from `TASystemSettings.ini` into a `GraphicsIniSettings` summary.
+pub fn read_current_graphics_settings() -> Option<(GraphicsIniSettings, bool, bool)> {
+    let p = ta_system_settings_path()?;
+    if !p.is_file() {
+        return None;
+    }
+    let read_only = fs::metadata(&p).map(|m| m.permissions().readonly()).unwrap_or(false);
+    let has_bak = ta_system_settings_bak_path(&p).is_file();
+    let txt_raw = read_ini_text_lossy(&p).ok()?;
+    Some((parse_graphics_settings_from_text(&txt_raw), read_only, has_bak))
 }
 
 /// Infers a short human-readable preset badge from an existing `GraphicsIniSettings` snapshot.
@@ -986,5 +1070,41 @@ mod tests {
         assert!(diff.iter().any(|r| r.key == "Fullscreen" && r.changed && r.next == "False"));
         assert!(diff.iter().any(|r| r.key == "Borderless" && r.changed && r.next == "True"));
         assert!(diff.iter().any(|r| r.key == "CustomFPS" && r.changed && r.next == "360"));
+    }
+
+    #[test]
+    fn vsync_reflections_distortion_wait_for_gpu_and_ui_lod_round_trip() {
+        let base_ini = "[SystemSettings]\r\nResX=1920\r\nResY=1080\r\nFullscreen=True\r\nBorderless=False\r\n";
+        let mut cfg = GraphicsPresetId::ProEsport.config();
+        cfg.vsync = true;
+        cfg.wait_for_gpu = true;
+        cfg.reflections = true;
+        cfg.distortion = true;
+        cfg.dynamic_decals = false;
+        cfg.fog_volumes = true;
+        cfg.shadow_res = 2048;
+        cfg.ui_lod_size = 4096;
+        cfg.display_mode = DisplayModeOverride::Fullscreen;
+        cfg.custom_fps = Some(240);
+
+        let patched = patch_system_settings_ini_text(base_ini, &cfg.to_kv_overrides());
+        assert!(patched.contains("UseVsync=True"));
+        assert!(patched.contains("WaitForGPU=True"));
+        assert!(patched.contains("AllowImageReflections=True"));
+        assert!(patched.contains("Distortion=True"));
+        assert!(patched.contains("DynamicDecals=False"));
+        assert!(patched.contains("FogVolumes=True"));
+
+        let parsed = parse_graphics_settings_from_text(&patched);
+        assert!(parsed.vsync);
+        assert!(parsed.wait_for_gpu);
+        assert!(parsed.reflections);
+        assert!(parsed.distortion);
+        assert!(!parsed.dynamic_decals);
+        assert!(parsed.fog_volumes);
+        assert_eq!(parsed.shadow_res, 2048);
+        assert_eq!(parsed.ui_lod_size, 4096);
+        assert_eq!(parsed.display_mode, DisplayModeOverride::Fullscreen);
+        assert_eq!(parsed.custom_fps, Some(240));
     }
 }

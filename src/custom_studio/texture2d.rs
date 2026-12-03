@@ -44,7 +44,10 @@ pub(super) fn parse_tex2d_header_props(upk: &UnpackedUpk, slice: &[u8]) -> (usiz
 
 pub(super) fn find_tex2d_mip_array_start(slice: &[u8], props_end: usize) -> Option<(usize, usize)> {
     // SourceArt FByteBulkData sits immediately at props_end (12 bytes when unused/empty)
-    for off in (props_end..props_end.saturating_add(40).min(slice.len().saturating_sub(28))).step_by(4) {
+    for off in (props_end..props_end.saturating_add(40).min(slice.len().saturating_sub(31))).step_by(4) {
+        if off + 32 > slice.len() {
+            break;
+        }
         let cnt = read_i32_le(slice, off);
         if (1..=16).contains(&cnt) {
             let mf = read_u32_le(slice, off + 4);
@@ -171,11 +174,121 @@ pub(super) fn resolve_or_add_name(upk: &UnpackedUpk, added_names: &mut Vec<Strin
 /// `mod_bytes` at its exact native `SizeX x SizeY` and original pixel format (`PF_DXT5`, `PF_DXT1`,
 /// or `PF_A8R8G8B8`), preserving Scaleform UI non-power-of-two dimensions (`236x176`, `124x120`)
 /// and exact single-mip layout without modifying any UPK headers or NameTable entries.
+/// Thread-safe batch cache sharing resized `has_alpha` probes and encoded mip/level payloads
+/// across parallel multi-package operations (Skyboxes, Loading Screens, All-Modes Ball).
+#[derive(Default)]
+pub struct EncodedTextureBatchCache {
+    resized: std::sync::Mutex<HashMap<(u64, u32, u32), (bool, std::sync::Arc<RgbaImage>)>>,
+    levels: std::sync::Mutex<HashMap<(u64, u32, u32, String), std::sync::Arc<Vec<u8>>>>,
+    chains: std::sync::Mutex<HashMap<(u64, u32, u32, bool, String), std::sync::Arc<Vec<(u32, u32, Vec<u8>)>>>>,
+}
+
+impl EncodedTextureBatchCache {
+    pub fn get_or_resize(&self, layer_id: u64, img: &RgbaImage, w: u32, h: u32) -> (bool, std::sync::Arc<RgbaImage>) {
+        if let Ok(guard) = self.resized.lock() {
+            if let Some(hit) = guard.get(&(layer_id, w, h)) {
+                return (hit.0, hit.1.clone());
+            }
+        }
+        let im = if img.width() == w && img.height() == h {
+            img.clone()
+        } else {
+            imageops::resize(img, w, h, FilterType::Lanczos3)
+        };
+        let has_alpha = im.pixels().any(|p| p[3] < 250);
+        let arc = std::sync::Arc::new(im);
+        if let Ok(mut guard) = self.resized.lock() {
+            return guard
+                .entry((layer_id, w, h))
+                .or_insert_with(|| (has_alpha, arc))
+                .clone();
+        }
+        (has_alpha, arc)
+    }
+
+    pub fn get_or_encode_level(&self, layer_id: u64, img: &RgbaImage, w: u32, h: u32, fmt: &str) -> Result<std::sync::Arc<Vec<u8>>, String> {
+        let key = (layer_id, w, h, fmt.to_string());
+        if let Ok(guard) = self.levels.lock() {
+            if let Some(hit) = guard.get(&key) {
+                return Ok(hit.clone());
+            }
+        }
+        let (_, resized) = self.get_or_resize(layer_id, img, w, h);
+        let encoded = encode_single_level_for_fmt(&resized, fmt)?;
+        let arc = std::sync::Arc::new(encoded);
+        if let Ok(mut guard) = self.levels.lock() {
+            return Ok(guard.entry(key).or_insert_with(|| arc).clone());
+        }
+        Ok(arc)
+    }
+
+    pub fn get_or_encode_chain(
+        &self,
+        layer_id: u64,
+        base_img: &RgbaImage,
+        target_w: u32,
+        target_h: u32,
+        fmt: &str,
+        single_mip: bool,
+    ) -> std::sync::Arc<Vec<(u32, u32, Vec<u8>)>> {
+        let key = (layer_id, target_w, target_h, single_mip, fmt.to_string());
+        if let Ok(guard) = self.chains.lock() {
+            if let Some(hit) = guard.get(&key) {
+                return hit.clone();
+            }
+        }
+        let mut mips_data: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+        let mut w = target_w;
+        let mut h = target_h;
+        loop {
+            let encoded = if w == target_w && h == target_h {
+                encode_single_level_for_fmt(base_img, fmt).unwrap_or_else(|_| encode_dxt5(base_img))
+            } else {
+                let lvl = imageops::resize(base_img, w, h, FilterType::Triangle);
+                encode_single_level_for_fmt(&lvl, fmt).unwrap_or_else(|_| encode_dxt5(&lvl))
+            };
+            mips_data.push((w, h, encoded));
+            if single_mip || (w == 1 && h == 1) {
+                break;
+            }
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        let arc = std::sync::Arc::new(mips_data);
+        if let Ok(mut guard) = self.chains.lock() {
+            return guard.entry(key).or_insert_with(|| arc).clone();
+        }
+        arc
+    }
+}
+
+fn encode_single_level_for_fmt(img: &RgbaImage, fmt: &str) -> Result<Vec<u8>, String> {
+    if fmt == "PF_A8R8G8B8" {
+        Ok(encode_bgra8(img))
+    } else if fmt == "PF_DXT1" {
+        Ok(encode_dxt1(img))
+    } else if fmt == "PF_DXT5" {
+        Ok(encode_dxt5(img))
+    } else {
+        Err(format!("Unsupported inline pixel format {}", fmt))
+    }
+}
+
 pub fn patch_single_inline_mip_in_place(
     upk: &UnpackedUpk,
     exp_idx: usize,
     mod_bytes: &mut [u8],
     new_img: &RgbaImage,
+) -> Result<(u32, u32, String), String> {
+    patch_single_inline_mip_in_place_cached(upk, exp_idx, mod_bytes, new_img, None)
+}
+
+pub fn patch_single_inline_mip_in_place_cached(
+    upk: &UnpackedUpk,
+    exp_idx: usize,
+    mod_bytes: &mut [u8],
+    new_img: &RgbaImage,
+    batch_cache: Option<(u64, &EncodedTextureBatchCache)>,
 ) -> Result<(u32, u32, String), String> {
     let exp = upk.exports.get(exp_idx).ok_or("Export index out of range")?;
     if upk.export_class_name(exp) != "Texture2D" || exp.serial_offset + exp.serial_size > mod_bytes.len() {
@@ -195,7 +308,7 @@ pub fn patch_single_inline_mip_in_place(
     let mut patched = 0usize;
     let mut mip0_patched = false;
     let mut top_dims = (sx, sy);
-    let mut scratch_writes: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut scratch_writes: Vec<(usize, std::sync::Arc<Vec<u8>>)> = Vec::new();
     for mip_i in 0..mcnt {
         if cur + 12 > slice.len() {
             break;
@@ -212,19 +325,13 @@ pub fn patch_single_inline_mip_in_place(
             let mw = read_u32_le(slice, pix_rel + md);
             let mh = read_u32_le(slice, pix_rel + md + 4);
             if mw > 0 && mh > 0 {
-                let resized = if new_img.width() == mw && new_img.height() == mh {
-                    new_img.clone()
+                let encoded: std::sync::Arc<Vec<u8>> = if let Some((lid, bc)) = batch_cache {
+                    bc.get_or_encode_level(lid, new_img, mw, mh, &fmt)?
+                } else if new_img.width() == mw && new_img.height() == mh {
+                    std::sync::Arc::new(encode_single_level_for_fmt(new_img, &fmt)?)
                 } else {
-                    imageops::resize(new_img, mw, mh, FilterType::Lanczos3)
-                };
-                let encoded = if fmt == "PF_A8R8G8B8" {
-                    encode_bgra8(&resized)
-                } else if fmt == "PF_DXT1" {
-                    encode_dxt1(&resized)
-                } else if fmt == "PF_DXT5" {
-                    encode_dxt5(&resized)
-                } else {
-                    return Err(format!("Unsupported inline pixel format {}", fmt));
+                    let resized = imageops::resize(new_img, mw, mh, FilterType::Lanczos3);
+                    std::sync::Arc::new(encode_single_level_for_fmt(&resized, &fmt)?)
                 };
                 if encoded.len() == md {
                     scratch_writes.push((exp.serial_offset + pix_rel, encoded));
@@ -289,7 +396,22 @@ pub fn build_single_mip_texture2d_serial_with_names(
     force_dxt5: bool,
     added_names: &mut Vec<String>,
 ) -> Result<(Vec<u8>, usize, String), String> {
-    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, true, Some(added_names))
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, true, Some(added_names), None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_single_mip_texture2d_serial_cached(
+    upk: &UnpackedUpk,
+    orig_serial: &[u8],
+    user_img: &RgbaImage,
+    target_w: u32,
+    target_h: u32,
+    force_dxt5: bool,
+    added_names: &mut Vec<String>,
+    layer_id: u64,
+    cache: &EncodedTextureBatchCache,
+) -> Result<(Vec<u8>, usize, String), String> {
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, true, Some(added_names), Some((layer_id, cache)))
 }
 
 /// Converts any `Texture2D` export (inline OR `.tfc`-backed) into a self-contained inline mip
@@ -304,7 +426,22 @@ pub fn build_inline_texture2d_serial_with_names(
     force_dxt5: bool,
     added_names: &mut Vec<String>,
 ) -> Result<(Vec<u8>, usize, String), String> {
-    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, false, Some(added_names))
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, false, Some(added_names), None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_inline_texture2d_serial_cached(
+    upk: &UnpackedUpk,
+    orig_serial: &[u8],
+    user_img: &RgbaImage,
+    target_w: u32,
+    target_h: u32,
+    force_dxt5: bool,
+    added_names: &mut Vec<String>,
+    layer_id: u64,
+    cache: &EncodedTextureBatchCache,
+) -> Result<(Vec<u8>, usize, String), String> {
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, false, Some(added_names), Some((layer_id, cache)))
 }
 
 /// Converts any `Texture2D` export into a self-contained inline mip chain (without growing NameTable).
@@ -315,7 +452,7 @@ pub fn build_inline_texture2d_serial(
     target_w: u32,
     target_h: u32,
 ) -> Result<(Vec<u8>, usize), String> {
-    let (ser, mips, _) = build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, false, false, None)?;
+    let (ser, mips, _) = build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, false, false, None, None)?;
     Ok((ser, mips))
 }
 
@@ -329,6 +466,7 @@ pub(super) fn build_inline_texture2d_inner(
     force_dxt5: bool,
     force_single_mip: bool,
     mut added_names: Option<&mut Vec<String>>,
+    batch_cache: Option<(u64, &EncodedTextureBatchCache)>,
 ) -> Result<(Vec<u8>, usize, String), String> {
     let none_idx = upk.find_name_index("None").unwrap_or(0);
     let mut props_end = 0usize;
@@ -371,12 +509,17 @@ pub(super) fn build_inline_texture2d_inner(
         &[]
     };
 
-    let base_img = if user_img.width() == target_w && user_img.height() == target_h {
-        user_img.clone()
+    let (has_alpha, base_img_arc): (bool, std::sync::Arc<RgbaImage>) = if let Some((lid, bc)) = batch_cache {
+        bc.get_or_resize(lid, user_img, target_w, target_h)
     } else {
-        imageops::resize(user_img, target_w, target_h, FilterType::Lanczos3)
+        let im = if user_img.width() == target_w && user_img.height() == target_h {
+            user_img.clone()
+        } else {
+            imageops::resize(user_img, target_w, target_h, FilterType::Lanczos3)
+        };
+        let a = im.pixels().any(|p| p[3] < 250);
+        (a, std::sync::Arc::new(im))
     };
-    let has_alpha = base_img.pixels().any(|p| p[3] < 250);
 
     // Determine target UE3 PixelFormat before serializing properties.
     // Tangent normal maps (`TC_Normalmap` / `TEXTUREGROUP_*NormalMap`) MUST remain `PF_DXT1` when
@@ -537,35 +680,34 @@ pub(super) fn build_inline_texture2d_inner(
     // Copy SourceArt trailer verbatim between None and MipCount.
     rebuilt_hdr.extend_from_slice(&orig_serial[props_end..mip_off]);
 
-    let mut mips_data: Vec<(u32, u32, Vec<u8>)> = Vec::new();
-    let mut w = target_w;
-    let mut h = target_h;
-    loop {
-        let lvl = if w == target_w && h == target_h {
-            base_img.clone()
-        } else {
-            imageops::resize(&base_img, w, h, FilterType::Triangle)
-        };
-        let encoded = if fmt == "PF_A8R8G8B8" {
-            encode_bgra8(&lvl)
-        } else if fmt == "PF_DXT1" {
-            encode_dxt1(&lvl)
-        } else {
-            encode_dxt5(&lvl)
-        };
-        mips_data.push((w, h, encoded));
-        if no_mipmaps || (w == 1 && h == 1) {
-            break;
+    let mips_data: std::sync::Arc<Vec<(u32, u32, Vec<u8>)>> = if let Some((lid, bc)) = batch_cache {
+        bc.get_or_encode_chain(lid, &base_img_arc, target_w, target_h, &fmt, no_mipmaps)
+    } else {
+        let mut v: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+        let mut w = target_w;
+        let mut h = target_h;
+        loop {
+            let encoded = if w == target_w && h == target_h {
+                encode_single_level_for_fmt(&base_img_arc, &fmt).unwrap_or_else(|_| encode_dxt5(&base_img_arc))
+            } else {
+                let lvl = imageops::resize(&*base_img_arc, w, h, FilterType::Triangle);
+                encode_single_level_for_fmt(&lvl, &fmt).unwrap_or_else(|_| encode_dxt5(&lvl))
+            };
+            v.push((w, h, encoded));
+            if no_mipmaps || (w == 1 && h == 1) {
+                break;
+            }
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
         }
-        w = (w / 2).max(1);
-        h = (h / 2).max(1);
-    }
+        std::sync::Arc::new(v)
+    };
 
     let total_pix: usize = mips_data.iter().map(|(_, _, b)| 20 + b.len()).sum();
     let mut new_serial = Vec::with_capacity(rebuilt_hdr.len() + 4 + total_pix + tail_slice.len());
     new_serial.extend_from_slice(&rebuilt_hdr);
     new_serial.extend_from_slice(&(mips_data.len() as i32).to_le_bytes());
-    for (mw, mh, pix) in &mips_data {
+    for (mw, mh, pix) in mips_data.iter() {
         let (out_mw, out_mh) = if fmt == "PF_A8R8G8B8" {
             (*mw, *mh)
         } else {
@@ -580,5 +722,18 @@ pub(super) fn build_inline_texture2d_inner(
     }
     new_serial.extend_from_slice(tail_slice);
     Ok((new_serial, mips_data.len(), fmt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_tex2d_mip_array_start_does_not_oob_on_29_30_31_byte_tail() {
+        for len in 0..=40 {
+            let buf = vec![0u8; len];
+            assert_eq!(find_tex2d_mip_array_start(&buf, 0), None);
+        }
+    }
 }
 

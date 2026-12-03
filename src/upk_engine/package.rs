@@ -437,14 +437,26 @@ pub fn compress_chunk_payload(uncompressed: &[u8]) -> Vec<u8> {
     let block_size = 131072usize;
     let total_uncomp = uncompressed.len();
     let num_blocks = (total_uncomp + block_size - 1) / block_size.max(1);
-    let mut comp_blocks: Vec<(Vec<u8>, usize)> = Vec::with_capacity(num_blocks);
-
-    for slice in uncompressed.chunks(block_size) {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(slice).unwrap();
-        let comp = encoder.finish().unwrap();
-        comp_blocks.push((comp, slice.len()));
-    }
+    let comp_blocks: Vec<(Vec<u8>, usize)> = if total_uncomp > block_size {
+        use rayon::prelude::*;
+        uncompressed
+            .par_chunks(block_size)
+            .map(|slice| {
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(slice).unwrap();
+                (encoder.finish().unwrap(), slice.len())
+            })
+            .collect()
+    } else {
+        uncompressed
+            .chunks(block_size)
+            .map(|slice| {
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(slice).unwrap();
+                (encoder.finish().unwrap(), slice.len())
+            })
+            .collect()
+    };
 
     let total_comp: usize = comp_blocks.iter().map(|(c, _)| c.len()).sum();
     let mut out = vec![0u8; 16 + num_blocks * 8 + total_comp];

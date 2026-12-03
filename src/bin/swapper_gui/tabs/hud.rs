@@ -73,24 +73,27 @@ impl RLSwapperGui {
                     });
                 }
                 if hud_active && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
-                    let cdir = Path::new(&self.cooked_dir);
-                    if let Err(e) = ensure_rl_closed_for_write(cdir) {
+                    let cdir = PathBuf::from(&self.cooked_dir);
+                    if let Err(e) = ensure_rl_closed_for_write(&cdir) {
                         self.status_is_error = true;
                         self.status_text = e;
                     } else {
-                        let cleared = reset_custom_hud(cdir);
-                        for p in &cleared {
-                            let k = p.to_lowercase();
-                            self.health_bak_set.remove(&k);
-                            self.state.active_swaps.remove(&k);
-                            self.state.swap_history.retain(|x| x != &k);
-                        }
-                        self.state.active_studio.hud = None;
-                        self.bump_swaps_revision();
-                        self.save_state();
-                        self.refresh_health_report();
+                        self.is_busy = true;
                         self.status_is_error = false;
-                        self.status_text = format!("Restored {} vanilla HUD package(s)", cleared.len());
+                        self.status_text = "Restoring vanilla HUD packages...".into();
+                        self.spawn_op_with_repaint(move |tx| {
+                            let cleared = reset_custom_hud(&cdir);
+                            let _ = tx.send(WorkerEvent::OperationDone {
+                                success: true,
+                                message: format!("Restored {} vanilla HUD package(s)", cleared.len()),
+                                swapped_pkgs: vec![],
+                                cleared_pkgs: cleared,
+                                studio_delta: Some(StudioStateDelta {
+                                    force_refresh_swaps: true,
+                                    ..Default::default()
+                                }),
+                            });
+                        });
                     }
                 }
             });

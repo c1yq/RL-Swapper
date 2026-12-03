@@ -288,12 +288,24 @@ pub fn encode_dxt1(img: &RgbaImage) -> Vec<u8> {
     let bw = ((img.width() + 3) / 4) as usize;
     let bh = ((img.height() + 3) / 4) as usize;
     let mut out = vec![0u8; bw * bh * 8];
-    for by in 0..bh {
-        for bx in 0..bw {
-            let (block, min_rgb, max_rgb, _, _) = sample_block_4x4(img, bx, by);
-            let off = (by * bw + bx) * 8;
-            let enc = encode_dxt1_color_block(&block, min_rgb, max_rgb);
-            out[off..off + 8].copy_from_slice(&enc);
+    if bh >= 32 && bw > 0 {
+        use rayon::prelude::*;
+        out.par_chunks_mut(bw * 8).enumerate().for_each(|(by, row)| {
+            for bx in 0..bw {
+                let (block, min_rgb, max_rgb, _, _) = sample_block_4x4(img, bx, by);
+                let enc = encode_dxt1_color_block(&block, min_rgb, max_rgb);
+                let off = bx * 8;
+                row[off..off + 8].copy_from_slice(&enc);
+            }
+        });
+    } else {
+        for by in 0..bh {
+            for bx in 0..bw {
+                let (block, min_rgb, max_rgb, _, _) = sample_block_4x4(img, bx, by);
+                let off = (by * bw + bx) * 8;
+                let enc = encode_dxt1_color_block(&block, min_rgb, max_rgb);
+                out[off..off + 8].copy_from_slice(&enc);
+            }
         }
     }
     out
@@ -305,12 +317,12 @@ pub fn encode_dxt5(img: &RgbaImage) -> Vec<u8> {
     let bh = ((img.height() + 3) / 4) as usize;
     let mut out = vec![0u8; bw * bh * 16];
 
-    for by in 0..bh {
+    let encode_row = |by: usize, row: &mut [u8]| {
         for bx in 0..bw {
             let (block, min_rgb, max_rgb, min_a, max_a) = sample_block_4x4(img, bx, by);
-            let off = (by * bw + bx) * 16;
-            out[off] = max_a;
-            out[off + 1] = min_a;
+            let off = bx * 16;
+            row[off] = max_a;
+            row[off + 1] = min_a;
             let mut a_bits = 0u64;
             if max_a > min_a {
                 let span = (max_a - min_a) as i32;
@@ -326,10 +338,21 @@ pub fn encode_dxt5(img: &RgbaImage) -> Vec<u8> {
                 }
             }
             for i in 0..6 {
-                out[off + 2 + i] = ((a_bits >> (i * 8)) & 0xFF) as u8;
+                row[off + 2 + i] = ((a_bits >> (i * 8)) & 0xFF) as u8;
             }
             let c_blk = encode_dxt1_color_block(&block, min_rgb, max_rgb);
-            out[off + 8..off + 16].copy_from_slice(&c_blk);
+            row[off + 8..off + 16].copy_from_slice(&c_blk);
+        }
+    };
+
+    if bh >= 32 && bw > 0 {
+        use rayon::prelude::*;
+        out.par_chunks_mut(bw * 16).enumerate().for_each(|(by, row)| {
+            encode_row(by, row);
+        });
+    } else if bw > 0 {
+        for (by, row) in out.chunks_mut(bw * 16).enumerate() {
+            encode_row(by, row);
         }
     }
     out
@@ -393,12 +416,17 @@ fn extract_tfc_mip(uncomp: &[u8], cooked_dir: &Path) -> Option<RgbaImage> {
         }
         let magic = read_u32_le(&hdr, 0);
         let bsz = read_i32_le(&hdr, 4);
-        let c_comp = read_i32_le(&hdr, 8) as usize;
-        let c_uncomp = read_i32_le(&hdr, 12) as usize;
+        let c_comp_i = read_i32_le(&hdr, 8);
+        let c_uncomp_i = read_i32_le(&hdr, 12);
+        if c_comp_i <= 0 || c_uncomp_i <= 0 {
+            continue;
+        }
+        let c_comp = c_comp_i as usize;
+        let c_uncomp = c_uncomp_i as usize;
         if magic == PACKAGE_FILE_TAG
             && bsz == 131072
             && c_uncomp == elem_cnt
-            && (c_comp + 16..=c_comp + 256).contains(&disk_sz)
+            && (c_comp.saturating_add(16)..=c_comp.saturating_add(256)).contains(&disk_sz)
         {
             if f.seek(SeekFrom::Start(tfc_off)).is_err() {
                 continue;

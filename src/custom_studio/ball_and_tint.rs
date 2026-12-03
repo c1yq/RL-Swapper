@@ -17,7 +17,19 @@ pub fn inject_alphaconsole_ball(
     cooked_dir: &Path,
     pack: &AlphaConsoleBallPack,
 ) -> Result<String, String> {
-    ensure_rl_closed_for_write(cooked_dir)?;
+    inject_alphaconsole_ball_with_options(cooked_dir, pack, false, false, None)
+}
+
+pub fn inject_alphaconsole_ball_with_options(
+    cooked_dir: &Path,
+    pack: &AlphaConsoleBallPack,
+    skip_rl_check: bool,
+    skip_cache_clear: bool,
+    batch_cache: Option<&EncodedTextureBatchCache>,
+) -> Result<String, String> {
+    if !skip_rl_check {
+        ensure_rl_closed_for_write(cooked_dir)?;
+    }
     let target_path = cooked_dir.join("GameInfo_Soccar_SF.upk");
     if !target_path.exists() {
         return Err(format!("GameInfo_Soccar_SF.upk not found in {}", cooked_dir.display()));
@@ -48,8 +60,11 @@ pub fn inject_alphaconsole_ball(
     let mut added_names: Vec<String> = Vec::new();
     let d_dim = cap_studio_tex_dim(&pack.diffuse_img, None);
     let diff_ser = &upk.file_bytes[upk.exports[diff_idx].serial_offset..upk.exports[diff_idx].serial_offset + upk.exports[diff_idx].serial_size];
-    let (new_diff, d_mips, _) =
-        build_inline_texture2d_serial_with_names(&upk, diff_ser, &pack.diffuse_img, d_dim, d_dim, false, &mut added_names)?;
+    let (new_diff, d_mips, _) = if let Some(bc) = batch_cache {
+        build_inline_texture2d_serial_cached(&upk, diff_ser, &pack.diffuse_img, d_dim, d_dim, false, &mut added_names, 0, bc)?
+    } else {
+        build_inline_texture2d_serial_with_names(&upk, diff_ser, &pack.diffuse_img, d_dim, d_dim, false, &mut added_names)?
+    };
     replacements.push((diff_idx, new_diff));
 
     let mut injected_layers = vec!["Diffuse"];
@@ -57,9 +72,12 @@ pub fn inject_alphaconsole_ball(
         if let Some(norm_idx) = find_ball_tex("Ball_Default_Textures.Textures.Ball_Default00_N") {
             let n_dim = cap_studio_tex_dim(norm_img, None);
             let n_ser = &upk.file_bytes[upk.exports[norm_idx].serial_offset..upk.exports[norm_idx].serial_offset + upk.exports[norm_idx].serial_size];
-            if let Ok((new_norm, _, _)) =
+            let res = if let Some(bc) = batch_cache {
+                build_inline_texture2d_serial_cached(&upk, n_ser, norm_img, n_dim, n_dim, false, &mut added_names, 1, bc)
+            } else {
                 build_inline_texture2d_serial_with_names(&upk, n_ser, norm_img, n_dim, n_dim, false, &mut added_names)
-            {
+            };
+            if let Ok((new_norm, _, _)) = res {
                 replacements.push((norm_idx, new_norm));
                 injected_layers.push("Normal");
             }
@@ -69,9 +87,12 @@ pub fn inject_alphaconsole_ball(
         if let Some(mask_idx) = find_ball_tex("Ball_Default_Textures.Textures.Ball_Default00_RGB") {
             let m_dim = cap_studio_tex_dim(mask_img, None);
             let m_ser = &upk.file_bytes[upk.exports[mask_idx].serial_offset..upk.exports[mask_idx].serial_offset + upk.exports[mask_idx].serial_size];
-            if let Ok((new_mask, _, _)) =
+            let res = if let Some(bc) = batch_cache {
+                build_inline_texture2d_serial_cached(&upk, m_ser, mask_img, m_dim, m_dim, false, &mut added_names, 2, bc)
+            } else {
                 build_inline_texture2d_serial_with_names(&upk, m_ser, mask_img, m_dim, m_dim, false, &mut added_names)
-            {
+            };
+            if let Ok((new_mask, _, _)) = res {
                 replacements.push((mask_idx, new_mask));
                 injected_layers.push("Masks");
             }
@@ -90,7 +111,9 @@ pub fn inject_alphaconsole_ball(
     verify_written_upk(&built, &target_path, None)?;
     ensure_pristine_before_swap(&target_path)?;
     fs::write(&target_path, built).map_err(|e| e.to_string())?;
-    clear_rl_texture_cache();
+    if !skip_cache_clear {
+        clear_rl_texture_cache();
+    }
     Ok(format!(
         "Injected '{}' Ball ({}, {} mips) into GameInfo_Soccar_SF.upk",
         pack.name,

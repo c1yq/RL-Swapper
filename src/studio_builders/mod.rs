@@ -2,9 +2,11 @@
 
 
 use crate::custom_studio::{
-    build_inline_texture2d_serial_with_names, build_single_mip_texture2d_serial_with_names,
-    decode_texture2d_export, inject_alphaconsole_ball, inspect_texture2d_meta,
-    patch_single_inline_mip_in_place, AlphaConsoleBallPack,
+    build_inline_texture2d_serial_cached, build_inline_texture2d_serial_with_names,
+    build_single_mip_texture2d_serial_cached, build_single_mip_texture2d_serial_with_names,
+    decode_texture2d_export, inject_alphaconsole_ball_with_options, inspect_texture2d_meta,
+    patch_single_inline_mip_in_place, patch_single_inline_mip_in_place_cached,
+    AlphaConsoleBallPack, EncodedTextureBatchCache,
 };
 use crate::mesh_3d::{
     bake_orthographic_sticker_onto_uv, CarMesh3D, DecalDesignFile, DecalPaintFinish,

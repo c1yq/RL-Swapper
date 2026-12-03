@@ -50,18 +50,32 @@ pub fn discover_replay_dirs() -> Vec<(String, PathBuf)> {
     out
 }
 
+const RL_CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut c = (i as u32) << 24;
+        let mut b = 0;
+        while b < 8 {
+            if (c & 0x8000_0000) != 0 {
+                c = (c << 1) ^ 0x04C1_1DB7;
+            } else {
+                c <<= 1;
+            }
+            b += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
 /// Computes Rocket League's UE3 `appMemCrc` CRC-32 (`poly=0x04C11DB7`, pre-inverted seed `!0xEFCBF201`, `xorout=0xFFFFFFFF`).
 pub fn calc_rl_replay_crc32(data: &[u8]) -> u32 {
     let mut crc: u32 = !0xEFCB_F201;
     for &b in data {
-        crc ^= (b as u32) << 24;
-        for _ in 0..8 {
-            if (crc & 0x8000_0000) != 0 {
-                crc = (crc << 1) ^ 0x04C1_1DB7;
-            } else {
-                crc <<= 1;
-            }
-        }
+        let idx = ((crc >> 24) as u8) ^ b;
+        crc = (crc << 8) ^ RL_CRC32_TABLE[idx as usize];
     }
     crc ^ 0xFFFF_FFFF
 }
@@ -703,5 +717,27 @@ mod tests {
             }
         }
         assert!(parsed_count >= 1 || discover_replay_dirs().is_empty());
+    }
+
+    #[test]
+    fn replay_crc32_table_matches_bitwise_reference() {
+        fn ref_bitwise(data: &[u8]) -> u32 {
+            let mut crc: u32 = !0xEFCB_F201;
+            for &b in data {
+                crc ^= (b as u32) << 24;
+                for _ in 0..8 {
+                    if (crc & 0x8000_0000) != 0 {
+                        crc = (crc << 1) ^ 0x04C1_1DB7;
+                    } else {
+                        crc <<= 1;
+                    }
+                }
+            }
+            crc ^ 0xFFFF_FFFF
+        }
+        assert_eq!(calc_rl_replay_crc32(&[]), ref_bitwise(&[]));
+        assert_eq!(calc_rl_replay_crc32(b"TAGame.Replay_Soccar_TA"), ref_bitwise(b"TAGame.Replay_Soccar_TA"));
+        let big: Vec<u8> = (0..4096).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+        assert_eq!(calc_rl_replay_crc32(&big), ref_bitwise(&big));
     }
 }

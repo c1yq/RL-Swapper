@@ -114,6 +114,7 @@ impl RLSwapperGui {
                                 self.gfx_has_backup = false;
                             }
                             self.gfx_diff_cache_dirty = true;
+                            self.health_bak_set.remove("tasystemsettings.ini");
                             self.state.active_swaps.remove("tasystemsettings.ini");
                             self.state.swap_history.retain(|x| x != "tasystemsettings.ini");
                             self.bump_swaps_revision();
@@ -217,21 +218,28 @@ impl RLSwapperGui {
                         fui.set_min_width(fui.available_width());
                         let mut edited = false;
                         fui.columns(2, |tcols| {
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.dark_lighting, "Dark Textures Lighting");
+                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.vsync, "VSync (UseVsync)");
                             edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.zero_frame_lag, "Zero Frame Lag");
+                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.wait_for_gpu, "Wait For GPU");
+                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.dark_lighting, "Dark Textures Lighting");
                             edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.dynamic_shadows, "Dynamic Shadows");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.bloom, "Bloom");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.depth_of_field, "Depth of Field");
+                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.reflections, "Reflections");
+                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.distortion, "Distortion");
+                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.fog_volumes, "Fog Volumes");
+
+                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.bloom, "Bloom");
+                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.depth_of_field, "Depth of Field");
                             edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.motion_blur, "Motion Blur");
                             edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.ambient_occlusion, "Ambient Occlusion");
                             edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.high_quality_materials, "High-Qual Materials");
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.static_decals, "Static Decals");
                             let mut fx = self.gfx_cfg.lens_flares || self.gfx_cfg.light_shafts;
                             if minimal_switch(&mut tcols[1], &mut fx, "Lens Flares / Shafts") {
                                 self.gfx_cfg.lens_flares = fx;
                                 self.gfx_cfg.light_shafts = fx;
                                 edited = true;
                             }
+                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.static_decals, "Static Decals");
+                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.dynamic_decals, "Dynamic Decals");
                         });
                         if edited {
                             self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
@@ -251,6 +259,38 @@ impl RLSwapperGui {
                                 {
                                     self.gfx_cfg.max_lod_size = sz;
                                     self.gfx_cfg.lod_bias = if sz <= 256 { 2 } else if sz >= 4096 { -1 } else { 0 };
+                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                }
+                            }
+                        });
+                        fui.add_space(4.0);
+                        fui.horizontal_wrapped(|hui| {
+                            hui.label(RichText::new("UI LOD").font(FontId::monospace(10.4)).color(TEXT_MUTED));
+                            for &usz in &[1024u32, 2048, 4096] {
+                                let sel = self.gfx_cfg.ui_lod_size == usz;
+                                if hui
+                                    .add(pill_button(
+                                        &format!("{}px", usz),
+                                        if sel { MINT } else { TEXT_SECONDARY },
+                                    ))
+                                    .clicked()
+                                {
+                                    self.gfx_cfg.ui_lod_size = usz;
+                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                }
+                            }
+                            hui.add_space(8.0);
+                            hui.label(RichText::new("Shadow").font(FontId::monospace(10.4)).color(TEXT_MUTED));
+                            for &sr in &[256u32, 512, 1120, 2048] {
+                                let sel = self.gfx_cfg.shadow_res == sr;
+                                if hui
+                                    .add(pill_button(
+                                        &sr.to_string(),
+                                        if sel { MINT } else { TEXT_SECONDARY },
+                                    ))
+                                    .clicked()
+                                {
+                                    self.gfx_cfg.shadow_res = sr;
                                     self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
                                 }
                             }
@@ -369,28 +409,7 @@ impl RLSwapperGui {
                             self.gfx_diff_cache_dirty = false;
                             self.gfx_diff_cache_sig.clear();
                         }
-                        let cur_sig = format!(
-                            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}",
-                            self.gfx_cfg.dark_lighting,
-                            self.gfx_cfg.dynamic_shadows,
-                            self.gfx_cfg.bloom,
-                            self.gfx_cfg.depth_of_field,
-                            self.gfx_cfg.motion_blur,
-                            self.gfx_cfg.ambient_occlusion,
-                            self.gfx_cfg.lens_flares,
-                            self.gfx_cfg.light_shafts,
-                            self.gfx_cfg.high_quality_materials,
-                            self.gfx_cfg.static_decals,
-                            self.gfx_cfg.zero_frame_lag,
-                            self.gfx_cfg.detail_mode,
-                            self.gfx_cfg.max_anisotropy,
-                            self.gfx_cfg.particle_lod_bias,
-                            self.gfx_cfg.skeletal_lod_bias,
-                            self.gfx_cfg.max_draw_distance_scale,
-                            self.gfx_cfg.max_lod_size,
-                            self.gfx_cfg.display_mode,
-                            self.gfx_cfg.custom_fps,
-                        );
+                        let cur_sig = format!("{:?}", self.gfx_cfg);
                         if self.gfx_diff_cache_sig != cur_sig {
                             self.gfx_diff_cached_rows =
                                 compute_graphics_ini_diff_from_text(&self.gfx_ini_raw_cache, &self.gfx_cfg);

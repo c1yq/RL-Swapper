@@ -157,6 +157,8 @@ pub fn bak_path_for(upk_path: &Path) -> PathBuf {
 }
 
 /// Returns true if an `AvatarBorder_*_SF.upk` has opaque custom PFP pixels in its center `(60, 60)`.
+/// Results are memoized in-process keyed by `(path, file_size, modified_time)` and computed in a single
+/// UPK unpack pass instead of decompressing the package twice.
 pub fn is_avatar_border_modified(upk_path: &Path) -> bool {
     let fname = upk_path
         .file_name()
@@ -169,32 +171,73 @@ pub fn is_avatar_border_modified(upk_path: &Path) -> bool {
     {
         return false;
     }
-    if let Ok(chunks) = decompress_all_upk_chunks(upk_path) {
-        let marker = [0x00, 0xE1, 0x00, 0x00, 0x00, 0xE1, 0x00, 0x00]; // (57600, 57600)
-        let mut saw_120_marker = false;
-        for ch in &chunks {
-            let mut search_from = 0usize;
-            while search_from + 8 <= ch.len() {
-                if let Some(rel) = ch[search_from..].windows(8).position(|w| w == marker) {
-                    saw_120_marker = true;
-                    let pos = search_from + rel;
-                    let center_off = pos + 8 + (60 * 120 + 60) * 4;
-                    if center_off + 4 <= ch.len() && ch[center_off + 3] > 16 {
-                        return true;
-                    }
-                    search_from = pos + 8;
-                } else {
-                    break;
+
+    static BORDER_HEALTH_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u128, bool)>>,
+    > = std::sync::OnceLock::new();
+
+    let sig = fs::metadata(upk_path).ok().map(|m| {
+        let mtime = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        (m.len(), mtime)
+    });
+
+    if let Some((sz, mtime)) = sig {
+        let cache = BORDER_HEALTH_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(&(c_sz, c_mt, c_res)) = guard.get(upk_path) {
+                if c_sz == sz && c_mt == mtime {
+                    return c_res;
                 }
             }
         }
-        if !saw_120_marker {
-            if let Ok((upk, _)) = unpack_upk_from_disk(upk_path) {
-                return crate::custom_studio::detect_modified_border_from_exports(&upk, upk_path.parent());
+    }
+
+    let modified = if let Ok((upk, _)) = unpack_upk_from_disk(upk_path) {
+        let marker = [0x00, 0xE1, 0x00, 0x00, 0x00, 0xE1, 0x00, 0x00]; // (57600, 57600)
+        let bytes = &upk.file_bytes;
+        let mut saw_120_marker = false;
+        let mut center_opaque = false;
+        let mut search_from = 0usize;
+        while search_from + 8 <= bytes.len() {
+            if let Some(rel) = bytes[search_from..].windows(8).position(|w| w == marker) {
+                saw_120_marker = true;
+                let pos = search_from + rel;
+                let center_off = pos + 8 + (60 * 120 + 60) * 4;
+                if center_off + 4 <= bytes.len() && bytes[center_off + 3] > 16 {
+                    center_opaque = true;
+                    break;
+                }
+                search_from = pos + 8;
+            } else {
+                break;
             }
         }
+        if center_opaque {
+            true
+        } else if !saw_120_marker {
+            crate::custom_studio::detect_modified_border_from_exports(&upk, upk_path.parent())
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if let Some((sz, mtime)) = sig {
+        let cache = BORDER_HEALTH_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() > 1024 {
+                guard.clear();
+            }
+            guard.insert(upk_path.to_path_buf(), (sz, mtime, modified));
+        }
     }
-    false
+    modified
 }
 
 pub(super) const SHADOW_ALPHAS: [u8; 9] = [150, 84, 68, 55, 40, 27, 17, 9, 3];

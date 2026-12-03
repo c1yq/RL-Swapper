@@ -199,13 +199,42 @@ impl RLSwapperGui {
         }
     }
 
+    pub(crate) fn rebuild_audio_item_bnk_map(&mut self) {
+        self.audio_item_bnk_map.clear();
+        if self.audio_bnk_cache.is_empty() {
+            return;
+        }
+        let mut by_filename_low: HashMap<String, usize> = HashMap::with_capacity(self.audio_bnk_cache.len());
+        for (i, b) in self.audio_bnk_cache.iter().enumerate() {
+            by_filename_low.insert(b.filename.to_ascii_lowercase(), i);
+        }
+        for slot_name in ["Rocket Boost", "Goal Explosion"] {
+            if let Some(items) = self.items_by_slot.get(slot_name) {
+                for it in items {
+                    if let Some(hit) = match_catalog_item_to_bnk(it, slot_name, &self.audio_bnk_cache) {
+                        if let Some(&idx) = by_filename_low.get(&hit.filename.to_ascii_lowercase()) {
+                            self.audio_item_bnk_map.insert(it.asset_package.clone(), idx);
+                            continue;
+                        }
+                    }
+                    let k = it.asset_package.to_ascii_lowercase();
+                    if let Some(Some(bnk_nm)) = self.audio_pkg_bnk_cache.get(&k) {
+                        if let Some(&idx) = by_filename_low.get(&bnk_nm.to_ascii_lowercase()) {
+                            self.audio_item_bnk_map.insert(it.asset_package.clone(), idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn lookup_cached_bnk_for_item<'a>(
         &'a self,
         it: &CatalogItem,
-        slot_name: &str,
+        _slot_name: &str,
     ) -> Option<&'a BnkBankSummary> {
-        if let Some(hit) = match_catalog_item_to_bnk(it, slot_name, &self.audio_bnk_cache) {
-            return Some(hit);
+        if let Some(&idx) = self.audio_item_bnk_map.get(&it.asset_package) {
+            return self.audio_bnk_cache.get(idx);
         }
         let k = it.asset_package.to_ascii_lowercase();
         if let Some(Some(bnk_nm)) = self.audio_pkg_bnk_cache.get(&k) {
@@ -588,7 +617,8 @@ impl RLSwapperGui {
                                 );
                             });
                             wui.add_space(6.0);
-                            if let Some(raw_pcm) = self.audio_custom_pcm.clone() {
+                            let mut reset_cut = false;
+                            if let Some(raw_pcm) = self.audio_custom_pcm.as_ref() {
                                 let raw_dur = raw_pcm.duration_secs.max(0.05);
                                 let edited = !self.audio_custom_edits.is_identity(raw_dur);
                                 let summary = if edited {
@@ -610,29 +640,35 @@ impl RLSwapperGui {
                                             .color(if edited { MINT } else { TEXT_MUTED }),
                                     );
                                     if edited && hui.add(pill_button("Reset Cut", TEXT_MUTED)).clicked() {
-                                        if self.audio_player.playing_key.as_deref() == Some("__custom_user_audio__") {
-                                            self.stop_audio_preview();
-                                        }
-                                        self.audio_custom_edits = CustomAudioEditParams {
-                                            trim_start_secs: 0.0,
-                                            trim_end_secs: raw_dur,
-                                            gain_db: 0.0,
-                                            fade_out_secs: 0.0,
-                                        };
-                                        let proc_pcm = process_pcm_with_edits(&raw_pcm, &self.audio_custom_edits);
-                                        self.audio_custom_duration = proc_pcm.duration_secs;
-                                        self.audio_custom_wav = Some(build_playable_stereo_wav(&proc_pcm));
+                                        reset_cut = true;
                                     }
                                 });
                             } else {
                                 wui.add(
                                     egui::Label::new(
                                         RichText::new("Format auto-converted cleanly to 48kHz 16-bit Wwise PCM (.wem) on Inject.")
-                                            .font(FontId::monospace(9.6))
+                                            .font(FontId::monospace(9.8))
                                             .color(TEXT_MUTED),
                                     )
                                     .wrap(),
                                 );
+                            }
+                            if reset_cut {
+                                if self.audio_player.playing_key.as_deref() == Some("__custom_user_audio__") {
+                                    self.stop_audio_preview();
+                                }
+                                if let Some(ref raw_pcm) = self.audio_custom_pcm {
+                                    let raw_dur = raw_pcm.duration_secs.max(0.05);
+                                    self.audio_custom_edits = CustomAudioEditParams {
+                                        trim_start_secs: 0.0,
+                                        trim_end_secs: raw_dur,
+                                        gain_db: 0.0,
+                                        fade_out_secs: 0.0,
+                                    };
+                                    let proc_pcm = process_pcm_with_edits(raw_pcm, &self.audio_custom_edits);
+                                    self.audio_custom_duration = proc_pcm.duration_secs;
+                                    self.audio_custom_wav = Some(build_playable_stereo_wav(&proc_pcm));
+                                }
                             }
                         } else {
                             wui.label(

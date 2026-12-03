@@ -282,12 +282,10 @@ pub fn sanitize_slug(name: &str) -> String {
     clean.trim_matches('_').to_string()
 }
 
-/// Deduplicates legacy timestamped folders (`<slug>_18651`, `<slug>_20300`) inside `Workshop Maps\`
-/// so each map has a single canonical folder and entry.
-pub fn deduplicate_workshop_library() -> usize {
+fn deduplicate_and_collect_workshop_library() -> (usize, Vec<WorkshopMapEntry>) {
     let root = get_workshop_library_dir();
     let Ok(entries) = fs::read_dir(&root) else {
-        return 0;
+        return (0, Vec::new());
     };
     let mut by_key: std::collections::HashMap<(String, String), Vec<(PathBuf, WorkshopMapEntry, SystemTime)>> =
         std::collections::HashMap::new();
@@ -316,44 +314,35 @@ pub fn deduplicate_workshop_library() -> usize {
     }
 
     let mut removed = 0usize;
+    let mut list = Vec::with_capacity(by_key.len());
     for ((slug, _), mut group) in by_key {
-        if group.len() <= 1 {
-            continue;
-        }
-        // Prefer exact canonical slug folder if present; otherwise keep newest modified entry
         group.sort_by(|a, b| {
             let a_exact = a.1.id == slug;
             let b_exact = b.1.id == slug;
             b_exact.cmp(&a_exact).then_with(|| b.2.cmp(&a.2))
         });
-        for (dup_dir, _, _) in group.into_iter().skip(1) {
+        let mut iter = group.into_iter();
+        if let Some((_, kept, _)) = iter.next() {
+            list.push(kept);
+        }
+        for (dup_dir, _, _) in iter {
             if fs::remove_dir_all(&dup_dir).is_ok() {
                 removed += 1;
             }
         }
     }
-    removed
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    (removed, list)
+}
+
+/// Deduplicates legacy timestamped folders (`<slug>_18651`, `<slug>_20300`) inside `Workshop Maps\`
+/// so each map has a single canonical folder and entry.
+pub fn deduplicate_workshop_library() -> usize {
+    deduplicate_and_collect_workshop_library().0
 }
 
 pub fn list_library_maps() -> Vec<WorkshopMapEntry> {
-    let _ = deduplicate_workshop_library();
-    let root = get_workshop_library_dir();
-    let mut list = Vec::new();
-    let Ok(entries) = fs::read_dir(&root) else {
-        return list;
-    };
-    for e in entries.flatten() {
-        let meta_p = e.path().join("workshop.json");
-        if meta_p.is_file() {
-            if let Ok(txt) = fs::read_to_string(&meta_p) {
-                if let Ok(m) = serde_json::from_str::<WorkshopMapEntry>(&txt) {
-                    list.push(m);
-                }
-            }
-        }
-    }
-    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    list
+    deduplicate_and_collect_workshop_library().1
 }
 
 /// Finds a library map by exact ID or by matching its canonical slug prefix (for backwards-compatibility with legacy `_timestamp` IDs).
@@ -433,6 +422,7 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
 
     let mut map_file_rel: Option<String> = None;
     let mut best_map_size = 0u64;
+    let mut best_is_primary = false;
     let mut thumb_file_rel: Option<String> = None;
     let mut extra_files_rel: Vec<String> = Vec::new();
     let mut description = String::from("Imported Workshop Map (.UDK / .UPK)");
@@ -467,16 +457,19 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
                     io::copy(&mut zf, &mut out).map_err(|e| e.to_string())?
                 };
 
-                if (f_ext == "udk" || (f_ext == "upk" && base_nm.to_lowercase().ends_with("_p.upk")))
-                    && sz > best_map_size
-                {
+                let is_primary =
+                    f_ext == "udk" || (f_ext == "upk" && base_nm.to_lowercase().ends_with("_p.upk"));
+                if is_primary && (!best_is_primary || sz >= best_map_size) {
                     if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
                         extra_files_rel.push(prev);
                     }
                     best_map_size = sz;
-                } else if f_ext == "upk" && map_file_rel.is_none() && sz > best_map_size {
+                    best_is_primary = true;
+                } else if f_ext == "upk" && !best_is_primary && (map_file_rel.is_none() || sz > best_map_size) {
+                    if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
+                        extra_files_rel.push(prev);
+                    }
                     best_map_size = sz;
-                    map_file_rel = Some(base_nm.clone());
                 } else {
                     extra_files_rel.push(base_nm.clone());
                 }
@@ -752,10 +745,13 @@ pub fn parse_bakkesplugins_maps_html(html: &str) -> (usize, Vec<OnlineWorkshopIt
             cursor = tag_start + 12;
             continue;
         }
-        let next_card = html[tag_start + 12..]
+        let mut next_card = html[tag_start + 12..]
             .find("href=\"/maps/")
             .map(|n| tag_start + 12 + n)
             .unwrap_or_else(|| (tag_start + 4096).min(html.len()));
+        while next_card > tag_start && !html.is_char_boundary(next_card) {
+            next_card -= 1;
+        }
         let card = &html[tag_start..next_card];
         cursor = tag_start + 12 + id_str.len();
 
@@ -1139,7 +1135,12 @@ pub fn extract_gdrive_confirm_url(html: &str) -> Option<String> {
     let form_pos = html
         .find("id=\"download-form\"")
         .or_else(|| html.find("drive.usercontent.google.com/download"))?;
-    let search_start = html[..form_pos].rfind("<form").unwrap_or(form_pos.saturating_sub(120));
+    let mut search_start = html[..form_pos]
+        .rfind("<form")
+        .unwrap_or_else(|| form_pos.saturating_sub(120));
+    while search_start > 0 && !html.is_char_boundary(search_start) {
+        search_start -= 1;
+    }
     let form_tail = &html[search_start..];
     let form_open_end = form_tail.find('>')?;
     let action = extract_attr(&form_tail[..form_open_end], "action")?;
@@ -1545,5 +1546,49 @@ mod tests {
             direct_download: true,
         };
         assert!(is_workshop_textures_item(&item));
+    }
+
+    #[test]
+    fn html_scrapers_never_panic_on_multibyte_utf8_boundaries() {
+        let filler = "★".repeat(1400); // >4096 UTF-8 bytes
+        let html = format!("<a href=\"/maps/1234\"><h2>Neon ★ Map</h2></a>{}", filler);
+        let (_, parsed) = parse_bakkesplugins_maps_html(&html);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Neon ★ Map");
+
+        let gd_prefix = "é".repeat(70); // multi-byte chars crossing form_pos.saturating_sub(120)
+        let gd_html = format!(
+            "{} action=\"https://drive.usercontent.google.com/download\" id=\"download-form\"><input name=\"id\" value=\"abc\"></form>",
+            gd_prefix
+        );
+        let _ = extract_gdrive_confirm_url(&gd_html);
+    }
+
+    #[test]
+    fn zip_importer_prefers_primary_udk_over_larger_texture_upk() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join("rl_test_zip_primary_udk");
+        let hub = tmp.join("hub");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&hub).unwrap();
+        std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &hub);
+
+        let zip_path = tmp.join("Rings_With_Textures.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("BigTextures.upk", opts).unwrap();
+            zw.write_all(&vec![0xAAu8; 4096]).unwrap();
+            zw.start_file("SmallRingsMap.udk", opts).unwrap();
+            zw.write_all(&vec![0xBBu8; 512]).unwrap();
+            zw.finish().unwrap();
+        }
+        let entry = import_workshop_file_or_zip(&zip_path, None, None).unwrap();
+        assert_eq!(entry.map_file_rel, "SmallRingsMap.udk");
+        assert!(entry.extra_files_rel.iter().any(|x| x == "BigTextures.upk"));
+
+        std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

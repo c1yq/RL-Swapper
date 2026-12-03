@@ -1033,6 +1033,36 @@ pub fn inject_custom_sky_into_arena_with_options(
     match_lighting: bool,
 ) -> Result<(String, Vec<String>), String> {
     ensure_rl_closed_for_write(cooked_dir)?;
+    let bright_sky = condition_sky_dome_image(&scale_image_brightness(sky_img, brightness_scale));
+    let palette = analyze_sky_lighting_palette(&bright_sky);
+    let batch_cache = EncodedTextureBatchCache::default();
+    let res = inject_custom_sky_into_arena_prepared(
+        cooked_dir,
+        arena_pkg,
+        &bright_sky,
+        &palette,
+        brightness_scale,
+        hide_clouds,
+        match_lighting,
+        &batch_cache,
+        None,
+    )?;
+    clear_rl_texture_cache();
+    Ok(res)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inject_custom_sky_into_arena_prepared(
+    cooked_dir: &Path,
+    arena_pkg: &str,
+    bright_sky: &RgbaImage,
+    palette: &SkyLightingPalette,
+    brightness_scale: f32,
+    hide_clouds: bool,
+    match_lighting: bool,
+    batch_cache: &EncodedTextureBatchCache,
+    claimed_companions: Option<&std::sync::Mutex<HashSet<String>>>,
+) -> Result<(String, Vec<String>), String> {
     let target_path = cooked_dir.join(arena_pkg);
     if !target_path.is_file() {
         return Err(format!("Arena package not found: {}", target_path.display()));
@@ -1042,8 +1072,6 @@ pub fn inject_custom_sky_into_arena_with_options(
     let pristine = if bak.is_file() { bak.clone() } else { target_path.clone() };
     let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
 
-    let bright_sky = condition_sky_dome_image(&scale_image_brightness(sky_img, brightness_scale));
-    let palette = analyze_sky_lighting_palette(&bright_sky);
     let mut mod_bytes = upk.file_bytes.clone();
     let mut replacements: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut added_exports: Vec<AddedExportSpec> = Vec::new();
@@ -1137,7 +1165,7 @@ pub fn inject_custom_sky_into_arena_with_options(
     }
 
     for tidx in &direct_tex_set {
-        if patch_single_inline_mip_in_place(&upk, *tidx, &mut mod_bytes, &bright_sky).is_ok() {
+        if patch_single_inline_mip_in_place_cached(&upk, *tidx, &mut mod_bytes, bright_sky, Some((0, batch_cache))).is_ok() {
             direct_tex_hits += 1;
         }
     }
@@ -1228,14 +1256,16 @@ pub fn inject_custom_sky_into_arena_with_options(
         // Export 2: RLSwapper_Sky.Sky_D (Engine.Texture2D, single-mip 1024x512 inline)
         let tex_exp = &upk.exports[tex_tmpl_idx];
         let tex_orig_ser = &upk.file_bytes[tex_exp.serial_offset..tex_exp.serial_offset + tex_exp.serial_size];
-        let (sky_tex_ser, _, _) = build_single_mip_texture2d_serial_with_names(
+        let (sky_tex_ser, _, _) = build_single_mip_texture2d_serial_cached(
             &upk,
             tex_orig_ser,
-            &bright_sky,
+            bright_sky,
             1024,
             512,
             false,
             &mut added_names,
+            0,
+            batch_cache,
         )?;
         added_exports.push(AddedExportSpec {
             name: "Sky_D".into(),
@@ -1368,9 +1398,9 @@ pub fn inject_custom_sky_into_arena_with_options(
                 || obj_low.contains("cloudnoise")
                 || obj_low.contains("partlycloudy")
             {
-                if patch_single_inline_mip_in_place(&upk, idx, &mut mod_bytes, &transparent_cloud).is_err() {
+                if patch_single_inline_mip_in_place_cached(&upk, idx, &mut mod_bytes, &transparent_cloud, Some((1, batch_cache))).is_err() {
                     let orig_ser = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
-                    if let Ok((new_ser, _, _)) = build_single_mip_texture2d_serial_with_names(
+                    if let Ok((new_ser, _, _)) = build_single_mip_texture2d_serial_cached(
                         &upk,
                         orig_ser,
                         &transparent_cloud,
@@ -1378,6 +1408,8 @@ pub fn inject_custom_sky_into_arena_with_options(
                         16,
                         true,
                         &mut added_names,
+                        1,
+                        batch_cache,
                     ) {
                         replacements.push((idx, new_ser));
                     }
@@ -1387,7 +1419,7 @@ pub fn inject_custom_sky_into_arena_with_options(
     }
 
     let mut light_hits = if match_lighting {
-        apply_sky_matched_lighting_in_place(&upk, &mut mod_bytes, &palette, brightness_scale)
+        apply_sky_matched_lighting_in_place(&upk, &mut mod_bytes, palette, brightness_scale)
     } else {
         0
     };
@@ -1435,21 +1467,29 @@ pub fn inject_custom_sky_into_arena_with_options(
 
     let mut modified_pkgs = vec![arena_pkg.to_string()];
     if let Some(comp) = sky_lighting_companion_pkg(arena_pkg) {
-        if match_lighting {
-            if let Some((real_comp, comp_hits)) =
-                patch_companion_arena_lighting(cooked_dir, comp, &palette, brightness_scale)?
-            {
-                light_hits += comp_hits;
-                modified_pkgs.push(real_comp);
-            }
-        } else if let Some(real_comp) = find_exact_pkg_name_ci(cooked_dir, comp) {
-            let comp_path = cooked_dir.join(&real_comp);
-            if bak_path_for(&comp_path).is_file() {
-                restore_single_package(&comp_path);
+        let should_process_companion = match claimed_companions {
+            Some(mtx) => mtx
+                .lock()
+                .map(|mut s| s.insert(comp.to_ascii_lowercase()))
+                .unwrap_or(true),
+            None => true,
+        };
+        if should_process_companion {
+            if match_lighting {
+                if let Some((real_comp, comp_hits)) =
+                    patch_companion_arena_lighting(cooked_dir, comp, palette, brightness_scale)?
+                {
+                    light_hits += comp_hits;
+                    modified_pkgs.push(real_comp);
+                }
+            } else if let Some(real_comp) = find_exact_pkg_name_ci(cooked_dir, comp) {
+                let comp_path = cooked_dir.join(&real_comp);
+                if bak_path_for(&comp_path).is_file() {
+                    restore_single_package(&comp_path);
+                }
             }
         }
     }
-    clear_rl_texture_cache();
 
     let mode_lbl = if direct_tex_hits > 0 {
         format!("{} sky tex", direct_tex_hits)
@@ -1506,23 +1546,62 @@ where
     F: FnMut(usize, usize, &str),
 {
     ensure_rl_closed_for_write(cooked_dir)?;
+    let bright_sky = condition_sky_dome_image(&scale_image_brightness(sky_img, brightness_scale));
+    let palette = analyze_sky_lighting_palette(&bright_sky);
+    let batch_cache = EncodedTextureBatchCache::default();
+    let _ = batch_cache.get_or_encode_chain(0, &batch_cache.get_or_resize(0, &bright_sky, 1024, 512).1, 1024, 512, "PF_DXT1", true);
+
+    let claimed_companions = std::sync::Mutex::new(HashSet::<String>::new());
+    let total = arenas.len();
     let mut succeeded = Vec::new();
     let mut companions = Vec::new();
     let mut seen_comp: HashSet<String> = HashSet::new();
     let mut skipped = Vec::new();
-    let total = arenas.len();
-    for (idx, (title, pkg)) in arenas.iter().enumerate() {
-        on_progress(idx + 1, total, title);
-        match inject_custom_sky_into_arena_with_options(
-            cooked_dir,
-            pkg,
-            sky_img,
-            brightness_scale,
-            hide_clouds,
-            match_lighting,
-        ) {
-            Ok((_, mod_pkgs)) => {
-                succeeded.push((title.clone(), pkg.clone()));
+
+    let (prog_tx, prog_rx) = std::sync::mpsc::channel::<String>();
+    let results: Vec<Result<(String, String, Vec<String>), (String, String)>> = std::thread::scope(|s| {
+        let bright_ref = &bright_sky;
+        let pal_ref = &palette;
+        let cache_ref = &batch_cache;
+        let comp_mtx = &claimed_companions;
+
+        let worker = s.spawn(move || {
+            let out: Vec<Result<(String, String, Vec<String>), (String, String)>> = arenas
+                .par_iter()
+                .map(|(title, pkg)| {
+                    let _ = prog_tx.send(title.clone());
+                    match inject_custom_sky_into_arena_prepared(
+                        cooked_dir,
+                        pkg,
+                        bright_ref,
+                        pal_ref,
+                        brightness_scale,
+                        hide_clouds,
+                        match_lighting,
+                        cache_ref,
+                        Some(comp_mtx),
+                    ) {
+                        Ok((_, mod_pkgs)) => Ok((title.clone(), pkg.clone(), mod_pkgs)),
+                        Err(e) => Err((title.clone(), e)),
+                    }
+                })
+                .collect();
+            drop(prog_tx);
+            out
+        });
+
+        let mut done_cnt = 0usize;
+        while let Ok(title) = prog_rx.recv() {
+            done_cnt += 1;
+            on_progress(done_cnt.min(total), total, &title);
+        }
+        worker.join().unwrap_or_default()
+    });
+
+    for item in results {
+        match item {
+            Ok((title, pkg, mod_pkgs)) => {
+                succeeded.push((title.clone(), pkg));
                 for extra in mod_pkgs.into_iter().skip(1) {
                     let low = extra.to_ascii_lowercase();
                     if seen_comp.insert(low) {
@@ -1530,9 +1609,10 @@ where
                     }
                 }
             }
-            Err(e) => skipped.push(format!("{}: {}", title, e)),
+            Err((title, e)) => skipped.push(format!("{}: {}", title, e)),
         }
     }
+    clear_rl_texture_cache();
     Ok((succeeded, companions, skipped))
 }
 

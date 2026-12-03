@@ -164,6 +164,7 @@ pub(super) fn patch_single_ball_mode_pkg(
     pkg_path: &Path,
     pack: &AlphaConsoleBallPack,
     dim: u32,
+    batch_cache: &EncodedTextureBatchCache,
 ) -> Result<bool, String> {
     if !pkg_path.is_file() {
         return Ok(false);
@@ -184,7 +185,7 @@ pub(super) fn patch_single_ball_mode_pkg(
             || full_low == "ball_cubeball.ball_cubeball00_d"
         {
             if let Ok((ser, _, _)) =
-                build_inline_texture2d_serial_with_names(&upk, orig_ser, &pack.diffuse_img, dim, dim, false, &mut added_names)
+                build_inline_texture2d_serial_cached(&upk, orig_ser, &pack.diffuse_img, dim, dim, false, &mut added_names, 0, batch_cache)
             {
                 replacements.push((idx, ser));
             }
@@ -193,7 +194,7 @@ pub(super) fn patch_single_ball_mode_pkg(
         {
             if let Some(ref n_im) = pack.normal_img {
                 if let Ok((ser, _, _)) =
-                    build_inline_texture2d_serial_with_names(&upk, orig_ser, n_im, dim, dim, false, &mut added_names)
+                    build_inline_texture2d_serial_cached(&upk, orig_ser, n_im, dim, dim, false, &mut added_names, 1, batch_cache)
                 {
                     replacements.push((idx, ser));
                 }
@@ -203,7 +204,7 @@ pub(super) fn patch_single_ball_mode_pkg(
         {
             if let Some(ref m_im) = pack.mask_img {
                 if let Ok((ser, _, _)) =
-                    build_inline_texture2d_serial_with_names(&upk, orig_ser, m_im, dim, dim, false, &mut added_names)
+                    build_inline_texture2d_serial_cached(&upk, orig_ser, m_im, dim, dim, false, &mut added_names, 2, batch_cache)
                 {
                     replacements.push((idx, ser));
                 }
@@ -239,7 +240,8 @@ pub fn inject_custom_ball_all_modes(
     include_mutator_balls: bool,
 ) -> Result<(String, Vec<String>), String> {
     ensure_rl_closed_for_write(cooked_dir)?;
-    let msg1 = inject_alphaconsole_ball(cooked_dir, pack)?;
+    let batch_cache = EncodedTextureBatchCache::default();
+    let msg1 = inject_alphaconsole_ball_with_options(cooked_dir, pack, true, true, Some(&batch_cache))?;
     let mut modified = vec!["GameInfo_Soccar_SF.upk".to_string()];
 
     let dim = pack
@@ -281,17 +283,14 @@ pub fn inject_custom_ball_all_modes(
     let patched_extra: Vec<String> = extra_pkgs
         .par_iter()
         .filter_map(|nm| {
-            match patch_single_ball_mode_pkg(&cooked_dir.join(nm), pack, dim) {
+            match patch_single_ball_mode_pkg(&cooked_dir.join(nm), pack, dim, &batch_cache) {
                 Ok(true) => Some(nm.clone()),
                 _ => None,
             }
         })
         .collect();
     modified.extend(patched_extra);
-
-    if modified.len() > 1 {
-        clear_rl_texture_cache();
-    }
+    clear_rl_texture_cache();
 
     let summary = if modified.len() > 1 {
         format!("Injected '{}' Ball across {} mode packages", pack.name, modified.len())

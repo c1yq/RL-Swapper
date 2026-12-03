@@ -247,9 +247,12 @@ impl RLSwapperGui {
                                     let car = self.decal_car_label;
                                     self.ensure_car_mesh_loaded(car);
                                     if let Some(mesh) = self.decal_meshes.get(car).cloned() {
-                                        let mut uv = self
-                                            .decal_custom_img
-                                            .clone()
+                                        let base_src = if self.decal_diffuse_base_img.is_some() && self.decal_mask_img.is_none() {
+                                            self.decal_diffuse_base_img.clone()
+                                        } else {
+                                            self.decal_custom_img.clone().or_else(|| self.decal_diffuse_base_img.clone())
+                                        };
+                                        let mut uv = base_src
                                             .unwrap_or_else(|| RgbaImage::from_pixel(1024, 1024, image::Rgba([0, 0, 0, 0])));
                                         bake_orthographic_sticker_onto_uv(
                                             &mesh,

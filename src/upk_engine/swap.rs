@@ -49,11 +49,26 @@ pub fn extract_target_fnames_from_upk(
         .map(ue3_split_fname)
         .collect();
     let fallback_sf = ue3_split_fname(target_pkg_stem);
-
     let Ok(raw) = fs::read(target_pristine_path) else {
         return (fallback_chain, fallback_sf);
     };
-    let Ok(pfx) = parse_upk_prefix(&raw) else {
+    extract_target_fnames_from_bytes(&raw, target_key, target_asset_path, target_pkg_stem)
+}
+
+pub fn extract_target_fnames_from_bytes(
+    raw: &[u8],
+    target_key: &[u8; 32],
+    target_asset_path: &str,
+    target_pkg_stem: &str,
+) -> (Vec<(String, i32)>, (String, i32)) {
+    let fallback_chain: Vec<(String, i32)> = target_asset_path
+        .split('.')
+        .filter(|s| !s.is_empty())
+        .map(ue3_split_fname)
+        .collect();
+    let fallback_sf = ue3_split_fname(target_pkg_stem);
+
+    let Ok(pfx) = parse_upk_prefix(raw) else {
         return (fallback_chain, fallback_sf);
     };
     let enc_sz = pfx
@@ -1276,13 +1291,13 @@ pub fn swap_item_packages_with_paint_options(
 
     let target_stem = target_path.file_stem().unwrap_or_default().to_string_lossy().to_string();
     let donor_stem = donor_raw_path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let (target_chain, target_sf_fname) = extract_target_fnames_from_upk(
-        &target_pristine,
+    let (target_chain, target_sf_fname) = extract_target_fnames_from_bytes(
+        &target_raw,
         &target_key,
         &target_item.asset_path,
         &target_stem,
     );
-    let target_guid = fs::read(&target_pristine).ok().and_then(|b| extract_package_guid(&b));
+    let target_guid = extract_package_guid(&target_raw);
     let final_bytes = build_surgically_rewired_upk_with_guid(
         &donor_data,
         &donor_key,
@@ -1505,6 +1520,9 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         bak_filenames: Vec::new(),
     };
 
+    let mut border_candidates: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut bak_low_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+
     if let Ok(entries) = fs::read_dir(cooked_dir) {
         for entry in entries.flatten() {
             let nm = entry.file_name().to_string_lossy().to_string();
@@ -1512,9 +1530,11 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
             if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
                 rep.total_bak_files += 1;
                 let base_pkg = nm[..nm.len() - 4].to_string();
+                let base_low = low[..low.len() - 4].to_string();
                 if base_pkg.eq_ignore_ascii_case("Labs_Underpass_P.upk") {
                     rep.underpass_swapped = true;
                 }
+                bak_low_set.insert(base_low);
                 rep.bak_filenames.push(base_pkg.clone());
                 let vpath = vault_backup_path(Path::new(&base_pkg));
                 if !vpath.exists() {
@@ -1524,12 +1544,25 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
                 && !low.ends_with("_t_sf.upk")
                 && low.ends_with("_sf.upk")
             {
-                let bak = bak_path_for(&entry.path());
-                if !bak.exists() && is_avatar_border_modified(&entry.path()) {
-                    rep.damaged_avatar_borders.push(nm);
-                }
+                border_candidates.push((nm, low, entry.path()));
             }
         }
+    }
+
+    if !border_candidates.is_empty() {
+        use rayon::prelude::*;
+        let mut damaged: Vec<String> = border_candidates
+            .into_par_iter()
+            .filter_map(|(nm, low, path)| {
+                if !bak_low_set.contains(&low) && is_avatar_border_modified(&path) {
+                    Some(nm)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        damaged.sort();
+        rep.damaged_avatar_borders = damaged;
     }
 
     if let Some(tagame_dir) = cooked_dir.parent() {
@@ -1620,10 +1653,8 @@ pub fn is_rocket_league_running() -> bool {
         let mut found = false;
         if Process32First(snap, &mut entry) != 0 {
             loop {
-                let name = std::ffi::CStr::from_ptr(entry.szExeFile.as_ptr())
-                    .to_string_lossy()
-                    .to_lowercase();
-                if name == "rocketleague.exe" {
+                let exe_bytes = std::ffi::CStr::from_ptr(entry.szExeFile.as_ptr()).to_bytes();
+                if exe_bytes.eq_ignore_ascii_case(b"rocketleague.exe") {
                     found = true;
                     break;
                 }
