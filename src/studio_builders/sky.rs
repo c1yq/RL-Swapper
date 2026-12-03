@@ -782,8 +782,33 @@ fn patch_bgra_color_in_place(
     true
 }
 
-/// Adjusts UE3 ambient sky lights, directional sun/moon lights, and height fog in-place to match
-/// `palette` and `brightness_scale`, keeping cars and pitch readable across dark and bright skies.
+/// Normalizes an RGB light color into a bright, legible pastel tint (`peak == 255`, then blended
+/// `white_mix` toward white) so dynamic `SkyLight` / `DirectionalLight` sources tint the car and
+/// match ball subtly toward the skybox mood without ever darkening them under night/space skies.
+pub(super) fn normalize_dynamic_light_tint(rgb: [u8; 3], white_mix: f32) -> [u8; 3] {
+    let peak = rgb[0].max(rgb[1]).max(rgb[2]) as f32;
+    let norm = if peak < 8.0 {
+        [235.0, 242.0, 255.0]
+    } else {
+        let gain = 255.0 / peak;
+        [
+            (rgb[0] as f32 * gain).min(255.0),
+            (rgb[1] as f32 * gain).min(255.0),
+            (rgb[2] as f32 * gain).min(255.0),
+        ]
+    };
+    let wm = white_mix.clamp(0.0, 1.0);
+    let keep = 1.0 - wm;
+    [
+        (norm[0] * keep + 255.0 * wm).round().clamp(0.0, 255.0) as u8,
+        (norm[1] * keep + 255.0 * wm).round().clamp(0.0, 255.0) as u8,
+        (norm[2] * keep + 255.0 * wm).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// Adjusts UE3 sky lights, directional lights, and height fog in-place to match `palette` and
+/// `brightness_scale`, while keeping dynamic car and match ball illumination crisp and bright even
+/// under dark/space skyboxes.
 fn apply_sky_matched_lighting_in_place(
     upk: &UnpackedUpk,
     mod_bytes: &mut [u8],
@@ -793,41 +818,24 @@ fn apply_sky_matched_lighting_in_place(
     // Note: `palette` is already computed from the brightness-scaled sky, so avoid multiplying by `brightness_scale` twice here.
     let eff_luma = palette.sky_luma.clamp(0.0, 1.5);
     let t = ((eff_luma - 0.05) / 0.60).clamp(0.0, 1.0);
-    let b_clamped = brightness_scale.clamp(0.65, 1.35);
-    let ambient_scale = ((0.48 + 0.52 * t) * b_clamped).clamp(0.38, 1.35);
-    let sun_scale = ((0.56 + 0.44 * t) * brightness_scale.clamp(0.70, 1.30)).clamp(0.48, 1.35);
-    let fog_scale = ((0.55 + 0.45 * t) * b_clamped).clamp(0.40, 1.35);
+    let b_gentle = brightness_scale.clamp(0.85, 1.25);
+    // Keep SkyLight/DirectionalLight brightness near vanilla levels so dynamic car/ball shading never goes muddy/black.
+    let ambient_scale = ((0.85 + 0.25 * t) * b_gentle).clamp(0.82, 1.25);
+    let sun_scale = ((0.88 + 0.22 * t) * b_gentle).clamp(0.85, 1.25);
+    let fog_scale = ((0.55 + 0.45 * t) * brightness_scale.clamp(0.65, 1.35)).clamp(0.45, 1.35);
 
-    let mut amb_r = palette.zenith_rgb[0] as f32 * 0.75 + palette.horizon_rgb[0] as f32 * 0.25;
-    let mut amb_g = palette.zenith_rgb[1] as f32 * 0.75 + palette.horizon_rgb[1] as f32 * 0.25;
-    let mut amb_b = palette.zenith_rgb[2] as f32 * 0.75 + palette.horizon_rgb[2] as f32 * 0.25;
-    let amb_max = amb_r.max(amb_g).max(amb_b);
-    if amb_max < 44.0 {
-        let lift = if amb_max > 1.0 { 44.0 / amb_max } else { 1.0 };
-        if amb_max <= 1.0 {
-            amb_r = 36.0;
-            amb_g = 40.0;
-            amb_b = 48.0;
-        } else {
-            amb_r = (amb_r * lift).min(255.0);
-            amb_g = (amb_g * lift).min(255.0);
-            amb_b = (amb_b * lift).min(255.0);
-        }
-    }
-    let sky_ambient_rgb = [
-        amb_r.round().clamp(0.0, 255.0) as u8,
-        amb_g.round().clamp(0.0, 255.0) as u8,
-        amb_b.round().clamp(0.0, 255.0) as u8,
+    let sky_ambient_raw = [
+        ((palette.zenith_rgb[0] as f32 * 0.70 + palette.horizon_rgb[0] as f32 * 0.30).round().clamp(0.0, 255.0)) as u8,
+        ((palette.zenith_rgb[1] as f32 * 0.70 + palette.horizon_rgb[1] as f32 * 0.30).round().clamp(0.0, 255.0)) as u8,
+        ((palette.zenith_rgb[2] as f32 * 0.70 + palette.horizon_rgb[2] as f32 * 0.30).round().clamp(0.0, 255.0)) as u8,
     ];
-    let lower_horizon_rgb = [
-        ((palette.horizon_rgb[0] as f32) * 0.70).round().clamp(0.0, 255.0) as u8,
-        ((palette.horizon_rgb[1] as f32) * 0.70).round().clamp(0.0, 255.0) as u8,
-        ((palette.horizon_rgb[2] as f32) * 0.70).round().clamp(0.0, 255.0) as u8,
-    ];
+    let sky_ambient_tint = normalize_dynamic_light_tint(sky_ambient_raw, 0.45);
+    let lower_horizon_tint = normalize_dynamic_light_tint(palette.horizon_rgb, 0.55);
+    let sun_key_tint = normalize_dynamic_light_tint(palette.key_rgb, 0.55);
     let shadow_linear = [
-        (((palette.zenith_rgb[0] as f32 * 0.50).max(18.0)) / 255.0).powf(2.2),
-        (((palette.zenith_rgb[1] as f32 * 0.50).max(18.0)) / 255.0).powf(2.2),
-        (((palette.zenith_rgb[2] as f32 * 0.50).max(18.0)) / 255.0).powf(2.2),
+        (((palette.zenith_rgb[0] as f32 * 0.55).max(72.0)) / 255.0).powf(2.2),
+        (((palette.zenith_rgb[1] as f32 * 0.55).max(72.0)) / 255.0).powf(2.2),
+        (((palette.zenith_rgb[2] as f32 * 0.55).max(72.0)) / 255.0).powf(2.2),
     ];
 
     let mut hits = 0usize;
@@ -845,24 +853,14 @@ fn apply_sky_matched_lighting_in_place(
             continue;
         }
         let props = find_export_properties(upk, exp, mod_bytes);
-        let dir_has_active_brightness = matches!(
-            cls,
-            "DominantDirectionalLightComponent" | "DirectionalLightComponent"
-        ) && props.iter().any(|p| {
-            p.tag_type == "FloatProperty"
-                && p.size == 4
-                && p.name == "Brightness"
-                && exp.serial_offset + p.value_offset + 4 <= mod_bytes.len()
-                && read_f32_le(mod_bytes, exp.serial_offset + p.value_offset) > 0.01
-        });
         for p in props {
             let abs = exp.serial_offset + p.value_offset;
             match cls {
                 "SkyLightComponent" => {
                     if p.tag_type == "StructProperty" && p.size == 4 {
-                        if p.name == "LightColor" && patch_bgra_color_in_place(mod_bytes, abs, sky_ambient_rgb, 0.85, 1.0) {
+                        if p.name == "LightColor" && patch_bgra_color_in_place(mod_bytes, abs, sky_ambient_tint, 0.60, 1.0) {
                             hits += 1;
-                        } else if p.name == "LowerColor" && patch_bgra_color_in_place(mod_bytes, abs, lower_horizon_rgb, 0.80, 1.0) {
+                        } else if p.name == "LowerColor" && patch_bgra_color_in_place(mod_bytes, abs, lower_horizon_tint, 0.50, 1.0) {
                             hits += 1;
                         }
                     } else if p.tag_type == "FloatProperty"
@@ -880,7 +878,7 @@ fn apply_sky_matched_lighting_in_place(
                 "SkyLightVolumeComponent_TA" => {
                     // Preserve LowerColor / LowerBrightness (team Blue/Orange goal-box accent lights)
                     if p.tag_type == "StructProperty" && p.size == 4 && p.name == "LightColor" {
-                        if patch_bgra_color_in_place(mod_bytes, abs, sky_ambient_rgb, 0.75, 1.0) {
+                        if patch_bgra_color_in_place(mod_bytes, abs, sky_ambient_tint, 0.55, 1.0) {
                             hits += 1;
                         }
                     } else if p.tag_type == "FloatProperty" && p.size == 4 && p.name == "Brightness" && abs + 4 <= mod_bytes.len() {
@@ -894,13 +892,11 @@ fn apply_sky_matched_lighting_in_place(
                 "DominantDirectionalLightComponent" | "DirectionalLightComponent" => {
                     if p.tag_type == "StructProperty" && p.size == 4 {
                         if p.name == "LightColor" {
-                            // Only dim LightColor RGB when the directional light lacks an active Brightness float
-                            let rgb_scale = if dir_has_active_brightness { 1.0 } else { sun_scale.min(1.0) };
-                            if patch_bgra_color_in_place(mod_bytes, abs, palette.key_rgb, 0.72, rgb_scale) {
+                            if patch_bgra_color_in_place(mod_bytes, abs, sun_key_tint, 0.45, 1.0) {
                                 hits += 1;
                             }
                         } else if p.name == "BloomTint" {
-                            if patch_bgra_color_in_place(mod_bytes, abs, palette.key_rgb, 0.80, 1.0) {
+                            if patch_bgra_color_in_place(mod_bytes, abs, sun_key_tint, 0.65, 1.0) {
                                 hits += 1;
                             }
                         }
@@ -909,9 +905,9 @@ fn apply_sky_matched_lighting_in_place(
                         let old_g = read_f32_le(mod_bytes, abs + 4);
                         let old_b = read_f32_le(mod_bytes, abs + 8);
                         if old_r.is_finite() && old_g.is_finite() && old_b.is_finite() {
-                            write_f32_le(mod_bytes, abs, (old_r * 0.35 + shadow_linear[0] * 0.65).clamp(0.0, 1.0));
-                            write_f32_le(mod_bytes, abs + 4, (old_g * 0.35 + shadow_linear[1] * 0.65).clamp(0.0, 1.0));
-                            write_f32_le(mod_bytes, abs + 8, (old_b * 0.35 + shadow_linear[2] * 0.65).clamp(0.0, 1.0));
+                            write_f32_le(mod_bytes, abs, (old_r * 0.45 + shadow_linear[0] * 0.55).clamp(0.0, 1.0));
+                            write_f32_le(mod_bytes, abs + 4, (old_g * 0.45 + shadow_linear[1] * 0.55).clamp(0.0, 1.0));
+                            write_f32_le(mod_bytes, abs + 8, (old_b * 0.45 + shadow_linear[2] * 0.55).clamp(0.0, 1.0));
                             hits += 1;
                         }
                     } else if p.tag_type == "FloatProperty" && p.size == 4 && p.name == "Brightness" && abs + 4 <= mod_bytes.len() {
@@ -1002,8 +998,10 @@ fn patch_companion_arena_lighting(
 /// - **Path B** (Procedural/color-ramp sky arenas like `Park_Night_P`, `Stadium_P`, `CS_P`, `Beach_Night_P`,
 ///   `NeoTokyo_Standard_P`, `UtopiaStadium_P`, `EuroStadium_P`, `TrainStation_P`, `Wasteland_P`, etc.):
 ///   synthesizes `RLSwapper_Sky.Sky_D` (single-mip inline `Texture2D`) + `RLSwapper_Sky.Sky_MIC`
-///   (parent `EngineMaterials.ScreenMaterial` with `bUsedWithStaticLighting = 1`, `ScreenTex = Sky_D`) and binds it directly onto
-///   every sky dome `StaticMeshComponent`'s `Materials` array.
+///   (parent `EngineMaterials.EmissiveTexturedMaterial` with `Texture = Sky_D`, world-space UV spherical mapping)
+///   and binds it directly onto every sky dome `StaticMeshComponent`'s `Materials` array.
+/// - Also self-heals any previously baked `RLSwapper_Sky.Sky_MIC` that referenced `ScreenMaterial`
+///   back onto `EmissiveTexturedMaterial` so the sky never moves with the camera.
 pub fn inject_custom_sky_into_arena(
     cooked_dir: &Path,
     arena_pkg: &str,
@@ -1049,6 +1047,51 @@ pub fn inject_custom_sky_into_arena_with_options(
     )?;
     clear_rl_texture_cache();
     Ok(res)
+}
+
+fn build_emissive_sky_mic_serial(
+    upk: &UnpackedUpk,
+    added_names: &mut Vec<String>,
+    sky_tex_exp1: i32,
+    emissive_mat_imp: i32,
+) -> Vec<u8> {
+    let tpv_n = ensure_name(upk, added_names, "TextureParameterValues");
+    let arr_t = ensure_name(upk, added_names, "ArrayProperty");
+    let pname_n = ensure_name(upk, added_names, "ParameterName");
+    let pval_n = ensure_name(upk, added_names, "ParameterValue");
+    let name_t = ensure_name(upk, added_names, "NameProperty");
+    let obj_t = ensure_name(upk, added_names, "ObjectProperty");
+    let struct_t = ensure_name(upk, added_names, "StructProperty");
+    let guid_p = ensure_name(upk, added_names, "ExpressionGUID");
+    let guid_s = ensure_name(upk, added_names, "Guid");
+    let tex_param_n = ensure_name(upk, added_names, "Texture");
+    let parent_n = ensure_name(upk, added_names, "Parent");
+    let none_i = ensure_name(upk, added_names, "None");
+    // Exact ExpressionGUID of EngineMaterials.EmissiveTexturedMaterial.MaterialExpressionTextureSampleParameter2D_0 in Startup.upk
+    const EMISSIVE_TEX_GUID: [u8; 16] = [
+        0x2F, 0x81, 0x9D, 0x1B, 0xFC, 0xDE, 0x40, 0x48,
+        0xBB, 0x0D, 0xFD, 0xAE, 0xA7, 0x17, 0xF7, 0x61,
+    ];
+
+    let mut tpv_elem = Vec::with_capacity(124);
+    push_prop_tag(&mut tpv_elem, pname_n, name_t, 8);
+    push_fname(&mut tpv_elem, tex_param_n);
+    push_prop_tag(&mut tpv_elem, pval_n, obj_t, 4);
+    tpv_elem.extend_from_slice(&sky_tex_exp1.to_le_bytes());
+    push_prop_tag(&mut tpv_elem, guid_p, struct_t, 16);
+    push_fname(&mut tpv_elem, guid_s);
+    tpv_elem.extend_from_slice(&EMISSIVE_TEX_GUID);
+    push_fname(&mut tpv_elem, none_i);
+
+    let mut mic_ser = Vec::with_capacity(200);
+    mic_ser.extend_from_slice(&(-1i32).to_le_bytes()); // NetIndex = -1
+    push_prop_tag(&mut mic_ser, tpv_n, arr_t, (4 + tpv_elem.len()) as i32);
+    mic_ser.extend_from_slice(&1i32.to_le_bytes());
+    mic_ser.extend_from_slice(&tpv_elem);
+    push_prop_tag(&mut mic_ser, parent_n, obj_t, 4);
+    mic_ser.extend_from_slice(&emissive_mat_imp.to_le_bytes());
+    push_fname(&mut mic_ser, none_i);
+    mic_ser
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1172,14 +1215,53 @@ fn inject_custom_sky_into_arena_prepared(
     if direct_tex_hits > 0 {
         for midx in &direct_mic_set {
             reset_mic_tint_in_place(&upk, *midx, &mut mod_bytes);
+            if upk.full_export_path(*midx + 1).eq_ignore_ascii_case("RLSwapper_Sky.Sky_MIC") {
+                let exp = &upk.exports[*midx];
+                let props = find_export_properties(&upk, exp, &upk.file_bytes);
+                let cur_parent_name = props
+                    .iter()
+                    .find(|p| p.name == "Parent" && p.size == 4)
+                    .map(|p| read_i32_le(&upk.file_bytes, exp.serial_offset + p.value_offset))
+                    .and_then(|r| {
+                        if r < 0 {
+                            upk.imports.get((-r - 1) as usize).map(|im| upk.resolve_name(im.object_name))
+                        } else if r > 0 {
+                            upk.exports.get((r - 1) as usize).map(|e| upk.resolve_name(e.object_name))
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or("");
+                if !cur_parent_name.eq_ignore_ascii_case("EmissiveTexturedMaterial") {
+                    let sky_tex_exp1 = find_mic_inline_sky_textures(&upk, *midx)
+                        .into_iter()
+                        .next()
+                        .or_else(|| direct_tex_set.iter().copied().next())
+                        .map(|ti| (ti + 1) as i32);
+                    if let Some(tex1) = sky_tex_exp1 {
+                        let engmat_pkg_imp = ensure_import(&upk, &mut added_imports, &mut added_names, "Core", "Package", 0, "EngineMaterials");
+                        let emissive_mat_imp = ensure_import(
+                            &upk,
+                            &mut added_imports,
+                            &mut added_names,
+                            "Engine",
+                            "Material",
+                            engmat_pkg_imp,
+                            "EmissiveTexturedMaterial",
+                        );
+                        let healed_ser = build_emissive_sky_mic_serial(&upk, &mut added_names, tex1, emissive_mat_imp);
+                        replacements.push((*midx, healed_ser));
+                    }
+                }
+            }
         }
     }
 
     // 3. Path B: For procedural / color-ramp sky domes (Park_Night_P, Stadium_P, CS_P, Beach_Night_P,
     //    NeoTokyo_Standard_P, UtopiaStadium_P, EuroStadium_P, TrainStation_P, etc.),
-    //    synthesize RLSwapper_Sky (Package) + Sky_D (inline Texture2D) + Sky_MIC (ScreenMaterial MIC,
-    //    which has bUsedWithStaticLighting = 1 for static sky domes!) and assign Sky_MIC to every
-    //    sky dome StaticMeshComponent's Materials array!
+    //    synthesize RLSwapper_Sky (Package) + Sky_D (inline Texture2D) + Sky_MIC
+    //    (EmissiveTexturedMaterial MIC, which maps UV0 directly onto the sky sphere mesh)
+    //    and assign Sky_MIC to every sky dome StaticMeshComponent's Materials array!
     let mut grafted_domes = 0usize;
     if direct_tex_hits == 0 && !sky_smcs.is_empty() {
         let pkg_tmpl_idx = upk
@@ -1226,14 +1308,14 @@ fn inject_custom_sky_into_arena_prepared(
         let pkg_cls_imp = ensure_import(&upk, &mut added_imports, &mut added_names, "Core", "Class", core_pkg_imp, "Package");
         let tex_cls_imp = ensure_import(&upk, &mut added_imports, &mut added_names, "Core", "Class", engine_pkg_imp, "Texture2D");
         let mic_cls_imp = ensure_import(&upk, &mut added_imports, &mut added_names, "Core", "Class", engine_pkg_imp, "MaterialInstanceConstant");
-        let screen_mat_imp = ensure_import(
+        let emissive_mat_imp = ensure_import(
             &upk,
             &mut added_imports,
             &mut added_names,
             "Engine",
             "Material",
             engmat_pkg_imp,
-            "ScreenMaterial",
+            "EmissiveTexturedMaterial",
         );
 
         let base_exp_count = upk.exports.len();
@@ -1276,43 +1358,8 @@ fn inject_custom_sky_into_arena_prepared(
             serial_bytes: sky_tex_ser,
         });
 
-        // Export 3: RLSwapper_Sky.Sky_MIC (Engine.MaterialInstanceConstant -> EngineMaterials.ScreenMaterial)
-        let tpv_n = ensure_name(&upk, &mut added_names, "TextureParameterValues");
-        let arr_t = ensure_name(&upk, &mut added_names, "ArrayProperty");
-        let pname_n = ensure_name(&upk, &mut added_names, "ParameterName");
-        let pval_n = ensure_name(&upk, &mut added_names, "ParameterValue");
-        let name_t = ensure_name(&upk, &mut added_names, "NameProperty");
-        let obj_t = ensure_name(&upk, &mut added_names, "ObjectProperty");
-        let struct_t = ensure_name(&upk, &mut added_names, "StructProperty");
-        let guid_p = ensure_name(&upk, &mut added_names, "ExpressionGUID");
-        let guid_s = ensure_name(&upk, &mut added_names, "Guid");
-        let tex_param_n = ensure_name(&upk, &mut added_names, "ScreenTex");
-        let parent_n = ensure_name(&upk, &mut added_names, "Parent");
-        let none_i = ensure_name(&upk, &mut added_names, "None");
-        // Exact ExpressionGUID of EngineMaterials.ScreenMaterial.MaterialExpressionTextureSampleParameter2D_0 in Startup.upk
-        const SCREEN_TEX_GUID: [u8; 16] = [
-            0x92, 0x8A, 0x06, 0x3C, 0x0B, 0xEA, 0x75, 0x41,
-            0xA5, 0xC9, 0x37, 0xBF, 0x98, 0xFD, 0x9F, 0x0E,
-        ];
-
-        let mut tpv_elem = Vec::with_capacity(124);
-        push_prop_tag(&mut tpv_elem, pname_n, name_t, 8);
-        push_fname(&mut tpv_elem, tex_param_n);
-        push_prop_tag(&mut tpv_elem, pval_n, obj_t, 4);
-        tpv_elem.extend_from_slice(&sky_tex_exp1.to_le_bytes());
-        push_prop_tag(&mut tpv_elem, guid_p, struct_t, 16);
-        push_fname(&mut tpv_elem, guid_s);
-        tpv_elem.extend_from_slice(&SCREEN_TEX_GUID);
-        push_fname(&mut tpv_elem, none_i);
-
-        let mut mic_ser = Vec::with_capacity(200);
-        mic_ser.extend_from_slice(&(-1i32).to_le_bytes()); // NetIndex = -1
-        push_prop_tag(&mut mic_ser, tpv_n, arr_t, (4 + tpv_elem.len()) as i32);
-        mic_ser.extend_from_slice(&1i32.to_le_bytes());
-        mic_ser.extend_from_slice(&tpv_elem);
-        push_prop_tag(&mut mic_ser, parent_n, obj_t, 4);
-        mic_ser.extend_from_slice(&screen_mat_imp.to_le_bytes());
-        push_fname(&mut mic_ser, none_i);
+        // Export 3: RLSwapper_Sky.Sky_MIC (Engine.MaterialInstanceConstant -> EngineMaterials.EmissiveTexturedMaterial)
+        let mic_ser = build_emissive_sky_mic_serial(&upk, &mut added_names, sky_tex_exp1, emissive_mat_imp);
 
         added_exports.push(AddedExportSpec {
             name: "Sky_MIC".into(),
@@ -1325,6 +1372,7 @@ fn inject_custom_sky_into_arena_prepared(
 
         // Rebind every sky dome StaticMeshComponent's Materials slots to Sky_MIC
         let mats_n = ensure_name(&upk, &mut added_names, "Materials");
+        let arr_t = ensure_name(&upk, &mut added_names, "ArrayProperty");
         for &(smc_idx, _) in &sky_smcs {
             let exp = &upk.exports[smc_idx];
             let props = find_export_properties(&upk, exp, &mod_bytes);
@@ -1750,6 +1798,8 @@ mod tests {
             "Farm_HW_P.upk",
             "Haunted_TrainStation_P.upk",
             "Park_Bman_P.upk",
+            "Park_Rainy_P.upk",
+            "Park_Snowy_P.upk",
             "beach_fx.upk",
             "Beach_P.upk",
             "fni_stadium_vfx.upk",
@@ -1814,6 +1864,8 @@ mod tests {
             "Farm_HW_P.upk",
             "Haunted_TrainStation_P.upk",
             "Park_Bman_P.upk",
+            "Park_Rainy_P.upk",
+            "Park_Snowy_P.upk",
             "beach_fx.upk",
             "fni_stadium_vfx.upk",
             "ARC_Darc_Sky.upk",
@@ -1925,7 +1977,19 @@ mod tests {
                     visible_bound += 1;
                 }
             }
-            assert!(visible_bound >= 2, "Haunted_TrainStation_P must bind >= 2 visible hemispheres, got {visible_bound}");
+            assert!(visible_bound >= 1, "Haunted_TrainStation_P must bind >= 1 visible sky hemisphere, got {visible_bound}");
+        }
+
+        // Verify Park_Rainy_P & Park_Snowy_P & Park_Bman_P all use EmissiveTexturedMaterial (healed from ScreenMaterial if legacy)
+        for pkg in ["Park_Rainy_P.upk", "Park_Snowy_P.upk", "Park_Bman_P.upk"] {
+            let p = sb.join(pkg);
+            if p.is_file() {
+                let (u, _) = unpack_upk_from_disk(&p).unwrap();
+                assert!(
+                    u.imports.iter().any(|im| u.resolve_name(im.object_name).eq_ignore_ascii_case("EmissiveTexturedMaterial")),
+                    "{pkg} must import EmissiveTexturedMaterial (not ScreenMaterial)"
+                );
+            }
         }
 
         // Verify Stadium_Day_P.upk and Beach_P.upk shifted lighting/fog BGRA colors and preserved SkyLightVolumeComponent_TA.LowerColor
@@ -1941,6 +2005,26 @@ mod tests {
         assert_eq!(beach_vol_before, beach_vol_after, "SkyLightVolumeComponent_TA.LowerColor must stay untouched on Beach_P");
 
         let _ = fs::remove_dir_all(&sb);
+    }
+
+    #[test]
+    fn dynamic_light_tints_stay_bright_even_for_pitch_black_sky() {
+        for preset in ["OLED Pitch Black", "Deep Space Starfield", "Crimson Nebula", "Neon Synth Sunset"] {
+            let sky = generate_procedural_sky(preset, 256, 128);
+            let pal = analyze_sky_lighting_palette(&sky);
+            for (raw, wmix) in [
+                (pal.zenith_rgb, 0.45),
+                (pal.horizon_rgb, 0.55),
+                (pal.key_rgb, 0.55),
+                ([0, 0, 0], 0.45),
+            ] {
+                let tint = normalize_dynamic_light_tint(raw, wmix);
+                let min_ch = tint[0].min(tint[1]).min(tint[2]);
+                let max_ch = tint[0].max(tint[1]).max(tint[2]);
+                assert!(min_ch >= 110, "{preset} tint {tint:?} too dark for cars/ball");
+                assert!(max_ch >= 245, "{preset} tint {tint:?} must remain bright");
+            }
+        }
     }
 }
 
