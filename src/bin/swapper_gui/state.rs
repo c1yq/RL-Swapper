@@ -277,6 +277,8 @@ pub(crate) struct ActiveCustomAudioEntry {
     #[serde(default)]
     pub stream_index: Option<usize>,
     #[serde(default)]
+    pub target_wem_ids: Vec<u32>,
+    #[serde(default)]
     pub edits: CustomAudioEditParams,
 }
 
@@ -434,6 +436,8 @@ pub(crate) struct PresetCustomAudioClip {
     #[serde(default)]
     pub stream_index: Option<usize>,
     #[serde(default)]
+    pub target_wem_ids: Vec<u32>,
+    #[serde(default)]
     pub edits: CustomAudioEditParams,
     pub audio_b64: String,
 }
@@ -583,6 +587,11 @@ pub(crate) enum WorkerEvent {
         cooked_dir: String,
         revision: u64,
         banks: Vec<BnkBankSummary>,
+    },
+    GameplaySfxCatalogReady {
+        cooked_dir: String,
+        revision: u64,
+        entries: Vec<GameplaySfxEntry>,
     },
     AudioPkgBnkResolved {
         gen: u64,

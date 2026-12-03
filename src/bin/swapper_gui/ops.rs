@@ -1519,6 +1519,7 @@ impl RLSwapperGui {
                     ext,
                     display_name: ca.display_name.clone(),
                     stream_index: ca.stream_index,
+                    target_wem_ids: ca.target_wem_ids.clone(),
                     edits: ca.edits,
                     audio_b64: base64::engine::general_purpose::STANDARD.encode(raw),
                 })
@@ -2046,13 +2047,24 @@ impl RLSwapperGui {
                     let dst_nm = format!("{}_{}.{}", sanitize_folder_label(&ca.display_name), ci + 1, ext);
                     let dst_path = lib_dir.join(&dst_nm);
                     if fs::write(&dst_path, &raw).is_ok() {
-                        match inject_custom_sound_into_bnk_with_edits(
-                            &cdir,
-                            &ca.target_bnk,
-                            &dst_path,
-                            ca.stream_index,
-                            Some(&ca.edits),
-                        ) {
+                        let res = if !ca.target_wem_ids.is_empty() {
+                            inject_custom_sound_into_bnk_wems(
+                                &cdir,
+                                &ca.target_bnk,
+                                &dst_path,
+                                &ca.target_wem_ids,
+                                Some(&ca.edits),
+                            )
+                        } else {
+                            inject_custom_sound_into_bnk_with_edits(
+                                &cdir,
+                                &ca.target_bnk,
+                                &dst_path,
+                                ca.stream_index,
+                                Some(&ca.edits),
+                            )
+                        };
+                        match res {
                             Ok(_) => {
                                 applied_recs.push(ActiveSwapRecord {
                                     target_pkg: ca.target_bnk.clone(),
@@ -2069,6 +2081,7 @@ impl RLSwapperGui {
                                     source_file: dst_path.to_string_lossy().to_string(),
                                     display_name: ca.display_name.clone(),
                                     stream_index: ca.stream_index,
+                                    target_wem_ids: ca.target_wem_ids.clone(),
                                     edits: ca.edits,
                                 });
                             }

@@ -660,6 +660,17 @@ fn classify_bnk_category(filename: &str) -> &'static str {
         "BOOST"
     } else if low.starts_with("sfx_goalexplosion_") {
         "GOAL"
+    } else if matches!(
+        low.as_str(),
+        "sfx_car_movements.bnk"
+            | "sfx_impacts.bnk"
+            | "sfx_ball.bnk"
+            | "sfx_vehicleelements.bnk"
+            | "sfx_goalevent.bnk"
+            | "sfx_car_tires.bnk"
+            | "sfx_car_burnout.bnk"
+    ) {
+        "GAMEPLAY"
     } else {
         "OTHER"
     }
@@ -744,6 +755,7 @@ pub fn scan_all_bnk_summaries(cooked_dir: &Path) -> Vec<BnkBankSummary> {
                     .strip_prefix("SFX_GoalExplosion_")
                     .unwrap_or(&filename)
                     .replace('_', " "),
+                "GAMEPLAY" => friendly_bnk_label(&filename, "GAMEPLAY"),
                 _ => friendly_bnk_label(&filename, category),
             };
             Some(BnkBankSummary {
@@ -1493,6 +1505,655 @@ pub fn mute_bnk_bank(cooked_dir: &Path, target_bnk: &str) -> Result<String, Stri
     Ok(format!("Muted {} (restorable anytime)", target_bnk))
 }
 
+// ── Wwise v150 HIRC Gameplay Event Resolver & Multi-WEM Cumulative Patcher ──
+
+#[derive(Debug, Clone)]
+pub struct GameplaySfxEntry {
+    pub id: String,
+    pub group: &'static str,
+    pub label: String,
+    pub bnk_filename: String,
+    pub wem_ids: Vec<u32>,
+    pub stream_indices: Vec<usize>,
+    pub primary_duration_secs: f32,
+    pub is_modified: bool,
+}
+
+#[inline]
+fn fnv1_32_wwise(s: &str) -> u32 {
+    let mut h: u32 = 2166136261;
+    for b in s.as_bytes() {
+        h = h.wrapping_mul(16777619) ^ (b.to_ascii_lowercase() as u32);
+    }
+    h
+}
+
+struct ParsedBnkGraph {
+    didx_order: Vec<u32>,
+    didx_map: HashMap<u32, (usize, f32, Vec<u8>)>,
+    sound_to_wem: HashMap<u32, u32>,
+    actions: HashMap<u32, (u16, u32)>,
+    events: HashMap<u32, Vec<u32>>,
+    children_map: HashMap<u32, Vec<u32>>,
+    switch_cases: HashMap<u32, Vec<(u32, Vec<u32>)>>,
+}
+
+impl ParsedBnkGraph {
+    fn from_raw(raw: &[u8]) -> Result<Self, String> {
+        let chunks = parse_bnk_chunks(raw)?;
+        let mut didx_order = Vec::new();
+        let mut didx_map = HashMap::new();
+        if let (Some((_, didx)), Some((_, data))) = (
+            chunks.iter().find(|(t, _)| t == b"DIDX"),
+            chunks.iter().find(|(t, _)| t == b"DATA"),
+        ) {
+            for (si, ent) in didx.chunks_exact(12).enumerate() {
+                let id = crate::upk_engine::read_u32_le(ent, 0);
+                let off = crate::upk_engine::read_u32_le(ent, 4) as usize;
+                let sz = crate::upk_engine::read_u32_le(ent, 8) as usize;
+                if let Some(end) = off.checked_add(sz) {
+                    if end <= data.len() {
+                        let bytes = data[off..end].to_vec();
+                        let dur = inspect_wem_header(&bytes).map(|x| x.0).unwrap_or(0.0);
+                        didx_order.push(id);
+                        didx_map.insert(id, (si, dur, bytes));
+                    }
+                }
+            }
+        }
+
+        let mut sound_to_wem = HashMap::new();
+        let mut actions = HashMap::new();
+        let mut events = HashMap::new();
+        let mut children_map = HashMap::new();
+        let mut switch_cases = HashMap::new();
+
+        if let Some((_, hirc)) = chunks.iter().find(|(t, _)| t == b"HIRC") {
+            if hirc.len() >= 4 {
+                let cnt = crate::upk_engine::read_u32_le(hirc, 0) as usize;
+                let mut ho = 4usize;
+                let mut objects: Vec<(u8, u32, &[u8])> = Vec::with_capacity(cnt.min(4096));
+                let mut node_ids: HashSet<u32> = HashSet::new();
+
+                for _ in 0..cnt {
+                    if ho + 5 > hirc.len() {
+                        break;
+                    }
+                    let typ = hirc[ho];
+                    let sz = crate::upk_engine::read_u32_le(hirc, ho + 1) as usize;
+                    let start = ho + 5;
+                    let Some(end) = start.checked_add(sz) else { break };
+                    if end > hirc.len() {
+                        break;
+                    }
+                    let body = &hirc[start..end];
+                    if body.len() >= 4 {
+                        let id = crate::upk_engine::read_u32_le(body, 0);
+                        objects.push((typ, id, body));
+                        if matches!(typ, 2 | 5 | 6 | 7 | 9) {
+                            node_ids.insert(id);
+                        }
+                        if typ == 2 && body.len() >= 17 && body[8] == 0 {
+                            let sid = crate::upk_engine::read_u32_le(body, 9);
+                            if didx_map.contains_key(&sid) {
+                                sound_to_wem.insert(id, sid);
+                            }
+                        } else if typ == 3 && body.len() >= 10 {
+                            let atype = u16::from_le_bytes([body[4], body[5]]);
+                            let id_ext = crate::upk_engine::read_u32_le(body, 6);
+                            actions.insert(id, (atype, id_ext));
+                        } else if typ == 4 && body.len() >= 5 {
+                            let n = body[4] as usize;
+                            let mut acts = Vec::with_capacity(n);
+                            for k in 0..n {
+                                let ao = 5 + k * 4;
+                                if ao + 4 <= body.len() {
+                                    acts.push(crate::upk_engine::read_u32_le(body, ao));
+                                }
+                            }
+                            events.insert(id, acts);
+                        }
+                    }
+                    ho = end;
+                }
+
+                for &(typ, id, body) in &objects {
+                    if !matches!(typ, 5 | 6 | 7 | 9) {
+                        continue;
+                    }
+                    let mut best: Vec<u32> = Vec::new();
+                    let mut best_end = 0usize;
+                    for pos in 4..body.len().saturating_sub(8) {
+                        let n = crate::upk_engine::read_u32_le(body, pos) as usize;
+                        if n >= 1 && n <= 1024 && pos + 4 + n * 4 <= body.len() {
+                            let all_valid = (0..n).all(|k| {
+                                let cid = crate::upk_engine::read_u32_le(body, pos + 4 + k * 4);
+                                cid != id && node_ids.contains(&cid)
+                            });
+                            if all_valid && n > best.len() {
+                                best = (0..n)
+                                    .map(|k| crate::upk_engine::read_u32_le(body, pos + 4 + k * 4))
+                                    .collect();
+                                best_end = pos + 4 + n * 4;
+                            }
+                        }
+                    }
+                    if !best.is_empty() {
+                        let child_set: HashSet<u32> = best.iter().copied().collect();
+                        children_map.insert(id, best);
+
+                        if typ == 6 && best_end + 4 <= body.len() {
+                            let mut cur = best_end;
+                            let n_groups = crate::upk_engine::read_u32_le(body, cur) as usize;
+                            cur += 4;
+                            if n_groups >= 1 && n_groups <= 256 {
+                                let mut parsed = Vec::with_capacity(n_groups);
+                                let mut ok = true;
+                                for _ in 0..n_groups {
+                                    if cur + 8 > body.len() {
+                                        ok = false;
+                                        break;
+                                    }
+                                    let sw_id = crate::upk_engine::read_u32_le(body, cur);
+                                    let n_it = crate::upk_engine::read_u32_le(body, cur + 4) as usize;
+                                    cur += 8;
+                                    if n_it > 128 || cur + n_it * 4 > body.len() {
+                                        ok = false;
+                                        break;
+                                    }
+                                    let items: Vec<u32> = (0..n_it)
+                                        .map(|k| crate::upk_engine::read_u32_le(body, cur + k * 4))
+                                        .collect();
+                                    if !items.iter().all(|c| child_set.contains(c)) {
+                                        ok = false;
+                                        break;
+                                    }
+                                    cur += n_it * 4;
+                                    parsed.push((sw_id, items));
+                                }
+                                if ok && !parsed.is_empty() {
+                                    switch_cases.insert(id, parsed);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            didx_order,
+            didx_map,
+            sound_to_wem,
+            actions,
+            events,
+            children_map,
+            switch_cases,
+        })
+    }
+
+    fn event_play_roots(&self, event_name: &str) -> Vec<u32> {
+        let ev_id = fnv1_32_wwise(event_name);
+        let Some(acts) = self.events.get(&ev_id) else {
+            return Vec::new();
+        };
+        acts.iter()
+            .filter_map(|aid| self.actions.get(aid))
+            .filter(|(atype, _)| (*atype & 0xFF00) == 0x0400)
+            .map(|(_, target)| *target)
+            .collect()
+    }
+
+    fn collect_wems_under(&self, roots: &[u32]) -> Vec<u32> {
+        let mut stack: Vec<u32> = roots.to_vec();
+        let mut vis: HashSet<u32> = HashSet::new();
+        let mut wset: HashSet<u32> = HashSet::new();
+        while let Some(node) = stack.pop() {
+            if !vis.insert(node) {
+                continue;
+            }
+            if let Some(&wem) = self.sound_to_wem.get(&node) {
+                wset.insert(wem);
+            }
+            if let Some(ch) = self.children_map.get(&node) {
+                for &c in ch {
+                    stack.push(c);
+                }
+            }
+        }
+        self.didx_order
+            .iter()
+            .copied()
+            .filter(|w| wset.contains(w))
+            .collect()
+    }
+
+    fn collect_wems_for_event(&self, event_name: &str) -> Vec<u32> {
+        let roots = self.event_play_roots(event_name);
+        self.collect_wems_under(&roots)
+    }
+
+    fn collect_wems_for_event_switch(
+        &self,
+        event_name: &str,
+        switch_name: &str,
+        exclude_switches: &[&str],
+    ) -> Vec<u32> {
+        let roots = self.event_play_roots(event_name);
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        let target_sw = fnv1_32_wwise(switch_name);
+        let excl_sws: HashSet<u32> = exclude_switches.iter().map(|s| fnv1_32_wwise(s)).collect();
+        let mut target_wems: HashSet<u32> = HashSet::new();
+        let mut excl_wems: HashSet<u32> = HashSet::new();
+
+        let mut stack = roots;
+        let mut vis = HashSet::new();
+        while let Some(node) = stack.pop() {
+            if !vis.insert(node) {
+                continue;
+            }
+            if let Some(cases) = self.switch_cases.get(&node) {
+                for (sid, items) in cases {
+                    if *sid == target_sw {
+                        for w in self.collect_wems_under(items) {
+                            target_wems.insert(w);
+                        }
+                    } else if excl_sws.contains(sid) {
+                        for w in self.collect_wems_under(items) {
+                            excl_wems.insert(w);
+                        }
+                    }
+                }
+            }
+            if let Some(ch) = self.children_map.get(&node) {
+                for &c in ch {
+                    stack.push(c);
+                }
+            }
+        }
+
+        self.didx_order
+            .iter()
+            .copied()
+            .filter(|w| target_wems.contains(w) && !excl_wems.contains(w))
+            .collect()
+    }
+}
+
+struct GameplaySfxSpec {
+    id: &'static str,
+    group: &'static str,
+    label: &'static str,
+    bnk_filename: &'static str,
+    event_name: &'static str,
+    switch_filter: Option<(&'static str, &'static [&'static str])>,
+}
+
+const GAMEPLAY_SFX_SPECS: &[GameplaySfxSpec] = &[
+    // CAR
+    GameplaySfxSpec { id: "car_flip_reset", group: "CAR", label: "Flip Reset", bnk_filename: "SFX_Car_Movements.bnk", event_name: "Play_Car_Movement_FlipReset", switch_filter: None },
+    GameplaySfxSpec { id: "car_jump", group: "CAR", label: "Jump", bnk_filename: "SFX_Car_Movements.bnk", event_name: "Play_Car_Movement_Jump", switch_filter: None },
+    GameplaySfxSpec { id: "car_double_jump", group: "CAR", label: "Double Jump", bnk_filename: "SFX_Car_Movements.bnk", event_name: "Play_Car_Movement_DoubleJump", switch_filter: None },
+    GameplaySfxSpec { id: "car_dodge", group: "CAR", label: "Dodge / Flip", bnk_filename: "SFX_Car_Movements.bnk", event_name: "Play_Car_Movement_Dodge", switch_filter: None },
+    GameplaySfxSpec { id: "car_supersonic_boom", group: "CAR", label: "Supersonic Boom", bnk_filename: "SFX_VehicleElements.bnk", event_name: "Play_Vehicle_SuperSonic", switch_filter: None },
+    GameplaySfxSpec { id: "car_supersonic_loop", group: "CAR", label: "Supersonic Loop", bnk_filename: "SFX_UI_Boost.bnk", event_name: "Play_Vehicle_SuperSonic_Loop", switch_filter: None },
+    GameplaySfxSpec { id: "car_inair_whoosh", group: "CAR", label: "In-Air Whoosh", bnk_filename: "SFX_VehicleElements.bnk", event_name: "Play_Car_Movement_InAirWhoosh_Loop", switch_filter: None },
+    GameplaySfxSpec { id: "car_jump_fail", group: "CAR", label: "Jump Fail (No Flip)", bnk_filename: "SFX_UI_InGame.bnk", event_name: "Play_UI_JumpFail", switch_filter: None },
+    // BALL
+    GameplaySfxSpec { id: "ball_crossbar", group: "BALL", label: "Crossbar / Post Clang", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Impact_Ball", switch_filter: Some(("Goalpost_Crossbar", &["Grass"])) },
+    GameplaySfxSpec { id: "ball_hit_car", group: "BALL", label: "Ball Hit (Car Touch)", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Impact_Ball", switch_filter: Some(("Car", &["Grass", "Goalpost_Crossbar"])) },
+    GameplaySfxSpec { id: "ball_bounce_grass", group: "BALL", label: "Ball Bounce (Grass / Wall)", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Impact_Ball", switch_filter: Some(("Grass", &[])) },
+    GameplaySfxSpec { id: "ball_flying", group: "BALL", label: "Ball Flying Loop", bnk_filename: "SFX_Ball.bnk", event_name: "Play_Ball_Flying_Loop", switch_filter: None },
+    GameplaySfxSpec { id: "ball_rolling", group: "BALL", label: "Ball Rolling Loop", bnk_filename: "SFX_Ball.bnk", event_name: "Play_Ball_Rolling_Loop", switch_filter: None },
+    // DEMO
+    GameplaySfxSpec { id: "demo_opponent", group: "DEMO", label: "Demolition (Opponent)", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Demolition_Opponent", switch_filter: None },
+    GameplaySfxSpec { id: "demo_teammate", group: "DEMO", label: "Demolition (Teammate)", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Demolition_Teammate", switch_filter: None },
+    GameplaySfxSpec { id: "demo_car_explode", group: "DEMO", label: "Car Explosion", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Impact_Car_Explode", switch_filter: None },
+    GameplaySfxSpec { id: "demo_body_impact", group: "DEMO", label: "Car Body Impact", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Impact_Body", switch_filter: None },
+    GameplaySfxSpec { id: "demo_body_slide", group: "DEMO", label: "Car Body Slide", bnk_filename: "SFX_Impacts.bnk", event_name: "Play_Body_Slide", switch_filter: None },
+    // BOOST
+    GameplaySfxSpec { id: "boost_big_pad", group: "BOOST", label: "Big Boost Pad (100)", bnk_filename: "SFX_UI_Boost.bnk", event_name: "Play_Boost_Pickup_Pill_Local", switch_filter: None },
+    GameplaySfxSpec { id: "boost_small_pad", group: "BOOST", label: "Small Boost Pad (12)", bnk_filename: "SFX_UI_Boost.bnk", event_name: "Play_Boost_Pickup_Pad_Local", switch_filter: None },
+    GameplaySfxSpec { id: "boost_nonlocal", group: "BOOST", label: "Boost Pickup (Other Player)", bnk_filename: "SFX_UI_Boost.bnk", event_name: "Play_Boost_Pickup_NonLocal", switch_filter: None },
+    GameplaySfxSpec { id: "boost_tickup", group: "BOOST", label: "Boost Tick Up", bnk_filename: "SFX_UI_Boost.bnk", event_name: "Play_Boost_Pickup_TickUp", switch_filter: None },
+    GameplaySfxSpec { id: "boost_respawn", group: "BOOST", label: "Boost Pad Respawn", bnk_filename: "SFX_UI_Boost.bnk", event_name: "Play_Boost_Pickup_Respawn_End", switch_filter: None },
+    // MATCH
+    GameplaySfxSpec { id: "match_slomo_start", group: "MATCH", label: "Goal Slow-Mo Start", bnk_filename: "SFX_GoalEvent.bnk", event_name: "Play_GoalEvent_CameraSloMo_Start", switch_filter: None },
+    GameplaySfxSpec { id: "match_slomo_end", group: "MATCH", label: "Goal Slow-Mo End", bnk_filename: "SFX_GoalEvent.bnk", event_name: "Play_GoalEvent_CameraSloMo_End", switch_filter: None },
+    GameplaySfxSpec { id: "match_slomo_swoop", group: "MATCH", label: "Goal Slow-Mo Swoop", bnk_filename: "SFX_GoalEvent.bnk", event_name: "Play_GoalEvent_CameraSloMo_SwoopOut", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_goal", group: "MATCH", label: "Goal Stat Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_Goal", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_save", group: "MATCH", label: "Save Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_Save", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_epicsave", group: "MATCH", label: "Epic Save Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_EpicSave", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_demolish", group: "MATCH", label: "Demolish Stat Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_Demolish", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_aerial", group: "MATCH", label: "Aerial Hit Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_ArielHit", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_assist", group: "MATCH", label: "Assist Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_Assist", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_win", group: "MATCH", label: "Match Win Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_GameWin", switch_filter: None },
+    GameplaySfxSpec { id: "match_stat_lose", group: "MATCH", label: "Match Lose Chime", bnk_filename: "SFX_UI_StatEvents.bnk", event_name: "Play_UI_StatEvent_GameLose", switch_filter: None },
+    GameplaySfxSpec { id: "match_cd_3", group: "MATCH", label: "Countdown 3", bnk_filename: "SFX_UI_Countdown.bnk", event_name: "Play_SFX_UI_Countdown_03", switch_filter: None },
+    GameplaySfxSpec { id: "match_cd_2", group: "MATCH", label: "Countdown 2", bnk_filename: "SFX_UI_Countdown.bnk", event_name: "Play_SFX_UI_Countdown_02", switch_filter: None },
+    GameplaySfxSpec { id: "match_cd_1", group: "MATCH", label: "Countdown 1", bnk_filename: "SFX_UI_Countdown.bnk", event_name: "Play_SFX_UI_Countdown_01", switch_filter: None },
+    GameplaySfxSpec { id: "match_cd_go", group: "MATCH", label: "Countdown GO!", bnk_filename: "SFX_UI_Countdown.bnk", event_name: "Play_SFX_UI_Countdown_Go", switch_filter: None },
+    GameplaySfxSpec { id: "match_cd_overtime", group: "MATCH", label: "Overtime Horn", bnk_filename: "SFX_UI_Countdown.bnk", event_name: "Play_SFX_UI_Countdown_Overtime", switch_filter: None },
+    GameplaySfxSpec { id: "match_cd_60s", group: "MATCH", label: "60 Seconds Left", bnk_filename: "SFX_UI_Countdown.bnk", event_name: "Play_SFX_UI_Countdown_Remaining_60sec", switch_filter: None },
+    GameplaySfxSpec { id: "match_cd_30s", group: "MATCH", label: "30 Seconds Left", bnk_filename: "SFX_UI_Countdown.bnk", event_name: "Play_SFX_UI_Countdown_Remaining_30sec", switch_filter: None },
+    // UI
+    GameplaySfxSpec { id: "ui_ballcam_on", group: "UI", label: "Ball Cam On", bnk_filename: "SFX_UI_InGame.bnk", event_name: "Play_UI_InGame_BallCam_Start", switch_filter: None },
+    GameplaySfxSpec { id: "ui_ballcam_off", group: "UI", label: "Ball Cam Off", bnk_filename: "SFX_UI_InGame.bnk", event_name: "Play_UI_InGame_BallCam_Stop", switch_filter: None },
+    GameplaySfxSpec { id: "ui_chat_msg", group: "UI", label: "Chat Message", bnk_filename: "SFX_UI_InGame.bnk", event_name: "Play_UI_Notification_ChatMessage", switch_filter: None },
+    GameplaySfxSpec { id: "ui_pause_open", group: "UI", label: "Pause Menu Open", bnk_filename: "SFX_UI_InGame.bnk", event_name: "Play_UI_InGame_PauseMenu_Open", switch_filter: None },
+    GameplaySfxSpec { id: "ui_pause_close", group: "UI", label: "Pause Menu Close", bnk_filename: "SFX_UI_InGame.bnk", event_name: "Play_UI_InGame_PauseMenu_Close", switch_filter: None },
+    GameplaySfxSpec { id: "ui_xp_levelup", group: "UI", label: "XP Level Up", bnk_filename: "SFX_UI_InGame.bnk", event_name: "Play_UI_XP_LevelUp", switch_filter: None },
+];
+
+/// Resolves Rocket League's curated gameplay SFX catalog (`Flip Reset`, `Crossbar`, `Jump`,
+/// `Double Jump`, `Dodge`, `Demo`, `Boost Pads`, `Countdown`, etc.) directly from live Wwise
+/// `.bnk` `HIRC` event & switch graphs, detecting per-sound modifications against pristine backups.
+pub fn scan_gameplay_sfx_catalog(cooked_dir: &Path) -> Vec<GameplaySfxEntry> {
+    let mut unique_bnks: Vec<&'static str> = Vec::new();
+    for spec in GAMEPLAY_SFX_SPECS {
+        if !unique_bnks.contains(&spec.bnk_filename) {
+            unique_bnks.push(spec.bnk_filename);
+        }
+    }
+
+    let parsed_banks: HashMap<&'static str, (ParsedBnkGraph, Option<ParsedBnkGraph>)> = unique_bnks
+        .into_par_iter()
+        .filter_map(|bnk_nm| {
+            let live_path = cooked_dir.join(bnk_nm);
+            let live_raw = fs::read(&live_path).ok()?;
+            let live_graph = ParsedBnkGraph::from_raw(&live_raw).ok()?;
+
+            let bak = bak_path_for(&live_path);
+            let vault = vault_backup_path(&live_path);
+            let pristine_path = if vault.is_file() {
+                Some(vault)
+            } else if bak.is_file() {
+                Some(bak)
+            } else {
+                None
+            };
+            let pristine_graph = pristine_path
+                .and_then(|p| fs::read(p).ok())
+                .and_then(|r| ParsedBnkGraph::from_raw(&r).ok());
+
+            Some((bnk_nm, (live_graph, pristine_graph)))
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(GAMEPLAY_SFX_SPECS.len());
+    for spec in GAMEPLAY_SFX_SPECS {
+        let Some((live_g, pris_opt)) = parsed_banks.get(spec.bnk_filename) else {
+            continue;
+        };
+        // Resolve WEM IDs from pristine graph if available (so even muted live banks still know their structure!)
+        let ref_g = pris_opt.as_ref().unwrap_or(live_g);
+        let wem_ids = match spec.switch_filter {
+            Some((sw, excl)) => ref_g.collect_wems_for_event_switch(spec.event_name, sw, excl),
+            None => ref_g.collect_wems_for_event(spec.event_name),
+        };
+        if wem_ids.is_empty() {
+            continue;
+        }
+        let mut stream_indices = Vec::with_capacity(wem_ids.len());
+        let mut first_dur = 0.0f32;
+        let mut is_modified = false;
+        for &wid in &wem_ids {
+            if let Some(&(si, dur, ref live_bytes)) = live_g.didx_map.get(&wid) {
+                stream_indices.push(si);
+                if first_dur <= 0.0 && dur > 0.0 {
+                    first_dur = dur;
+                }
+                if let Some(pg) = pris_opt {
+                    if let Some((_, _, ref pris_bytes)) = pg.didx_map.get(&wid) {
+                        if live_bytes != pris_bytes {
+                            is_modified = true;
+                        }
+                    } else {
+                        is_modified = true;
+                    }
+                }
+            } else if pris_opt.is_some() {
+                is_modified = true;
+            }
+        }
+        if first_dur <= 0.0 {
+            first_dur = wem_ids
+                .iter()
+                .filter_map(|wid| ref_g.didx_map.get(wid).map(|x| x.1))
+                .find(|&d| d > 0.0)
+                .unwrap_or(0.0);
+        }
+        out.push(GameplaySfxEntry {
+            id: spec.id.to_string(),
+            group: spec.group,
+            label: spec.label.to_string(),
+            bnk_filename: spec.bnk_filename.to_string(),
+            wem_ids,
+            stream_indices,
+            primary_duration_secs: first_dur,
+            is_modified,
+        });
+    }
+    out
+}
+
+fn rebuild_bnk_replacing_wems(
+    target_raw: &[u8],
+    replacements: &HashMap<u32, (Vec<u8>, Option<u32>)>,
+) -> Result<(Vec<u8>, usize), String> {
+    let target_chunks = parse_bnk_chunks(target_raw)?;
+    let mut wems = extract_bnk_wems(&target_chunks)?;
+    if wems.is_empty() {
+        return Err("Soundbank contains no audio streams to patch.".into());
+    }
+
+    let mut replaced_count = 0usize;
+    let mut hirc_updates: HashMap<u32, (u32, Option<u32>)> = HashMap::new();
+    for (id, slot) in &mut wems {
+        if let Some((new_bytes, plug_id)) = replacements.get(id) {
+            *slot = new_bytes.clone();
+            hirc_updates.insert(*id, (slot.len() as u32, *plug_id));
+            replaced_count += 1;
+        }
+    }
+    if replaced_count == 0 {
+        return Err("None of the target WEM IDs were found inside this soundbank.".into());
+    }
+
+    let mut new_didx = Vec::with_capacity(wems.len() * 12);
+    let mut new_data = Vec::new();
+    for (id, payload) in &wems {
+        while new_data.len() % 16 != 0 {
+            new_data.push(0);
+        }
+        let off = new_data.len() as u32;
+        new_data.extend_from_slice(payload);
+        new_didx.extend_from_slice(&id.to_le_bytes());
+        new_didx.extend_from_slice(&off.to_le_bytes());
+        new_didx.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    }
+
+    let mut out = Vec::with_capacity(new_data.len() + new_didx.len() + 8192);
+    for (tag, payload) in &target_chunks {
+        out.extend_from_slice(tag);
+        if tag == b"DIDX" {
+            out.extend_from_slice(&(new_didx.len() as u32).to_le_bytes());
+            out.extend_from_slice(&new_didx);
+        } else if tag == b"DATA" {
+            out.extend_from_slice(&(new_data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&new_data);
+        } else if tag == b"HIRC" {
+            let patched = patch_hirc_for_replaced_wems(payload, &hirc_updates);
+            out.extend_from_slice(&(patched.len() as u32).to_le_bytes());
+            out.extend_from_slice(&patched);
+        } else {
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(payload);
+        }
+    }
+
+    parse_bnk_chunks(&out)?;
+    Ok((out, replaced_count))
+}
+
+fn read_live_or_pristine_playable_bnk(cooked_dir: &Path, target_bnk: &str) -> Result<Vec<u8>, String> {
+    let target_live = cooked_dir.join(target_bnk);
+    if target_live.is_file() {
+        let live_bytes = fs::read(&target_live).map_err(|e| e.to_string())?;
+        if parse_bnk_chunks(&live_bytes)
+            .ok()
+            .and_then(|c| extract_bnk_wems(&c).ok())
+            .is_some()
+        {
+            return Ok(live_bytes);
+        }
+    }
+    read_pristine_bnk_or_live(cooked_dir, target_bnk)
+}
+
+/// Cumulatively injects a user's custom audio file (with optional trim/gain/fade edits) into a specific
+/// set of Wwise `target_wem_ids` inside `target_bnk`, preserving all other custom-edited sounds in the same bank.
+pub fn inject_custom_sound_into_bnk_wems(
+    cooked_dir: &Path,
+    target_bnk: &str,
+    custom_audio_path: &Path,
+    target_wem_ids: &[u32],
+    edits: Option<&CustomAudioEditParams>,
+) -> Result<String, String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
+    if target_wem_ids.is_empty() {
+        return Err("No target audio clips selected.".into());
+    }
+    let (mut pcm, mut raw_wem_opt) = decode_user_audio_file(custom_audio_path)?;
+    if let Some(e) = edits {
+        if !e.is_identity(pcm.duration_secs) {
+            pcm = process_pcm_with_edits(&pcm, e);
+            raw_wem_opt = None;
+        }
+    }
+    let dur = pcm.duration_secs;
+    let custom_wem = raw_wem_opt.unwrap_or_else(|| encode_pcm_to_wwise_wem(&pcm));
+    let plug_id = detect_wem_hirc_plugin_id(&custom_wem).or(Some(0x0001_0001));
+
+    let target_raw = read_live_or_pristine_playable_bnk(cooked_dir, target_bnk)?;
+    let mut repl = HashMap::with_capacity(target_wem_ids.len());
+    for &wid in target_wem_ids {
+        repl.insert(wid, (custom_wem.clone(), plug_id));
+    }
+    let (out, replaced_count) = rebuild_bnk_replacing_wems(&target_raw, &repl)?;
+
+    let target_live = cooked_dir.join(target_bnk);
+    ensure_pristine_before_swap(&target_live)?;
+    fs::write(&target_live, &out).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+    let fname = custom_audio_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("custom sound");
+    Ok(format!(
+        "Injected '{}' ({}) into {} ({} variation{})",
+        fname,
+        format_duration_short(dur),
+        target_bnk,
+        replaced_count,
+        if replaced_count == 1 { "" } else { "s" }
+    ))
+}
+
+/// Silences only `target_wem_ids` inside `target_bnk` by replacing them with a tiny 0.05s silent PCM WEM,
+/// keeping all other sounds in the same bank working normally.
+pub fn mute_bnk_wems(
+    cooked_dir: &Path,
+    target_bnk: &str,
+    target_wem_ids: &[u32],
+) -> Result<String, String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
+    if target_wem_ids.is_empty() {
+        return Err("No target clips specified to mute.".into());
+    }
+    let silent_pcm = DecodedPcmAudio {
+        sample_rate: 48_000,
+        channels: 1,
+        samples_i16: vec![0i16; 2400], // 0.05s silence
+        duration_secs: 0.05,
+    };
+    let silent_wem = encode_pcm_to_wwise_wem(&silent_pcm);
+    let target_raw = read_live_or_pristine_playable_bnk(cooked_dir, target_bnk)?;
+    let mut repl = HashMap::with_capacity(target_wem_ids.len());
+    for &wid in target_wem_ids {
+        repl.insert(wid, (silent_wem.clone(), Some(0x0001_0001)));
+    }
+    let (out, replaced_count) = rebuild_bnk_replacing_wems(&target_raw, &repl)?;
+
+    let target_live = cooked_dir.join(target_bnk);
+    ensure_pristine_before_swap(&target_live)?;
+    fs::write(&target_live, &out).map_err(|e| format!("Failed muting clips in {}: {e}", target_bnk))?;
+    Ok(format!(
+        "Muted {} clip{} in {} (other sounds untouched)",
+        replaced_count,
+        if replaced_count == 1 { "" } else { "s" },
+        target_bnk
+    ))
+}
+
+/// Restores only `target_wem_ids` in `target_bnk` back to their pristine `.bak`/vault audio while leaving
+/// other custom-replaced sounds in the same bank intact. Returns `(status_message, bank_fully_restored)`.
+pub fn restore_bnk_wems_from_pristine(
+    cooked_dir: &Path,
+    target_bnk: &str,
+    target_wem_ids: &[u32],
+) -> Result<(String, bool), String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
+    if target_wem_ids.is_empty() {
+        return Err("No target clips specified to restore.".into());
+    }
+    let target_live = cooked_dir.join(target_bnk);
+    let pris_raw = read_pristine_bnk_or_live(cooked_dir, target_bnk)?;
+    let pris_chunks = parse_bnk_chunks(&pris_raw)?;
+    let pris_wems = extract_bnk_wems(&pris_chunks)?;
+    let pris_map: HashMap<u32, Vec<u8>> = pris_wems.iter().cloned().collect();
+
+    let live_raw = read_live_or_pristine_playable_bnk(cooked_dir, target_bnk)?;
+    let want_set: HashSet<u32> = target_wem_ids.iter().copied().collect();
+    let mut repl = HashMap::with_capacity(want_set.len());
+    for wid in want_set {
+        let orig = pris_map
+            .get(&wid)
+            .ok_or_else(|| format!("WEM 0x{:08X} missing in pristine {}", wid, target_bnk))?;
+        repl.insert(wid, (orig.clone(), detect_wem_hirc_plugin_id(orig)));
+    }
+
+    let (rebuilt, restored_cnt) = rebuild_bnk_replacing_wems(&live_raw, &repl)?;
+    let rebuilt_wems = extract_bnk_wems(&parse_bnk_chunks(&rebuilt)?)?;
+    let all_vanilla = rebuilt_wems.len() == pris_wems.len()
+        && rebuilt_wems
+            .iter()
+            .zip(pris_wems.iter())
+            .all(|((id_a, ba), (id_b, bb))| id_a == id_b && ba == bb);
+
+    if all_vanilla {
+        if !crate::upk_engine::restore_single_package(&target_live) {
+            fs::write(&target_live, &pris_raw).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+        }
+        Ok((
+            format!("Restored {} completely to original vanilla audio", target_bnk),
+            true,
+        ))
+    } else {
+        fs::write(&target_live, &rebuilt).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+        Ok((
+            format!(
+                "Restored {} variation{} in {} (other edits preserved)",
+                restored_cnt,
+                if restored_cnt == 1 { "" } else { "s" },
+                target_bnk
+            ),
+            false,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod bnk_tests {
     use super::*;
@@ -1900,5 +2561,110 @@ mod bnk_tests {
         // Trailing fade sample must attenuate smoothly toward 0
         assert!(edited.samples_i16[999] < 50 && edited.samples_i16[999] >= 0);
         assert!(CustomAudioEditParams::default().is_identity(2.0));
+    }
+
+    #[test]
+    fn cumulative_multi_wem_inject_mute_and_partial_restore() {
+        let tmp = std::env::temp_dir().join("rl_test_cumulative_multi_wem");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let make_pcm_wav_and_wem = |val: i16, n: usize| -> (Vec<u8>, Vec<u8>) {
+            let pcm = DecodedPcmAudio {
+                sample_rate: 48_000,
+                channels: 1,
+                samples_i16: vec![val; n],
+                duration_secs: n as f32 / 48_000.0,
+            };
+            (build_playable_stereo_wav(&pcm), encode_pcm_to_wwise_wem(&pcm))
+        };
+
+        let (_, w1) = make_pcm_wav_and_wem(1000, 480);
+        let (_, w2) = make_pcm_wav_and_wem(2000, 480);
+        let (_, w3) = make_pcm_wav_and_wem(3000, 480);
+        let raw_bnk = make_synthetic_bnk(0x9988_7766, &[(101, &w1), (102, &w2), (103, &w3)]);
+        let bnk_path = tmp.join("SFX_Car_Movements.bnk");
+        fs::write(&bnk_path, &raw_bnk).unwrap();
+
+        let (wav_a, _) = make_pcm_wav_and_wem(11_111, 240);
+        let (wav_b, _) = make_pcm_wav_and_wem(22_222, 360);
+        let p_a = tmp.join("a.wav");
+        let p_b = tmp.join("b.wav");
+        fs::write(&p_a, &wav_a).unwrap();
+        fs::write(&p_b, &wav_b).unwrap();
+
+        // 1. Inject a.wav into WEM 101, then b.wav into WEM 102 cumulatively
+        inject_custom_sound_into_bnk_wems(&tmp, "SFX_Car_Movements.bnk", &p_a, &[101], None).unwrap();
+        inject_custom_sound_into_bnk_wems(&tmp, "SFX_Car_Movements.bnk", &p_b, &[102], None).unwrap();
+
+        let after_inj = fs::read(&bnk_path).unwrap();
+        let wems_after = extract_bnk_wems(&parse_bnk_chunks(&after_inj).unwrap()).unwrap();
+        assert_ne!(wems_after[0].1, w1);
+        assert_ne!(wems_after[1].1, w2);
+        assert_eq!(wems_after[2].1, w3, "Untouched WEM 103 must remain vanilla");
+
+        // Verify distinct samples decoded from WEM 101 & WEM 102
+        assert_eq!(decode_wem_bytes_to_pcm(&wems_after[0].1).unwrap().samples_i16[0], 11_111);
+        assert_eq!(decode_wem_bytes_to_pcm(&wems_after[1].1).unwrap().samples_i16[0], 22_222);
+
+        // 2. Mute WEM 103
+        mute_bnk_wems(&tmp, "SFX_Car_Movements.bnk", &[103]).unwrap();
+        let wems_muted = extract_bnk_wems(&parse_bnk_chunks(&fs::read(&bnk_path).unwrap()).unwrap()).unwrap();
+        assert!(decode_wem_bytes_to_pcm(&wems_muted[2].1).unwrap().samples_i16.iter().all(|&s| s == 0));
+
+        // 3. Partial restore of WEM 101 preserves WEM 102 custom sound & WEM 103 mute
+        let (_, fully_restored) = restore_bnk_wems_from_pristine(&tmp, "SFX_Car_Movements.bnk", &[101]).unwrap();
+        assert!(!fully_restored);
+        let wems_part = extract_bnk_wems(&parse_bnk_chunks(&fs::read(&bnk_path).unwrap()).unwrap()).unwrap();
+        assert_eq!(wems_part[0].1, w1, "WEM 101 must restore to vanilla");
+        assert_eq!(decode_wem_bytes_to_pcm(&wems_part[1].1).unwrap().samples_i16[0], 22_222, "WEM 102 must remain custom");
+
+        // 4. Restore remaining modified WEMs (102, 103) -> full bank restore & removes .bak
+        let (_, fully_restored_2) = restore_bnk_wems_from_pristine(&tmp, "SFX_Car_Movements.bnk", &[102, 103]).unwrap();
+        assert!(fully_restored_2);
+        assert_eq!(fs::read(&bnk_path).unwrap(), raw_bnk);
+        assert!(!bak_path_for(&bnk_path).exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn live_rl_gameplay_sfx_resolves_flip_reset_jump_and_crossbar_if_installed() {
+        let Some(inst) = crate::upk_engine::discover_rl_installations().into_iter().next() else {
+            return;
+        };
+        let cooked = inst.cooked_dir;
+        let entries = scan_gameplay_sfx_catalog(&cooked);
+        assert!(!entries.is_empty(), "Expected gameplay SFX entries when RL is installed");
+
+        let flip_reset = entries.iter().find(|e| e.id == "car_flip_reset").expect("Flip Reset must resolve");
+        assert_eq!(flip_reset.wem_ids.len(), 2, "Flip Reset must resolve to 2 WEMs");
+
+        let jump = entries.iter().find(|e| e.id == "car_jump").expect("Jump must resolve");
+        assert_eq!(jump.wem_ids.len(), 8);
+
+        let double_jump = entries.iter().find(|e| e.id == "car_double_jump").expect("Double Jump must resolve");
+        assert_eq!(double_jump.wem_ids.len(), 8);
+
+        let dodge = entries.iter().find(|e| e.id == "car_dodge").expect("Dodge must resolve");
+        assert_eq!(dodge.wem_ids.len(), 8);
+
+        let crossbar = entries.iter().find(|e| e.id == "ball_crossbar").expect("Crossbar must resolve");
+        assert_eq!(crossbar.wem_ids.len(), 18, "Pure Crossbar / Post clang must isolate 18 WEMs");
+
+        let grass = entries.iter().find(|e| e.id == "ball_bounce_grass").expect("Ball bounce grass must resolve");
+        assert!(
+            crossbar.wem_ids.iter().all(|w| !grass.wem_ids.contains(w)),
+            "Crossbar WEMs must not overlap generic Grass ball bounces"
+        );
+
+        let ball_car = entries.iter().find(|e| e.id == "ball_hit_car").expect("Ball hit car must resolve");
+        assert_eq!(ball_car.wem_ids.len(), 44);
+
+        let demo = entries.iter().find(|e| e.id == "demo_opponent").expect("Demo opponent must resolve");
+        assert_eq!(demo.wem_ids.len(), 1);
+
+        let boost_big = entries.iter().find(|e| e.id == "boost_big_pad").expect("Big Boost Pad must resolve");
+        assert_eq!(boost_big.wem_ids.len(), 1);
     }
 }

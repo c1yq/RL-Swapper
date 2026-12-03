@@ -170,6 +170,25 @@ impl RLSwapperGui {
         });
     }
 
+    fn ensure_gameplay_sfx_cached(&mut self) {
+        let want_key = (self.cooked_dir.clone(), self.swaps_revision);
+        if self.gameplay_sfx_cache_key == want_key || self.gameplay_sfx_scanning || !self.cooked_dir_exists {
+            return;
+        }
+        let cdir = PathBuf::from(&self.cooked_dir);
+        self.gameplay_sfx_scanning = true;
+        let rev = self.swaps_revision;
+        let dir_str = self.cooked_dir.clone();
+        self.spawn_op_with_repaint(move |tx| {
+            let entries = scan_gameplay_sfx_catalog(&cdir);
+            let _ = tx.send(WorkerEvent::GameplaySfxCatalogReady {
+                cooked_dir: dir_str,
+                revision: rev,
+                entries,
+            });
+        });
+    }
+
     fn ensure_saved_custom_audio_cached(&mut self) {
         if self
             .saved_custom_audio_at
@@ -311,7 +330,7 @@ impl RLSwapperGui {
     fn render_custom_audio_mode(
         &mut self,
         ui: &mut egui::Ui,
-        cat_slots: &[(&str, &str, u8); 6],
+        cat_slots: &[(&str, &str, u8)],
     ) {
         self.ensure_saved_custom_audio_cached();
         let t_q = self.audio_target_search.trim().to_ascii_lowercase();
@@ -330,7 +349,8 @@ impl RLSwapperGui {
                             2 => b.category == "GOAL",
                             3 => b.category == "ANNOUNCER",
                             4 => b.category == "CROWD_UI",
-                            _ => matches!(b.category, "BOOST" | "GOAL" | "ANNOUNCER" | "CROWD_UI"),
+                            5 => b.category == "GAMEPLAY",
+                            _ => matches!(b.category, "BOOST" | "GOAL" | "ANNOUNCER" | "CROWD_UI" | "GAMEPLAY"),
                         }
                         && (t_q.is_empty()
                             || b.label.to_ascii_lowercase().contains(&t_q)
@@ -415,6 +435,7 @@ impl RLSwapperGui {
                                         source_file: custom_p.to_string_lossy().to_string(),
                                         display_name: custom_lbl,
                                         stream_index: stream_idx,
+                                        target_wem_ids: Vec::new(),
                                         edits: edits_cl,
                                     });
                                     let _ = tx.send(WorkerEvent::OperationDone {
@@ -461,7 +482,7 @@ impl RLSwapperGui {
                     let sel = self.audio_cat_idx == idx;
                     let col = if sel {
                         MINT
-                    } else if idx == 5 {
+                    } else if idx + 1 == cat_slots.len() {
                         LEMON
                     } else {
                         TEXT_SECONDARY
@@ -704,6 +725,7 @@ impl RLSwapperGui {
                             (2, "Goals"),
                             (3, "Announcers"),
                             (4, "Crowd & UI"),
+                            (5, "Gameplay"),
                         ] {
                             if segmented_btn(hui, self.audio_custom_filter_cat == fid, flbl) {
                                 self.audio_custom_filter_cat = fid;
@@ -713,7 +735,7 @@ impl RLSwapperGui {
                         }
                     });
                     ui.add_space(4.0);
-                    search_line(ui, &mut self.audio_target_search, "Search boost, goal, announcer, UI...");
+                    search_line(ui, &mut self.audio_target_search, "Search boost, goal, announcer, gameplay, UI...");
                     ui.add_space(6.0);
                     let list_h = (ah - 108.0).max(160.0);
                     list_frame().show(ui, |lui| {
@@ -790,13 +812,564 @@ impl RLSwapperGui {
         });
     }
 
+    fn render_gameplay_sfx_mode(
+        &mut self,
+        ui: &mut egui::Ui,
+        cat_slots: &[(&str, &str, u8)],
+    ) {
+        self.ensure_gameplay_sfx_cached();
+        self.ensure_saved_custom_audio_cached();
+
+        let q = self.gameplay_sfx_search.trim().to_ascii_lowercase();
+        let gf = self.gameplay_sfx_group_filter;
+        let want_group = match gf {
+            1 => Some("CAR"),
+            2 => Some("BALL"),
+            3 => Some("DEMO"),
+            4 => Some("BOOST"),
+            5 => Some("MATCH"),
+            6 => Some("UI"),
+            _ => None,
+        };
+        let filtered: Vec<usize> = self
+            .gameplay_sfx_cache
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                want_group.map_or(true, |g| e.group == g)
+                    && (q.is_empty()
+                        || e.label.to_ascii_lowercase().contains(&q)
+                        || e.bnk_filename.to_ascii_lowercase().contains(&q)
+                        || e.group.to_ascii_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        if self.gameplay_sfx_selected_idx >= filtered.len() {
+            self.gameplay_sfx_selected_idx = 0;
+            self.gameplay_sfx_selected_var_idx = None;
+        }
+        let sel_entry = filtered
+            .get(self.gameplay_sfx_selected_idx)
+            .and_then(|&ri| self.gameplay_sfx_cache.get(ri))
+            .cloned();
+        if let Some(ref entry) = sel_entry {
+            if self
+                .gameplay_sfx_selected_var_idx
+                .map_or(false, |vi| vi >= entry.wem_ids.len())
+            {
+                self.gameplay_sfx_selected_var_idx = None;
+            }
+        } else {
+            self.gameplay_sfx_selected_var_idx = None;
+        }
+
+        // Top Header Bar
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("AUDIO SWAPPER // GAMEPLAY SFX")
+                    .font(FontId::monospace(16.0))
+                    .color(TEXT_PRIMARY)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            let sub = if self.gameplay_sfx_scanning {
+                "INDEXING GAMEPLAY WWISE EVENTS..."
+            } else {
+                "FLIP RESET · CROSSBAR · JUMP · DODGE · DEMO · BOOST PADS · COUNTDOWN"
+            };
+            ui.label(RichText::new(sub).font(FontId::monospace(9.2)).color(TEXT_MUTED));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                let can_act = !self.is_busy && !self.rl_running && sel_entry.is_some();
+                let can_inj = can_act && self.audio_custom_path.is_some();
+                let inj_lbl = if let Some(vi) = self.gameplay_sfx_selected_var_idx {
+                    format!("Inject Var #{}", vi + 1)
+                } else {
+                    "Inject Sound".into()
+                };
+                if white_cta_button(rui, can_inj, &inj_lbl, 124.0) {
+                    if let (Some(custom_p), Some(entry)) = (self.audio_custom_path.clone(), sel_entry.clone()) {
+                        let wems: Vec<u32> = if let Some(vi) = self.gameplay_sfx_selected_var_idx {
+                            entry.wem_ids.get(vi).copied().into_iter().collect()
+                        } else {
+                            entry.wem_ids.clone()
+                        };
+                        if !wems.is_empty() {
+                            self.stop_audio_preview();
+                            self.is_busy = true;
+                            let cdir = PathBuf::from(&self.cooked_dir);
+                            let custom_lbl = self.audio_custom_label.clone();
+                            let edits_cl = self.audio_custom_edits;
+                            self.spawn_op_with_repaint(move |tx| {
+                                match inject_custom_sound_into_bnk_wems(
+                                    &cdir,
+                                    &entry.bnk_filename,
+                                    &custom_p,
+                                    &wems,
+                                    Some(&edits_cl),
+                                ) {
+                                    Ok(msg) => {
+                                        let rec = ActiveSwapRecord {
+                                            target_pkg: entry.bnk_filename.clone(),
+                                            donor_desc: format!("Custom: {}", custom_lbl),
+                                            target_desc: format!("Gameplay: {}", entry.label),
+                                            kind: "AUDIO".into(),
+                                            slot: "GAMEPLAY".into(),
+                                            ..Default::default()
+                                        };
+                                        let mut sd = StudioStateDelta::default();
+                                        sd.custom_audio_add.push(ActiveCustomAudioEntry {
+                                            target_bnk: entry.bnk_filename,
+                                            target_desc: format!("Gameplay: {}", entry.label),
+                                            category: "GAMEPLAY".into(),
+                                            source_file: custom_p.to_string_lossy().to_string(),
+                                            display_name: custom_lbl,
+                                            stream_index: None,
+                                            target_wem_ids: wems,
+                                            edits: edits_cl,
+                                        });
+                                        let _ = tx.send(WorkerEvent::OperationDone {
+                                            success: true,
+                                            message: msg,
+                                            swapped_pkgs: vec![rec],
+                                            cleared_pkgs: vec![],
+                                            studio_delta: Some(sd),
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(WorkerEvent::OperationDone {
+                                            success: false,
+                                            message: e,
+                                            swapped_pkgs: vec![],
+                                            cleared_pkgs: vec![],
+                                            studio_delta: None,
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                if rui
+                    .add_enabled(can_act, pill_button("Mute Sound", LEMON))
+                    .on_hover_text("Silence this gameplay event without muting unrelated sounds in the bank")
+                    .clicked()
+                {
+                    if let Some(entry) = sel_entry.clone() {
+                        self.stop_audio_preview();
+                        self.is_busy = true;
+                        let cdir = PathBuf::from(&self.cooked_dir);
+                        let wems = entry.wem_ids.clone();
+                        self.spawn_op_with_repaint(move |tx| match mute_bnk_wems(&cdir, &entry.bnk_filename, &wems) {
+                            Ok(msg) => {
+                                let rec = ActiveSwapRecord {
+                                    target_pkg: entry.bnk_filename.clone(),
+                                    donor_desc: format!("Muted: {}", entry.label),
+                                    target_desc: format!("Gameplay: {}", entry.label),
+                                    kind: "AUDIO".into(),
+                                    slot: "GAMEPLAY".into(),
+                                    ..Default::default()
+                                };
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: true,
+                                    message: msg,
+                                    swapped_pkgs: vec![rec],
+                                    cleared_pkgs: vec![],
+                                    studio_delta: None,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: false,
+                                    message: e,
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: vec![],
+                                    studio_delta: None,
+                                });
+                            }
+                        });
+                    }
+                }
+                if let Some(ref entry) = sel_entry {
+                    if entry.is_modified
+                        && rui
+                            .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Sound", CORAL))
+                            .on_hover_text("Restore only this gameplay sound while preserving other edited sounds in the bank")
+                            .clicked()
+                    {
+                        self.stop_audio_preview();
+                        let bnk_f = entry.bnk_filename.clone();
+                        let wems = entry.wem_ids.clone();
+                        self.state.active_studio.custom_audio.retain(|ca| {
+                            !(ca.target_bnk.eq_ignore_ascii_case(&bnk_f) && ca.target_wem_ids == wems)
+                        });
+                        self.save_state();
+                        self.is_busy = true;
+                        let cdir = PathBuf::from(&self.cooked_dir);
+                        self.spawn_op_with_repaint(move |tx| match restore_bnk_wems_from_pristine(&cdir, &bnk_f, &wems) {
+                            Ok((msg, full_bank_restored)) => {
+                                let cleared = if full_bank_restored { vec![bnk_f] } else { vec![] };
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: true,
+                                    message: msg,
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: cleared,
+                                    studio_delta: None,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: false,
+                                    message: e,
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: vec![],
+                                    studio_delta: None,
+                                });
+                            }
+                        });
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        surface_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                for (idx, &(lbl, _, _)) in cat_slots.iter().enumerate() {
+                    let sel = self.audio_cat_idx == idx;
+                    let col = if sel {
+                        MINT
+                    } else if idx + 1 == cat_slots.len() {
+                        LEMON
+                    } else {
+                        TEXT_SECONDARY
+                    };
+                    if ui.add(pill_button(lbl, col)).clicked() {
+                        self.audio_cat_idx = idx;
+                        self.audio_donor_idx = 0;
+                        self.audio_target_idx = 0;
+                        self.audio_selected_stream_idx = None;
+                        self.audio_donor_search.clear();
+                        self.audio_target_search.clear();
+                    }
+                }
+                if self.audio_player.playing_key.is_some() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        if rui.add(pill_button("■ Stop Audio", CORAL)).clicked() {
+                            self.stop_audio_preview();
+                        }
+                    });
+                }
+            });
+            ui.add_space(8.0);
+
+            let mut next_event_idx: Option<usize> = None;
+            let mut play_req: Option<(String, usize)> = None;
+            let mut pick_custom = false;
+            let mut pick_saved: Option<PathBuf> = None;
+            let mut play_custom = false;
+            let mut open_cutter = false;
+            let mut restore_full_bank: Option<String> = None;
+            let playing_key = self.audio_player.playing_key.clone();
+            let loading_key = self.audio_loading_preview_key.clone();
+            let ah = ui.available_height().max(260.0);
+
+            ui.columns(2, |cols| {
+                // LEFT COLUMN: Gameplay SFX Event List
+                cols[0].vertical(|ui| {
+                    ui.horizontal_wrapped(|hui| {
+                        for (fid, flbl) in [
+                            (0usize, "All"),
+                            (1, "Car"),
+                            (2, "Ball"),
+                            (3, "Demo"),
+                            (4, "Boost"),
+                            (5, "Match"),
+                            (6, "UI"),
+                        ] {
+                            if segmented_btn(hui, self.gameplay_sfx_group_filter == fid, flbl) {
+                                self.gameplay_sfx_group_filter = fid;
+                                self.gameplay_sfx_selected_idx = 0;
+                                self.gameplay_sfx_selected_var_idx = None;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    search_line(ui, &mut self.gameplay_sfx_search, "Search Flip Reset, Crossbar, Jump, Demo...");
+                    ui.add_space(6.0);
+                    let list_h = (ah - 64.0).max(170.0);
+                    list_frame().show(ui, |lui| {
+                        if filtered.is_empty() {
+                            let (t_msg, sub_msg) = if self.gameplay_sfx_scanning {
+                                ("Scanning Gameplay Banks...", "Resolving Wwise Flip Reset / Crossbar / Jump events...")
+                            } else {
+                                ("No Matching Events", "Clear search or pick another group")
+                            };
+                            lui.set_min_size(Vec2::new(lui.available_width(), list_h));
+                            paint_empty_preview(lui, Vec2::new(lui.available_width(), list_h), t_msg, sub_msg);
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("gameplay_sfx_list_scroll")
+                                .auto_shrink([false, false])
+                                .max_height(list_h)
+                                .show_rows(lui, 32.0, filtered.len(), |sui, range| {
+                                    for pos in range {
+                                        let ri = filtered[pos];
+                                        let Some(entry) = self.gameplay_sfx_cache.get(ri) else {
+                                            continue;
+                                        };
+                                        let first_si = entry.stream_indices.first().copied().unwrap_or(0);
+                                        let k = format!("{}#{}", entry.bnk_filename.to_ascii_lowercase(), first_si);
+                                        let dur_str = format_duration_short(entry.primary_duration_secs);
+                                        let badge = if entry.wem_ids.len() > 1 {
+                                            format!("{}x · {}", entry.wem_ids.len(), dur_str)
+                                        } else {
+                                            dur_str
+                                        };
+                                        let title = format!("[{}] {}", entry.group, entry.label);
+                                        match audio_picker_row(
+                                            sui,
+                                            self.gameplay_sfx_selected_idx == pos,
+                                            30.0,
+                                            &title,
+                                            Some(&badge),
+                                            entry.is_modified,
+                                            !entry.stream_indices.is_empty(),
+                                            playing_key.as_deref() == Some(k.as_str()),
+                                            loading_key.as_deref() == Some(k.as_str()),
+                                        ) {
+                                            AudioRowAction::Select => next_event_idx = Some(pos),
+                                            AudioRowAction::TogglePlay => {
+                                                if let Some(&si) = entry.stream_indices.first() {
+                                                    play_req = Some((entry.bnk_filename.clone(), si));
+                                                }
+                                            }
+                                            AudioRowAction::None => {}
+                                        }
+                                    }
+                                });
+                        }
+                    });
+                });
+
+                // RIGHT COLUMN: Custom Sound Loader + Target Variations Inspector
+                cols[1].vertical(|ui| {
+                    well_frame().show(ui, |wui| {
+                        wui.set_min_width(wui.available_width());
+                        wui.label(
+                            RichText::new("1 // YOUR CUSTOM SOUND  (.WAV · .MP3 · .OGG · .FLAC · .WEM)")
+                                .font(FontId::monospace(10.0))
+                                .color(MINT),
+                        );
+                        wui.add_space(5.0);
+                        wui.horizontal_wrapped(|hui| {
+                            if hui
+                                .add_enabled(!self.is_busy, pill_button("Choose File...", TEXT_PRIMARY))
+                                .clicked()
+                            {
+                                pick_custom = true;
+                            }
+                            if !self.saved_custom_audio_cache.is_empty() {
+                                egui::ComboBox::from_id_salt("gameplay_saved_audio_dd")
+                                    .selected_text(RichText::new("Saved Sounds").color(TEXT_SECONDARY))
+                                    .width(128.0)
+                                    .show_ui(hui, |dui| {
+                                        for (nm, p) in &self.saved_custom_audio_cache {
+                                            if dui.selectable_label(false, nm).clicked() {
+                                                pick_saved = Some(p.clone());
+                                            }
+                                        }
+                                    });
+                            }
+                            let is_p = playing_key.as_deref() == Some("__custom_user_audio__");
+                            if self.audio_custom_wav.is_some()
+                                && hui
+                                    .add(pill_button(
+                                        if is_p { "■ Stop" } else { "▶ Play" },
+                                        if is_p { CORAL } else { MINT },
+                                    ))
+                                    .clicked()
+                            {
+                                play_custom = true;
+                            }
+                            if self.audio_custom_pcm.is_some()
+                                && hui
+                                    .add(pill_button("Cut Audio", LEMON))
+                                    .on_hover_text("Open dual-handle waveform trimmer")
+                                    .clicked()
+                            {
+                                open_cutter = true;
+                            }
+                        });
+                        wui.add_space(5.0);
+                        if !self.audio_custom_label.is_empty() {
+                            let cut_tag = self
+                                .audio_custom_pcm
+                                .as_ref()
+                                .filter(|p| !self.audio_custom_edits.is_identity(p.duration_secs.max(0.05)))
+                                .map(|_| {
+                                    format!(
+                                        " · Cut {:.2}s–{:.2}s",
+                                        self.audio_custom_edits.trim_start_secs,
+                                        self.audio_custom_edits.trim_end_secs
+                                    )
+                                })
+                                .unwrap_or_default();
+                            wui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "Loaded: {} ({}{})",
+                                        self.audio_custom_label,
+                                        format_duration_short(self.audio_custom_duration),
+                                        cut_tag
+                                    ))
+                                    .font(FontId::monospace(10.0))
+                                    .color(TEXT_SECONDARY),
+                                )
+                                .wrap(),
+                            );
+                        } else {
+                            wui.add(
+                                egui::Label::new(
+                                    RichText::new("Pick any audio file — the dual-handle trimmer opens automatically, then click Inject Sound.")
+                                        .font(FontId::monospace(9.6))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    well_frame().show(ui, |wui| {
+                        wui.set_min_width(wui.available_width());
+                        if let Some(ref entry) = sel_entry {
+                            wui.horizontal_wrapped(|hui| {
+                                hui.label(
+                                    RichText::new(format!("2 // {}  ({})", entry.label.to_ascii_uppercase(), entry.bnk_filename))
+                                        .font(FontId::monospace(10.0))
+                                        .color(TEXT_PRIMARY)
+                                        .strong(),
+                                );
+                                if self.is_pkg_swapped(&entry.bnk_filename) {
+                                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                                        if rui
+                                            .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Full Bank", CORAL))
+                                            .clicked()
+                                        {
+                                            restore_full_bank = Some(entry.bnk_filename.clone());
+                                        }
+                                    });
+                                }
+                            });
+                            wui.add_space(5.0);
+                            if wui
+                                .add(pill_button(
+                                    &format!("Replace All {} Variation(s)", entry.wem_ids.len()),
+                                    if self.gameplay_sfx_selected_var_idx.is_none() {
+                                        MINT
+                                    } else {
+                                        TEXT_PRIMARY
+                                    },
+                                ))
+                                .clicked()
+                            {
+                                self.gameplay_sfx_selected_var_idx = None;
+                            }
+                            wui.add_space(4.0);
+                            let bank_sum = self
+                                .audio_bnk_cache
+                                .iter()
+                                .find(|b| b.filename.eq_ignore_ascii_case(&entry.bnk_filename));
+                            let var_h = (ah - 200.0).max(110.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("gameplay_sfx_vars_scroll")
+                                .auto_shrink([false, false])
+                                .max_height(var_h)
+                                .show(wui, |sui| {
+                                    for (vi, &wid) in entry.wem_ids.iter().enumerate() {
+                                        let si = entry.stream_indices.get(vi).copied().unwrap_or(0);
+                                        let k = format!("{}#{}", entry.bnk_filename.to_ascii_lowercase(), si);
+                                        let is_p = playing_key.as_deref() == Some(k.as_str());
+                                        let is_l = loading_key.as_deref() == Some(k.as_str());
+                                        let dur_s = bank_sum
+                                            .and_then(|b| b.streams.get(si))
+                                            .map(|st| format_duration_short(st.duration_secs))
+                                            .unwrap_or_else(|| format_duration_short(entry.primary_duration_secs));
+                                        let lbl = format!("Variation #{}  ({})", vi + 1, dur_s);
+                                        let badge_id = format!("0x{:08X}", wid);
+                                        match audio_picker_row(
+                                            sui,
+                                            self.gameplay_sfx_selected_var_idx == Some(vi),
+                                            25.0,
+                                            &lbl,
+                                            Some(&badge_id),
+                                            false,
+                                            true,
+                                            is_p,
+                                            is_l,
+                                        ) {
+                                            AudioRowAction::Select => {
+                                                self.gameplay_sfx_selected_var_idx = Some(vi);
+                                            }
+                                            AudioRowAction::TogglePlay => {
+                                                play_req = Some((entry.bnk_filename.clone(), si));
+                                            }
+                                            AudioRowAction::None => {}
+                                        }
+                                    }
+                                });
+                        } else {
+                            wui.label(
+                                RichText::new("Select a gameplay sound event on the left to inspect & replace its clips.")
+                                    .font(FontId::monospace(9.8))
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    });
+                });
+            });
+
+            if let Some(pos) = next_event_idx {
+                self.gameplay_sfx_selected_idx = pos;
+                self.gameplay_sfx_selected_var_idx = None;
+            }
+            if let Some((bn, si)) = play_req {
+                self.toggle_play_preview(Some(&bn), None, si);
+            }
+            if pick_custom {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Audio Files", &["wav", "mp3", "ogg", "flac", "wem"])
+                    .pick_file()
+                {
+                    self.load_custom_audio_async(p);
+                }
+            } else if let Some(p) = pick_saved {
+                self.load_custom_audio_async(p);
+            }
+            if play_custom {
+                self.toggle_play_custom_sound();
+            }
+            if open_cutter {
+                self.open_audio_trim_modal_from_current();
+            }
+            if let Some(bnk_nm) = restore_full_bank {
+                self.stop_audio_preview();
+                self.restore_target_pkg(&bnk_nm, &bnk_nm);
+            }
+        });
+    }
+
     pub(crate) fn render_audio_swapper_tab(&mut self, ui: &mut egui::Ui) {
         self.ensure_audio_bnk_index_cached();
         // Engine Audio was removed cleanly (already in Cosmetics).
-        let cat_slots: [(&str, &str, u8); 6] = [
-            // mode: 0 = upk audio-only + .bnk, 1 = upk anthem, 2 = bnk announcer, 3 = bnk crowd/ui, 4 = custom
+        let cat_slots: [(&str, &str, u8); 7] = [
+            // mode: 0 = upk audio-only + .bnk, 1 = upk anthem, 2 = bnk announcer, 3 = bnk crowd/ui, 4 = custom, 5 = gameplay
             ("BOOST SOUND", "Rocket Boost", 0),
             ("GOAL SOUND", "Goal Explosion", 0),
+            ("GAMEPLAY SFX", "GAMEPLAY", 5),
             ("ANTHEM", "Player Anthem", 1),
             ("ANNOUNCER (BNK)", "ANNOUNCER", 2),
             ("CROWD / UI (BNK)", "CROWD_UI", 3),
@@ -809,6 +1382,10 @@ impl RLSwapperGui {
         let (cat_lbl, slot_name, mode) = cat_slots[cat_idx];
         if mode == 4 {
             self.render_custom_audio_mode(ui, &cat_slots);
+            return;
+        }
+        if mode == 5 {
+            self.render_gameplay_sfx_mode(ui, &cat_slots);
             return;
         }
         let is_bnk = mode == 2 || mode == 3;
@@ -1173,7 +1750,7 @@ impl RLSwapperGui {
                     let sel = self.audio_cat_idx == idx;
                     let col = if sel {
                         MINT
-                    } else if idx == 5 {
+                    } else if idx + 1 == cat_slots.len() {
                         LEMON
                     } else {
                         TEXT_SECONDARY
@@ -1655,6 +2232,7 @@ impl RLSwapperGui {
                                             source_file: custom_p.to_string_lossy().to_string(),
                                             display_name: custom_lbl,
                                             stream_index: stream_idx,
+                                            target_wem_ids: Vec::new(),
                                             edits: edits_cl,
                                         });
                                         let _ = tx.send(WorkerEvent::OperationDone {
@@ -1687,7 +2265,7 @@ impl RLSwapperGui {
                         );
                         hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                             if rui.add(pill_button("Open + Custom Sound", MINT)).clicked() {
-                                self.audio_cat_idx = 5;
+                                self.audio_cat_idx = 6;
                                 self.audio_target_idx = 0;
                                 self.audio_selected_stream_idx = None;
                                 self.audio_donor_search.clear();

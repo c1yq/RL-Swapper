@@ -44,14 +44,15 @@ pub(crate) use rl_swapper::studio_builders::{
     format_duration_short, generate_builtin_ball_look_for_cooked, generate_procedural_sky,
     import_decal_project, inject_custom_antenna_flag, inject_custom_ball_all_modes,
     inject_custom_loading_screen, inject_custom_sky_batch, inject_custom_sky_into_arena,
-    inject_custom_sound_into_bnk_with_edits, inject_custom_splash_bmp,
-    is_splash_swapped, list_loading_screen_targets, list_sky_arenas,
-    load_pristine_vanilla_ball_1024, match_catalog_item_to_bnk, mute_bnk_bank,
+    inject_custom_sound_into_bnk_wems, inject_custom_sound_into_bnk_with_edits,
+    inject_custom_splash_bmp, is_splash_swapped, list_loading_screen_targets, list_sky_arenas,
+    load_pristine_vanilla_ball_1024, match_catalog_item_to_bnk, mute_bnk_bank, mute_bnk_wems,
     process_pcm_with_edits, render_flag_preview, render_hud_live_preview,
-    render_loading_screen_preview, reset_custom_hud, restore_custom_splash_bmp,
-    resolve_upk_primary_bnk_filename, scan_all_bnk_summaries, splash_bmp_path,
-    swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary, CustomAudioEditParams,
-    DecodedPcmAudio, HudStudioConfig, BUILTIN_BALL_LOOKS, HUD_PACKAGES, SKY_PRESETS,
+    render_loading_screen_preview, reset_custom_hud, restore_bnk_wems_from_pristine,
+    restore_custom_splash_bmp, resolve_upk_primary_bnk_filename, scan_all_bnk_summaries,
+    scan_gameplay_sfx_catalog, splash_bmp_path, swap_bnk_audio_streams, swap_item_audio_only,
+    BnkBankSummary, CustomAudioEditParams, DecodedPcmAudio, GameplaySfxEntry, HudStudioConfig,
+    BUILTIN_BALL_LOOKS, HUD_PACKAGES, SKY_PRESETS,
 };
 pub(crate) use rl_swapper::updater::{
     apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
@@ -329,6 +330,13 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_pkg_resolving: HashSet<String>,
     pub(crate) saved_custom_audio_cache: Vec<(String, PathBuf)>,
     pub(crate) saved_custom_audio_at: Option<Instant>,
+    pub(crate) gameplay_sfx_cache: Vec<GameplaySfxEntry>,
+    pub(crate) gameplay_sfx_cache_key: (String, u64),
+    pub(crate) gameplay_sfx_scanning: bool,
+    pub(crate) gameplay_sfx_search: String,
+    pub(crate) gameplay_sfx_group_filter: usize,
+    pub(crate) gameplay_sfx_selected_idx: usize,
+    pub(crate) gameplay_sfx_selected_var_idx: Option<usize>,
 
     // Arena Skyboxes Studio
     pub(crate) sky_arenas: Vec<(String, String)>,
@@ -740,6 +748,13 @@ impl RLSwapperGui {
             audio_pkg_resolving: HashSet::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
+            gameplay_sfx_cache: Vec::new(),
+            gameplay_sfx_cache_key: (String::new(), 0),
+            gameplay_sfx_scanning: false,
+            gameplay_sfx_search: String::new(),
+            gameplay_sfx_group_filter: 0,
+            gameplay_sfx_selected_idx: 0,
+            gameplay_sfx_selected_var_idx: None,
             sky_arenas,
             sky_selected_idx: 0,
             sky_search: String::new(),
@@ -1132,6 +1147,13 @@ impl eframe::App for RLSwapperGui {
                         self.audio_bnk_cache_key = (cooked_dir, revision);
                     }
                 }
+                WorkerEvent::GameplaySfxCatalogReady { cooked_dir, revision, entries } => {
+                    self.gameplay_sfx_scanning = false;
+                    if cooked_dir == self.cooked_dir && revision == self.swaps_revision {
+                        self.gameplay_sfx_cache = entries;
+                        self.gameplay_sfx_cache_key = (cooked_dir, revision);
+                    }
+                }
                 WorkerEvent::AudioPkgBnkResolved { gen, pkg_key, bnk_name } => {
                     self.audio_pkg_resolving.remove(&pkg_key);
                     if gen == self.cooked_dir_gen {
@@ -1515,7 +1537,9 @@ impl eframe::App for RLSwapperGui {
                         }
                         for ca in sd.custom_audio_add {
                             self.state.active_studio.custom_audio.retain(|x| {
-                                !(x.target_bnk.eq_ignore_ascii_case(&ca.target_bnk) && x.stream_index == ca.stream_index)
+                                !(x.target_bnk.eq_ignore_ascii_case(&ca.target_bnk)
+                                    && x.stream_index == ca.stream_index
+                                    && x.target_wem_ids == ca.target_wem_ids)
                             });
                             self.state.active_studio.custom_audio.push(ca);
                             changed = true;
@@ -2758,6 +2782,13 @@ mod tests {
             audio_pkg_resolving: HashSet::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
+            gameplay_sfx_cache: Vec::new(),
+            gameplay_sfx_cache_key: (String::new(), 0),
+            gameplay_sfx_scanning: false,
+            gameplay_sfx_search: String::new(),
+            gameplay_sfx_group_filter: 0,
+            gameplay_sfx_selected_idx: 0,
+            gameplay_sfx_selected_var_idx: None,
             sky_arenas: Vec::new(),
             sky_selected_idx: 0,
             sky_search: String::new(),
