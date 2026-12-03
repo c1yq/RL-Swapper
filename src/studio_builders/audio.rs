@@ -2212,13 +2212,16 @@ mod bnk_tests {
         let donor = make_synthetic_bnk(0x1111, &[(901, b"RIFF_NEO_A"), (902, b"RIFF_NEO_B")]);
         let target = make_synthetic_bnk(0x2222, &[(101, b"RIFF_OLD_1"), (102, b"RIFF_OLD_2"), (103, b"RIFF_OLD_3")]);
         fs::write(dir.join("VO_NeoTokyo.bnk"), &donor).unwrap();
-        fs::write(dir.join("VO_Champions.bnk"), &target).unwrap();
+        let target_bnk = "VO_UnitTest_Target.bnk";
+        let target_path = dir.join(target_bnk);
+        let _ = fs::remove_file(vault_backup_path(&target_path));
+        fs::write(&target_path, &target).unwrap();
 
-        let msg = swap_bnk_audio_streams(&dir, "VO_NeoTokyo.bnk", "VO_Champions.bnk").unwrap();
+        let msg = swap_bnk_audio_streams(&dir, "VO_NeoTokyo.bnk", target_bnk).unwrap();
         assert!(msg.contains("3 Wwise sound stream(s)"));
-        assert!(dir.join("VO_Champions.bnk.bak").is_file());
+        assert!(dir.join(format!("{}.bak", target_bnk)).is_file());
 
-        let modified = fs::read(dir.join("VO_Champions.bnk")).unwrap();
+        let modified = fs::read(&target_path).unwrap();
         let chunks = parse_bnk_chunks(&modified).unwrap();
         assert_eq!(&chunks[0].1[4..8], &0x2222u32.to_le_bytes(), "Target BKHD bank ID must stay intact");
         let wems = extract_bnk_wems(&chunks).unwrap();
@@ -2227,14 +2230,15 @@ mod bnk_tests {
         assert_eq!(wems[1], (102, b"RIFF_NEO_B".to_vec()));
         assert_eq!(wems[2], (103, b"RIFF_NEO_A".to_vec()));
 
-        mute_bnk_bank(&dir, "VO_Champions.bnk").unwrap();
-        let muted = fs::read(dir.join("VO_Champions.bnk")).unwrap();
+        mute_bnk_bank(&dir, target_bnk).unwrap();
+        let muted = fs::read(&target_path).unwrap();
         let mchunks = parse_bnk_chunks(&muted).unwrap();
         assert_eq!(mchunks.len(), 1);
         assert_eq!(&mchunks[0].0, b"BKHD");
 
-        assert!(restore_single_package(&dir.join("VO_Champions.bnk")));
-        assert_eq!(fs::read(dir.join("VO_Champions.bnk")).unwrap(), target);
+        assert!(restore_single_package(&target_path));
+        assert_eq!(fs::read(&target_path).unwrap(), target);
+        let _ = fs::remove_file(vault_backup_path(&target_path));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2275,7 +2279,10 @@ mod bnk_tests {
         fs::create_dir_all(&dir).unwrap();
 
         let target = make_synthetic_bnk(0x3333, &[(101, b"RIFF_OLD_1"), (102, b"RIFF_OLD_2")]);
-        fs::write(dir.join("SFX_Boost_CustomTest.bnk"), &target).unwrap();
+        let test_bnk = "SFX_UnitTest_CustomHirc.bnk";
+        let test_bnk_path = dir.join(test_bnk);
+        let _ = fs::remove_file(vault_backup_path(&test_bnk_path));
+        fs::write(&test_bnk_path, &target).unwrap();
 
         // Create 0.25s 48kHz mono WAV
         let wav_samples = vec![1000i16; 12000];
@@ -2285,15 +2292,15 @@ mod bnk_tests {
 
         let msg = inject_custom_sound_into_bnk(
             &dir,
-            "SFX_Boost_CustomTest.bnk",
+            test_bnk,
             &custom_wav_path,
             Some(0),
         )
         .unwrap();
         assert!(msg.contains("1 stream"), "{msg}");
-        assert!(dir.join("SFX_Boost_CustomTest.bnk.bak").is_file());
+        assert!(dir.join(format!("{}.bak", test_bnk)).is_file());
 
-        let modified = fs::read(dir.join("SFX_Boost_CustomTest.bnk")).unwrap();
+        let modified = fs::read(&test_bnk_path).unwrap();
         let chunks = parse_bnk_chunks(&modified).unwrap();
         let wems = extract_bnk_wems(&chunks).unwrap();
         assert_eq!(wems[0].0, 101);
@@ -2317,8 +2324,9 @@ mod bnk_tests {
         assert_eq!(plug1, 0x0004_0001);
         assert_eq!(msz1, 10);
 
-        assert!(restore_single_package(&dir.join("SFX_Boost_CustomTest.bnk")));
-        assert_eq!(fs::read(dir.join("SFX_Boost_CustomTest.bnk")).unwrap(), target);
+        assert!(restore_single_package(&test_bnk_path));
+        assert_eq!(fs::read(&test_bnk_path).unwrap(), target);
+        let _ = fs::remove_file(vault_backup_path(&test_bnk_path));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2583,7 +2591,9 @@ mod bnk_tests {
         let (_, w2) = make_pcm_wav_and_wem(2000, 480);
         let (_, w3) = make_pcm_wav_and_wem(3000, 480);
         let raw_bnk = make_synthetic_bnk(0x9988_7766, &[(101, &w1), (102, &w2), (103, &w3)]);
-        let bnk_path = tmp.join("SFX_Car_Movements.bnk");
+        let test_bnk = "SFX_UnitTest_MultiWem.bnk";
+        let bnk_path = tmp.join(test_bnk);
+        let _ = fs::remove_file(vault_backup_path(&bnk_path));
         fs::write(&bnk_path, &raw_bnk).unwrap();
 
         let (wav_a, _) = make_pcm_wav_and_wem(11_111, 240);
@@ -2594,8 +2604,8 @@ mod bnk_tests {
         fs::write(&p_b, &wav_b).unwrap();
 
         // 1. Inject a.wav into WEM 101, then b.wav into WEM 102 cumulatively
-        inject_custom_sound_into_bnk_wems(&tmp, "SFX_Car_Movements.bnk", &p_a, &[101], None).unwrap();
-        inject_custom_sound_into_bnk_wems(&tmp, "SFX_Car_Movements.bnk", &p_b, &[102], None).unwrap();
+        inject_custom_sound_into_bnk_wems(&tmp, test_bnk, &p_a, &[101], None).unwrap();
+        inject_custom_sound_into_bnk_wems(&tmp, test_bnk, &p_b, &[102], None).unwrap();
 
         let after_inj = fs::read(&bnk_path).unwrap();
         let wems_after = extract_bnk_wems(&parse_bnk_chunks(&after_inj).unwrap()).unwrap();
@@ -2608,22 +2618,23 @@ mod bnk_tests {
         assert_eq!(decode_wem_bytes_to_pcm(&wems_after[1].1).unwrap().samples_i16[0], 22_222);
 
         // 2. Mute WEM 103
-        mute_bnk_wems(&tmp, "SFX_Car_Movements.bnk", &[103]).unwrap();
+        mute_bnk_wems(&tmp, test_bnk, &[103]).unwrap();
         let wems_muted = extract_bnk_wems(&parse_bnk_chunks(&fs::read(&bnk_path).unwrap()).unwrap()).unwrap();
         assert!(decode_wem_bytes_to_pcm(&wems_muted[2].1).unwrap().samples_i16.iter().all(|&s| s == 0));
 
         // 3. Partial restore of WEM 101 preserves WEM 102 custom sound & WEM 103 mute
-        let (_, fully_restored) = restore_bnk_wems_from_pristine(&tmp, "SFX_Car_Movements.bnk", &[101]).unwrap();
+        let (_, fully_restored) = restore_bnk_wems_from_pristine(&tmp, test_bnk, &[101]).unwrap();
         assert!(!fully_restored);
         let wems_part = extract_bnk_wems(&parse_bnk_chunks(&fs::read(&bnk_path).unwrap()).unwrap()).unwrap();
         assert_eq!(wems_part[0].1, w1, "WEM 101 must restore to vanilla");
         assert_eq!(decode_wem_bytes_to_pcm(&wems_part[1].1).unwrap().samples_i16[0], 22_222, "WEM 102 must remain custom");
 
         // 4. Restore remaining modified WEMs (102, 103) -> full bank restore & removes .bak
-        let (_, fully_restored_2) = restore_bnk_wems_from_pristine(&tmp, "SFX_Car_Movements.bnk", &[102, 103]).unwrap();
+        let (_, fully_restored_2) = restore_bnk_wems_from_pristine(&tmp, test_bnk, &[102, 103]).unwrap();
         assert!(fully_restored_2);
         assert_eq!(fs::read(&bnk_path).unwrap(), raw_bnk);
         assert!(!bak_path_for(&bnk_path).exists());
+        let _ = fs::remove_file(vault_backup_path(&bnk_path));
 
         let _ = fs::remove_dir_all(&tmp);
     }

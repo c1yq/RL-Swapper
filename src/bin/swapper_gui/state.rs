@@ -260,10 +260,16 @@ pub(crate) struct ActiveCustomSkyRef {
     pub brightness: f32,
     #[serde(default)]
     pub hide_clouds: bool,
+    #[serde(default = "default_true_bool")]
+    pub match_lighting: bool,
 }
 
 fn default_one_f32() -> f32 {
     1.0
+}
+
+fn default_true_bool() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -423,6 +429,8 @@ pub(crate) struct PresetCustomSky {
     pub brightness: f32,
     #[serde(default)]
     pub hide_clouds: bool,
+    #[serde(default = "default_true_bool")]
+    pub match_lighting: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

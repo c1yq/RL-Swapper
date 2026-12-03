@@ -523,6 +523,21 @@ impl RLSwapperGui {
             self.hud_cfg = HudStudioConfig::default();
             self.hud_preview_dirty = true;
         }
+
+        if let Some(ref sk) = self.state.active_studio.sky {
+            self.sky_brightness = sk.brightness;
+            self.sky_hide_clouds = sk.hide_clouds;
+            self.sky_match_lighting = sk.match_lighting;
+            if let Some(im) = load_studio_png_rgba(&sk.image_file) {
+                self.sky_custom_img = Some(im);
+                self.sky_label = sk.label.clone();
+                self.sky_preview_dirty = true;
+            }
+        } else if clear_unsaved {
+            self.sky_brightness = 1.0;
+            self.sky_hide_clouds = true;
+            self.sky_match_lighting = true;
+        }
     }
 
     pub(crate) fn open_image_cropper(
@@ -1493,6 +1508,7 @@ impl RLSwapperGui {
                 image_png_b64: b64,
                 brightness: sk.brightness,
                 hide_clouds: sk.hide_clouds,
+                match_lighting: sk.match_lighting,
             })
         });
         let custom_audio: Vec<PresetCustomAudioClip> = self
@@ -2010,8 +2026,16 @@ impl RLSwapperGui {
 
             if let Some(ref sk) = pr_cl.custom_sky {
                 if let Some(img) = decode_b64_png_to_rgba(&sk.image_png_b64) {
-                    match inject_custom_sky_batch(&cdir, &sk.target_pkgs, &img, sk.brightness, sk.hide_clouds, |_, _, _| {}) {
-                        Ok((succ, skips)) => {
+                    match inject_custom_sky_batch_with_options(
+                        &cdir,
+                        &sk.target_pkgs,
+                        &img,
+                        sk.brightness,
+                        sk.hide_clouds,
+                        sk.match_lighting,
+                        |_, _, _| {},
+                    ) {
+                        Ok((succ, companions, skips)) => {
                             for (title, pkg) in &succ {
                                 applied_recs.push(ActiveSwapRecord {
                                     target_pkg: pkg.clone(),
@@ -2022,6 +2046,16 @@ impl RLSwapperGui {
                                     ..Default::default()
                                 });
                             }
+                            for (title, pkg) in &companions {
+                                applied_recs.push(ActiveSwapRecord {
+                                    target_pkg: pkg.clone(),
+                                    donor_desc: sk.label.clone(),
+                                    target_desc: title.clone(),
+                                    kind: "SKY".into(),
+                                    slot: "Arena Lighting".into(),
+                                    ..Default::default()
+                                });
+                            }
                             if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
                                 studio_delta.sky = Some(ActiveCustomSkyRef {
                                     label: sk.label.clone(),
@@ -2029,6 +2063,7 @@ impl RLSwapperGui {
                                     image_file: f,
                                     brightness: sk.brightness,
                                     hide_clouds: sk.hide_clouds,
+                                    match_lighting: sk.match_lighting,
                                 });
                             }
                             if !skips.is_empty() && applied_recs.iter().all(|r| r.kind != "SKY") {
