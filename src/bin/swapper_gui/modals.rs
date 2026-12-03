@@ -577,8 +577,8 @@ impl RLSwapperGui {
         let mut stop_preview_now = false;
         let mut apply_payload: Option<(DecodedPcmAudio, CustomAudioEditParams, String, PathBuf)> = None;
 
-        let raw_dur = modal.raw_pcm.duration_secs.max(0.05);
-        let min_cut_len = 0.05_f32.min(raw_dur * 0.5).max(0.01);
+        let raw_dur = modal.raw_pcm.duration_secs.max(0.005);
+        let min_cut_len = (raw_dur * 0.01).clamp(0.005, 0.05).min(raw_dur * 0.5);
         modal.edits.trim_start_secs = modal.edits.trim_start_secs.clamp(0.0, (raw_dur - min_cut_len).max(0.0));
         if modal.edits.trim_end_secs <= modal.edits.trim_start_secs || modal.edits.trim_end_secs > raw_dur {
             modal.edits.trim_end_secs = raw_dur;
@@ -942,16 +942,18 @@ impl RLSwapperGui {
                             ));
                         }
                         if rui.add(pill_button("Cancel", CORAL)).clicked() {
+                            apply_payload = None;
                             cancelled = true;
                         }
                     });
                 });
             });
 
+        open &= !cancelled;
         if stop_preview_now && !toggle_preview && is_preview_playing {
             self.stop_audio_preview();
         }
-        if toggle_preview {
+        if toggle_preview && open && apply_payload.is_none() {
             if is_preview_playing {
                 self.stop_audio_preview();
             } else if let Some((dur, wav)) = self.audio_trim_modal.as_ref().map(|m| {
@@ -966,7 +968,6 @@ impl RLSwapperGui {
             }
         }
 
-        open &= !cancelled;
         if let Some((raw_pcm, edits, lbl, sp)) = apply_payload {
             self.stop_audio_preview();
             let proc_pcm = process_pcm_with_edits(&raw_pcm, &edits);
@@ -986,9 +987,7 @@ impl RLSwapperGui {
                 format_duration_short(edits.trim_end_secs)
             );
         } else if !open {
-            if is_preview_playing {
-                self.stop_audio_preview();
-            }
+            self.stop_audio_preview();
             self.audio_trim_modal = None;
         }
     }

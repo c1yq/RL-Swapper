@@ -385,34 +385,50 @@ pub fn decompress_chunk_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
         return Err("Chunk payload too short".into());
     }
     let magic = read_u32_le(payload, 0);
-    let block_size = read_i32_le(payload, 4) as usize;
-    let total_uncomp = read_i32_le(payload, 12) as usize;
-    if magic != PACKAGE_FILE_TAG || block_size == 0 || total_uncomp == 0 {
+    let block_size_i = read_i32_le(payload, 4);
+    let total_uncomp_i = read_i32_le(payload, 12);
+    if magic != PACKAGE_FILE_TAG
+        || block_size_i <= 0
+        || total_uncomp_i <= 0
+        || total_uncomp_i > 256 * 1024 * 1024
+    {
         return Err("Invalid chunk payload header".into());
     }
-    let num_blocks = (total_uncomp + block_size - 1) / block_size;
+    let block_size = block_size_i as usize;
+    let total_uncomp = total_uncomp_i as usize;
+    let num_blocks = total_uncomp.div_ceil(block_size);
+    let hdr_bytes = num_blocks
+        .checked_mul(8)
+        .and_then(|n| n.checked_add(16))
+        .ok_or_else(|| "Chunk block header overflow".to_string())?;
+    if hdr_bytes > payload.len() {
+        return Err("Truncated chunk block header".into());
+    }
     let mut hdr_off = 16usize;
     let mut blocks = Vec::with_capacity(num_blocks);
     for _ in 0..num_blocks {
-        if hdr_off + 8 > payload.len() {
-            return Err("Truncated chunk block header".into());
+        let b_comp_i = read_i32_le(payload, hdr_off);
+        let b_uncomp_i = read_i32_le(payload, hdr_off + 4);
+        if b_comp_i <= 0 || b_uncomp_i < 0 {
+            return Err("Invalid chunk block size".into());
         }
-        let b_comp = read_i32_le(payload, hdr_off) as usize;
-        let b_uncomp = read_i32_le(payload, hdr_off + 4) as usize;
-        blocks.push((b_comp, b_uncomp));
+        blocks.push((b_comp_i as usize, b_uncomp_i as usize));
         hdr_off += 8;
     }
     let mut data_off = hdr_off;
     let mut out = Vec::with_capacity(total_uncomp);
     for (b_comp, _b_uncomp) in blocks {
-        if data_off + b_comp > payload.len() {
+        let Some(end) = data_off.checked_add(b_comp) else {
+            return Err("Chunk block offset overflow".into());
+        };
+        if end > payload.len() {
             return Err("Truncated zlib block slice".into());
         }
-        let mut decoder = ZlibDecoder::new(&payload[data_off..data_off + b_comp]);
+        let mut decoder = ZlibDecoder::new(&payload[data_off..end]);
         decoder
             .read_to_end(&mut out)
             .map_err(|e| format!("Zlib decompress error: {e}"))?;
-        data_off += b_comp;
+        data_off = end;
     }
     Ok(out)
 }
@@ -630,18 +646,25 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
         return Err(format!("No compressed chunks found in {}", upk_path.display()));
     }
 
+    if pfx.name_offset > orig_raw.len() {
+        return Err(format!("Corrupt UPK name_offset in {}", upk_path.display()));
+    }
     let total_uncomp_end = chunks
         .iter()
-        .map(|c| c.uncompressed_offset + c.uncompressed_size)
+        .filter_map(|c| c.uncompressed_offset.checked_add(c.uncompressed_size))
         .max()
-        .unwrap_or(pfx.depends_offset);
+        .unwrap_or(pfx.depends_offset)
+        .max(pfx.depends_offset)
+        .max(pfx.name_offset);
 
     let mut file_bytes = vec![0u8; total_uncomp_end];
     file_bytes[..pfx.name_offset].copy_from_slice(&orig_raw[..pfx.name_offset]);
-    let hdr_copy_end = pfx.depends_offset.min(pfx.name_offset + plain_hdr.len());
+    let hdr_copy_end = pfx.depends_offset.min(pfx.name_offset.saturating_add(plain_hdr.len())).min(file_bytes.len());
     let hdr_slice_len = hdr_copy_end.saturating_sub(pfx.name_offset);
-    file_bytes[pfx.name_offset..pfx.name_offset + hdr_slice_len]
-        .copy_from_slice(&plain_hdr[..hdr_slice_len]);
+    if hdr_slice_len > 0 && hdr_slice_len <= plain_hdr.len() {
+        file_bytes[pfx.name_offset..pfx.name_offset + hdr_slice_len]
+            .copy_from_slice(&plain_hdr[..hdr_slice_len]);
+    }
 
     // Decompress chunks in parallel with rayon!
     let decompressed_slices: Result<Vec<(usize, Vec<u8>)>, String> = chunks
@@ -762,6 +785,9 @@ pub fn rebuild_upk_selective_chunks_to_vec(
     modified_file_bytes: &[u8],
     output_key: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
+    if orig_unpacked.chunks.is_empty() {
+        return Err("Cannot rebuild UPK with empty chunk table".into());
+    }
     let pfx = &orig_unpacked.pfx;
     let is_ctr = orig_unpacked.is_ctr;
     let donor_key = &orig_unpacked.key;
@@ -771,7 +797,14 @@ pub fn rebuild_upk_selective_chunks_to_vec(
         .saturating_sub(pfx.garbage_size)
         .saturating_sub(pfx.name_offset);
     let enc_aligned = (enc_size + 15) & !15;
-    let enc_block = &orig_raw[pfx.name_offset..pfx.name_offset + enc_aligned];
+    let enc_end = pfx
+        .name_offset
+        .checked_add(enc_aligned)
+        .ok_or_else(|| "Header size overflow".to_string())?;
+    if enc_end > orig_raw.len() || pfx.name_offset > modified_file_bytes.len() {
+        return Err("Corrupt UPK header bounds in selective rebuild".into());
+    }
+    let enc_block = &orig_raw[pfx.name_offset..enc_end];
 
     let mut plain_hdr = if is_ctr {
         let nonce = pfx.ctr_nonce.unwrap_or([0u8; 12]);
@@ -1152,6 +1185,9 @@ pub fn rebuild_upk_full_to_vec(
     if replacements.is_empty() && added_exports.is_empty() && added_imports.is_empty() && added_names.is_empty() {
         return rebuild_upk_selective_chunks_to_vec(orig_raw, orig_unpacked, base_mod_bytes, output_key);
     }
+    if orig_unpacked.chunks.is_empty() {
+        return Err("Cannot rebuild UPK with empty chunk table".into());
+    }
     if base_mod_bytes.len() != orig_unpacked.file_bytes.len() {
         return Err("base_mod_bytes length mismatch".into());
     }
@@ -1273,6 +1309,9 @@ pub fn rebuild_upk_full_to_vec(
             npos = next_p + 8;
         }
         let nt_end = npos;
+        if nt_end > new_import_rel || new_import_rel > plain_hdr.len() {
+            return Err("Corrupt UPK table ordering while expanding NameTable".into());
+        }
         let nt_tail = &plain_hdr[nt_end..new_import_rel];
 
         for req_nm in added_names {
@@ -1338,8 +1377,13 @@ pub fn rebuild_upk_full_to_vec(
         let header_delta = (new_depends_rel as isize) - (depends_rel as isize);
 
         // Build expanded plain_hdr before CompressedChunks
-        let imp_blob = &plain_hdr[pfx.import_offset.saturating_sub(pfx.name_offset)..pfx.export_offset.saturating_sub(pfx.name_offset)];
-        let exp_blob = &plain_hdr[pfx.export_offset.saturating_sub(pfx.name_offset)..depends_rel];
+        let imp_rel_start = pfx.import_offset.saturating_sub(pfx.name_offset);
+        let exp_rel_start = pfx.export_offset.saturating_sub(pfx.name_offset);
+        if imp_rel_start > exp_rel_start || exp_rel_start > depends_rel || depends_rel > plain_hdr.len() {
+            return Err("Corrupt UPK table offsets while building expanded header".into());
+        }
+        let imp_blob = &plain_hdr[imp_rel_start..exp_rel_start];
+        let exp_blob = &plain_hdr[exp_rel_start..depends_rel];
         let beyond = &plain_hdr[depends_rel..];
 
         let mut expanded_hdr = Vec::with_capacity(new_depends_rel + beyond.len());
@@ -1376,12 +1420,21 @@ pub fn rebuild_upk_full_to_vec(
     }
     for (i, spec) in added_exports.iter().enumerate() {
         let is_tex = if let Some(cls_ovr) = spec.override_class {
-            cls_ovr < 0
-                && orig_unpacked
-                    .imports
-                    .get((-cls_ovr - 1) as usize)
-                    .map(|im| orig_unpacked.resolve_name(im.object_name) == "Texture2D")
+            if cls_ovr < 0 {
+                let imp_idx = (-cls_ovr - 1) as usize;
+                let obj_nm_idx = if let Some(im) = orig_unpacked.imports.get(imp_idx) {
+                    Some(im.object_name)
+                } else {
+                    added_imports
+                        .get(imp_idx.saturating_sub(orig_unpacked.imports.len()))
+                        .map(|ai| ai.object_name)
+                };
+                obj_nm_idx
+                    .map(|ni| resolve_name_with_extra(orig_unpacked, added_names, ni) == "Texture2D")
                     .unwrap_or(false)
+            } else {
+                false
+            }
         } else {
             orig_unpacked
                 .exports

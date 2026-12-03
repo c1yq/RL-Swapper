@@ -106,8 +106,20 @@ impl RLSwapperGui {
                             to_restore.push((pkg.into(), lbl.into()));
                         }
                     }
+                    let total_cnt = to_restore.len();
+                    let mut first_err: Option<String> = None;
                     for (pkg, lbl) in to_restore {
                         self.restore_target_pkg(&pkg, &lbl);
+                        if self.status_is_error && first_err.is_none() {
+                            first_err = Some(self.status_text.clone());
+                        }
+                    }
+                    if let Some(err) = first_err {
+                        self.status_is_error = true;
+                        self.status_text = err;
+                    } else if total_cnt > 1 {
+                        self.status_is_error = false;
+                        self.status_text = format!("Restored {} Match Ball package(s) to vanilla", total_cnt);
                     }
                 }
             });

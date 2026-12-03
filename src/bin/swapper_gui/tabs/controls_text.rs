@@ -646,7 +646,6 @@ impl RLSwapperGui {
             });
             if dirty_now {
                 self.coalesced_dirty = true;
-                self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
             }
         });
     }

@@ -5,9 +5,18 @@ use crate::*;
 impl RLSwapperGui {
     pub(crate) fn ensure_replays_loaded(&mut self) {
         if self.replays_dirty {
+            let prev_path = self.replays_rename_path.clone();
+            let prev_idx = self.replays_selected_idx;
             self.replays_cache = list_all_replays();
             self.replays_dirty = false;
-            self.replays_selected_idx = 0;
+            self.replays_selected_idx = if let Some(ref p) = prev_path {
+                self.replays_cache
+                    .iter()
+                    .position(|r| &r.path == p)
+                    .unwrap_or_else(|| prev_idx.min(self.replays_cache.len().saturating_sub(1)))
+            } else {
+                0
+            };
             self.replays_confirm_delete = None;
             self.replays_rename_path = None;
         }
@@ -46,6 +55,9 @@ impl RLSwapperGui {
                 self.replays_rename_buf = sel.replay_name.clone();
                 self.replays_confirm_delete = None;
             }
+        } else {
+            self.replays_rename_path = None;
+            self.replays_confirm_delete = None;
         }
 
         ui.horizontal(|ui| {
@@ -59,7 +71,7 @@ impl RLSwapperGui {
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if rui.add(pill_button("Refresh", TEXT_SECONDARY)).clicked() {
                     self.replays_dirty = true;
-                    self.ensure_replays_loaded();
+                    rui.ctx().request_repaint();
                 }
                 if rui
                     .add_enabled(!self.replays_cache.is_empty(), pill_button("Backup All to Hub", MINT))
@@ -77,8 +89,15 @@ impl RLSwapperGui {
                     }
                 }
                 if rui.add(pill_button("Open Folder", TEXT_SECONDARY)).clicked() {
-                    if let Some((_, dir)) = discover_replay_dirs().into_iter().next() {
+                    let target_dir = selected
+                        .as_ref()
+                        .and_then(|s| s.path.parent().map(|p| p.to_path_buf()))
+                        .or_else(|| discover_replay_dirs().into_iter().next().map(|(_, d)| d));
+                    if let Some(dir) = target_dir {
                         let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                    } else {
+                        self.status_is_error = true;
+                        self.status_text = "No Rocket League replay folder found (DemosEpic / Demos)".into();
                     }
                 }
             });
@@ -111,8 +130,12 @@ impl RLSwapperGui {
                                 .max_height(list_h)
                                 .show_rows(lui, 58.0, filtered_idxs.len(), |sui, range| {
                                     for pos in range {
-                                        let ri = filtered_idxs[pos];
-                                        let r = &self.replays_cache[ri];
+                                        let Some(&ri) = filtered_idxs.get(pos) else {
+                                            continue;
+                                        };
+                                        let Some(r) = self.replays_cache.get(ri) else {
+                                            continue;
+                                        };
                                         let is_sel = sel_pos == pos;
                                         let avail_w = sui.available_width().max(120.0);
                                         let (rect, resp) = sui.allocate_exact_size(Vec2::new(avail_w, 52.0), Sense::click());

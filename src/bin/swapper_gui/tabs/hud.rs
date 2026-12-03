@@ -81,6 +81,7 @@ impl RLSwapperGui {
                         let cleared = reset_custom_hud(cdir);
                         for p in &cleared {
                             let k = p.to_lowercase();
+                            self.health_bak_set.remove(&k);
                             self.state.active_swaps.remove(&k);
                             self.state.swap_history.retain(|x| x != &k);
                         }

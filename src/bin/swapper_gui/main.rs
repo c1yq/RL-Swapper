@@ -331,6 +331,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_pkg_resolving: HashSet<String>,
     pub(crate) saved_custom_audio_cache: Vec<(String, PathBuf)>,
     pub(crate) saved_custom_audio_at: Option<Instant>,
+    pub(crate) custom_audio_load_gen: u64,
     pub(crate) gameplay_sfx_cache: Vec<GameplaySfxEntry>,
     pub(crate) gameplay_sfx_cache_key: (String, u64),
     pub(crate) gameplay_sfx_scanning: bool,
@@ -751,6 +752,7 @@ impl RLSwapperGui {
             audio_pkg_resolving: HashSet::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
+            custom_audio_load_gen: 0,
             gameplay_sfx_cache: Vec::new(),
             gameplay_sfx_cache_key: (String::new(), 0),
             gameplay_sfx_scanning: false,
@@ -1124,8 +1126,9 @@ impl eframe::App for RLSwapperGui {
         }
         paint_top_vignette(ctx);
 
-        // Poll audio preview timer globally and stop audio cleanly when leaving the Audio tab
+        // Poll audio preview timer globally and stop audio cleanly when leaving the Audio tab (unless cutter modal is open)
         if self.active_tab != ActiveTab::Audio
+            && self.audio_trim_modal.is_none()
             && (self.audio_player.playing_key.is_some() || self.audio_loading_preview_key.is_some())
         {
             self.stop_audio_preview();
@@ -1137,13 +1140,18 @@ impl eframe::App for RLSwapperGui {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 WorkerEvent::HealthReady(rep) => {
-                    self.health_bak_set = rep
+                    let new_set: HashSet<String> = rep
                         .bak_filenames
                         .iter()
                         .map(|s| s.to_ascii_lowercase())
                         .collect();
+                    let set_changed = new_set != self.health_bak_set;
+                    self.health_bak_set = new_set;
                     self.cooked_dir_exists = rep.cooked_exists;
                     self.health_report = Some(rep);
+                    if set_changed {
+                        self.bump_swaps_revision();
+                    }
                 }
                 WorkerEvent::AudioBnkIndexReady { cooked_dir, revision, banks } => {
                     self.audio_bnk_scanning = false;
@@ -1194,7 +1202,10 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
-                WorkerEvent::CustomAudioLoaded { path, name, res } => {
+                WorkerEvent::CustomAudioLoaded { gen, path, name, res } => {
+                    if gen != self.custom_audio_load_gen {
+                        continue;
+                    }
                     match res {
                         Ok((pcm, wav, dur)) => {
                             self.audio_custom_path = Some(path);
@@ -1430,48 +1441,11 @@ impl eframe::App for RLSwapperGui {
                         let key = pkg.to_lowercase();
                         self.color_profile_cache.remove(&key);
                         self.health_bak_set.remove(&key);
-                        if key.starts_with("coalesced_") && key.ends_with(".bin") {
-                            if self.coalesced_selected_file.eq_ignore_ascii_case(&pkg) {
-                                self.coalesced_archive = None;
-                                self.coalesced_dirty = false;
-                                self.coalesced_load_attempted = false;
-                            }
-                        }
-                        if key == "splash.bmp" {
-                            self.splash_custom_img = None;
-                            self.splash_custom_label.clear();
-                            self.splash_source_path = None;
-                            self.splash_preview_dirty = true;
-                        }
-                        if key == "tainput.ini" {
-                            self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
-                            if let Some((cfg, ro, bak)) = read_current_input_settings() {
-                                self.inp_cfg = cfg;
-                                self.inp_ini_readonly_now = ro;
-                                self.inp_has_backup = bak;
-                            } else {
-                                self.inp_has_backup = false;
-                                self.inp_ini_readonly_now = false;
-                            }
-                        }
-                        if key == "tasystemsettings.ini" {
-                            self.state.active_graphics_preset = None;
-                            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
-                                self.gfx_ini_dark_now = cfg.dark_lighting;
-                                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
-                                self.gfx_cfg = cfg;
-                                self.gfx_ini_readonly_now = ro;
-                                self.gfx_has_backup = bak;
-                            } else {
-                                self.gfx_inferred_preset = None;
-                                self.gfx_has_backup = false;
-                            }
-                            self.gfx_diff_cache_dirty = true;
-                        }
                         if self.state.active_swaps.remove(&key).is_some() {
                             self.state.swap_history.retain(|x| x != &key);
-                            changed = true;
                         }
+                        self.mark_package_restored_side_effects(&pkg);
+                        changed = true;
                     }
                     for rec in swapped_pkgs {
                         let tk = rec.target_pkg.to_lowercase();
@@ -1494,11 +1468,15 @@ impl eframe::App for RLSwapperGui {
                             self.sync_studio_from_active(true);
                             changed = true;
                         }
+                        if sd.force_refresh_swaps {
+                            changed = true;
+                        }
                         let had_studio = sd.decal.is_some()
                             || sd.pfp.is_some()
                             || sd.banner.is_some()
                             || sd.ball.is_some()
-                            || sd.hud.is_some();
+                            || sd.hud.is_some()
+                            || sd.sky.is_some();
                         if let Some(d) = sd.decal {
                             self.state.active_studio.decal = Some(d);
                             changed = true;
@@ -1537,15 +1515,88 @@ impl eframe::App for RLSwapperGui {
                             changed = true;
                         }
                         if let Some(sk) = sd.sky {
-                            self.state.active_studio.sky = Some(sk);
+                            if !sd.clean_reset {
+                                if let Some(ref mut cur_sky) = self.state.active_studio.sky {
+                                    let mut merged_pkgs = cur_sky.target_pkgs.clone();
+                                    for (t, p) in sk.target_pkgs {
+                                        if let Some(ex) = merged_pkgs.iter_mut().find(|(_, ep)| ep.eq_ignore_ascii_case(&p)) {
+                                            *ex = (t, p);
+                                        } else {
+                                            merged_pkgs.push((t, p));
+                                        }
+                                    }
+                                    cur_sky.label = sk.label;
+                                    cur_sky.image_file = sk.image_file;
+                                    cur_sky.brightness = sk.brightness;
+                                    cur_sky.hide_clouds = sk.hide_clouds;
+                                    cur_sky.match_lighting = sk.match_lighting;
+                                    cur_sky.target_pkgs = merged_pkgs;
+                                } else {
+                                    self.state.active_studio.sky = Some(sk);
+                                }
+                            } else {
+                                self.state.active_studio.sky = Some(sk);
+                            }
+                            changed = true;
+                        }
+                        for (rm_bnk, rm_wems) in sd.custom_audio_remove {
+                            if rm_wems.is_empty() {
+                                self.state.active_studio.custom_audio.retain(|x| !x.target_bnk.eq_ignore_ascii_case(&rm_bnk));
+                            } else {
+                                self.state.active_studio.custom_audio.retain_mut(|x| {
+                                    if !x.target_bnk.eq_ignore_ascii_case(&rm_bnk) {
+                                        return true;
+                                    }
+                                    if x.target_wem_ids.is_empty() {
+                                        return false;
+                                    }
+                                    x.target_wem_ids.retain(|id| !rm_wems.contains(id));
+                                    !x.target_wem_ids.is_empty()
+                                });
+                            }
+                            if let Some(rec) = self.state.active_swaps.get_mut(&rm_bnk.to_lowercase()) {
+                                if let Some(next_ca) = self
+                                    .state
+                                    .active_studio
+                                    .custom_audio
+                                    .iter()
+                                    .rev()
+                                    .find(|x| x.target_bnk.eq_ignore_ascii_case(&rm_bnk))
+                                {
+                                    rec.donor_desc = if next_ca.muted {
+                                        next_ca.display_name.clone()
+                                    } else {
+                                        format!("Custom: {}", next_ca.display_name)
+                                    };
+                                    rec.target_desc = next_ca.target_desc.clone();
+                                }
+                            }
                             changed = true;
                         }
                         for ca in sd.custom_audio_add {
-                            self.state.active_studio.custom_audio.retain(|x| {
-                                !(x.target_bnk.eq_ignore_ascii_case(&ca.target_bnk)
-                                    && x.stream_index == ca.stream_index
-                                    && x.target_wem_ids == ca.target_wem_ids)
-                            });
+                            if ca.stream_index.is_none() && ca.target_wem_ids.is_empty() {
+                                self.state
+                                    .active_studio
+                                    .custom_audio
+                                    .retain(|x| !x.target_bnk.eq_ignore_ascii_case(&ca.target_bnk));
+                            } else if !ca.target_wem_ids.is_empty() {
+                                self.state.active_studio.custom_audio.retain_mut(|x| {
+                                    if !x.target_bnk.eq_ignore_ascii_case(&ca.target_bnk) {
+                                        return true;
+                                    }
+                                    if x.target_wem_ids.is_empty() {
+                                        return !(x.stream_index.is_none());
+                                    }
+                                    x.target_wem_ids.retain(|id| !ca.target_wem_ids.contains(id));
+                                    !x.target_wem_ids.is_empty()
+                                });
+                            } else {
+                                self.state.active_studio.custom_audio.retain(|x| {
+                                    !(x.target_bnk.eq_ignore_ascii_case(&ca.target_bnk)
+                                        && (x.stream_index == ca.stream_index || x.stream_index.is_none())
+                                        && x.target_wem_ids.is_empty())
+                                });
+                            }
                             self.state.active_studio.custom_audio.push(ca);
                             changed = true;
                         }
@@ -1558,7 +1609,7 @@ impl eframe::App for RLSwapperGui {
                                 let inferred = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
                                 self.gfx_ini_dark_now = cfg.dark_lighting;
                                 self.gfx_inferred_preset = inferred.clone();
-                                self.state.active_graphics_preset = inferred;
+                                self.state.active_graphics_preset = inferred.or_else(|| Some("CUSTOM".into()));
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
                                 self.gfx_cfg = cfg;
@@ -1634,7 +1685,7 @@ impl eframe::App for RLSwapperGui {
         }
 
         if self.last_proc_check.elapsed() > Duration::from_secs(2) {
-            self.rl_running = is_rocket_league_running();
+            self.rl_running = is_rocket_league_running() || self.rl_restarting;
             self.last_proc_check = Instant::now();
         }
 
@@ -1678,7 +1729,9 @@ impl eframe::App for RLSwapperGui {
                 );
 
                 // Compact single-line terminal status (window titlebar already displays app icon & name)
-                let (scol, slbl) = if self.rl_running {
+                let (scol, slbl) = if self.rl_restarting {
+                    (LEMON, "RESTARTING")
+                } else if self.rl_running {
                     (LEMON, "RL OPEN")
                 } else if cooked_ok {
                     (MINT, "READY")
@@ -1873,6 +1926,7 @@ impl eframe::App for RLSwapperGui {
                         let lresp = fui.add_enabled(!self.is_busy && !self.rl_restarting, btn).on_hover_text(tip);
                         if lresp.clicked() {
                             self.rl_restarting = true;
+                            self.rl_running = true;
                             self.status_is_error = false;
                             self.status_text = if self.rl_running {
                                 "Closing & restarting Rocket League...".into()
@@ -2787,6 +2841,7 @@ mod tests {
             audio_pkg_resolving: HashSet::new(),
             saved_custom_audio_cache: Vec::new(),
             saved_custom_audio_at: None,
+            custom_audio_load_gen: 0,
             gameplay_sfx_cache: Vec::new(),
             gameplay_sfx_cache_key: (String::new(), 0),
             gameplay_sfx_scanning: false,

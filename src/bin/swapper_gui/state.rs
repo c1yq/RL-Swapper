@@ -286,6 +286,8 @@ pub(crate) struct ActiveCustomAudioEntry {
     pub target_wem_ids: Vec<u32>,
     #[serde(default)]
     pub edits: CustomAudioEditParams,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -447,6 +449,8 @@ pub(crate) struct PresetCustomAudioClip {
     pub target_wem_ids: Vec<u32>,
     #[serde(default)]
     pub edits: CustomAudioEditParams,
+    #[serde(default)]
+    pub muted: bool,
     pub audio_b64: String,
 }
 
@@ -499,9 +503,11 @@ pub(crate) struct StudioStateDelta {
     pub(crate) splash_file: Option<String>,
     pub(crate) sky: Option<ActiveCustomSkyRef>,
     pub(crate) custom_audio_add: Vec<ActiveCustomAudioEntry>,
+    pub(crate) custom_audio_remove: Vec<(String, Vec<u32>)>,
     pub(crate) text_edits: Option<ActiveTextEditsRef>,
     pub(crate) graphics_synced: bool,
     pub(crate) input_synced: bool,
+    pub(crate) force_refresh_swaps: bool,
     pub(crate) clean_reset: bool,
 }
 
@@ -613,6 +619,7 @@ pub(crate) enum WorkerEvent {
         res: Result<(Vec<u8>, f32, Option<(String, String)>), String>,
     },
     CustomAudioLoaded {
+        gen: u64,
         path: PathBuf,
         name: String,
         res: Result<(DecodedPcmAudio, Vec<u8>, f32), String>,

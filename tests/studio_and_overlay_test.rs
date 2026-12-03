@@ -266,7 +266,7 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
         verify_written_upk(&fs::read(&chn_p).unwrap(), &chn_p, None).expect("CHN sky self-check");
     }
 
-    // 4B. Custom Sky Path B (Procedural Sky -> EmissiveTexturedMaterial MIC: Park_Night_P.upk)
+    // 4B. Custom Sky Path B (Procedural Sky -> ScreenMaterial MIC: Park_Night_P.upk)
     if cooked_sb.join("Park_Night_P.upk").is_file() {
         inject_custom_sky_into_arena(&cooked_sb, "Park_Night_P.upk", &sky_img, 1.0, false)
             .expect("Inject Custom Sky Path B into Park_Night_P.upk");
@@ -276,8 +276,8 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
         assert!(
             pk_u.imports
                 .iter()
-                .any(|im| pk_u.resolve_name(im.object_name).eq_ignore_ascii_case("EmissiveTexturedMaterial")),
-            "Park_Night_P must import EngineMaterials.EmissiveTexturedMaterial"
+                .any(|im| pk_u.resolve_name(im.object_name).eq_ignore_ascii_case("ScreenMaterial")),
+            "Park_Night_P must import EngineMaterials.ScreenMaterial"
         );
         let sky_mic_i = pk_u
             .exports

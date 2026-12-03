@@ -790,11 +790,13 @@ fn apply_sky_matched_lighting_in_place(
     palette: &SkyLightingPalette,
     brightness_scale: f32,
 ) -> usize {
-    let eff_luma = (palette.sky_luma * brightness_scale).clamp(0.0, 1.5);
+    // Note: `palette` is already computed from the brightness-scaled sky, so avoid multiplying by `brightness_scale` twice here.
+    let eff_luma = palette.sky_luma.clamp(0.0, 1.5);
     let t = ((eff_luma - 0.05) / 0.60).clamp(0.0, 1.0);
-    let ambient_scale = ((0.48 + 0.52 * t) * brightness_scale.clamp(0.65, 1.35)).clamp(0.38, 1.35);
+    let b_clamped = brightness_scale.clamp(0.65, 1.35);
+    let ambient_scale = ((0.48 + 0.52 * t) * b_clamped).clamp(0.38, 1.35);
     let sun_scale = ((0.56 + 0.44 * t) * brightness_scale.clamp(0.70, 1.30)).clamp(0.48, 1.35);
-    let fog_scale = ((0.55 + 0.45 * t) * brightness_scale.clamp(0.65, 1.35)).clamp(0.40, 1.35);
+    let fog_scale = ((0.55 + 0.45 * t) * b_clamped).clamp(0.40, 1.35);
 
     let mut amb_r = palette.zenith_rgb[0] as f32 * 0.75 + palette.horizon_rgb[0] as f32 * 0.25;
     let mut amb_g = palette.zenith_rgb[1] as f32 * 0.75 + palette.horizon_rgb[1] as f32 * 0.25;
@@ -843,6 +845,16 @@ fn apply_sky_matched_lighting_in_place(
             continue;
         }
         let props = find_export_properties(upk, exp, mod_bytes);
+        let dir_has_active_brightness = matches!(
+            cls,
+            "DominantDirectionalLightComponent" | "DirectionalLightComponent"
+        ) && props.iter().any(|p| {
+            p.tag_type == "FloatProperty"
+                && p.size == 4
+                && p.name == "Brightness"
+                && exp.serial_offset + p.value_offset + 4 <= mod_bytes.len()
+                && read_f32_le(mod_bytes, exp.serial_offset + p.value_offset) > 0.01
+        });
         for p in props {
             let abs = exp.serial_offset + p.value_offset;
             match cls {
@@ -882,8 +894,9 @@ fn apply_sky_matched_lighting_in_place(
                 "DominantDirectionalLightComponent" | "DirectionalLightComponent" => {
                     if p.tag_type == "StructProperty" && p.size == 4 {
                         if p.name == "LightColor" {
-                            // Scale RGB when dark (sun_scale.min(1.0)) since many sun actors omit Brightness (default 1.0)
-                            if patch_bgra_color_in_place(mod_bytes, abs, palette.key_rgb, 0.72, sun_scale.min(1.0)) {
+                            // Only dim LightColor RGB when the directional light lacks an active Brightness float
+                            let rgb_scale = if dir_has_active_brightness { 1.0 } else { sun_scale.min(1.0) };
+                            if patch_bgra_color_in_place(mod_bytes, abs, palette.key_rgb, 0.72, rgb_scale) {
                                 hits += 1;
                             }
                         } else if p.name == "BloomTint" {
@@ -1285,15 +1298,25 @@ pub fn inject_custom_sky_into_arena_with_options(
         for &(smc_idx, _) in &sky_smcs {
             let exp = &upk.exports[smc_idx];
             let props = find_export_properties(&upk, exp, &mod_bytes);
-            if let Some(mp) = props.iter().find(|p| p.name == "Materials" && p.tag_type == "ArrayProperty" && p.size >= 8) {
-                let abs = exp.serial_offset + mp.value_offset;
-                let cnt = read_i32_le(&mod_bytes, abs).clamp(1, 16) as usize;
-                for k in 0..cnt {
-                    if 4 + (k + 1) * 4 <= mp.size {
-                        write_i32_le(&mut mod_bytes, abs + 4 + k * 4, sky_mic_exp1);
+            if let Some(mp) = props.iter().find(|p| p.name == "Materials" && p.tag_type == "ArrayProperty" && p.size >= 4) {
+                if mp.size >= 8 {
+                    let abs = exp.serial_offset + mp.value_offset;
+                    let cnt = read_i32_le(&mod_bytes, abs).clamp(1, 16) as usize;
+                    for k in 0..cnt {
+                        if 4 + (k + 1) * 4 <= mp.size {
+                            write_i32_le(&mut mod_bytes, abs + 4 + k * 4, sky_mic_exp1);
+                        }
                     }
+                    grafted_domes += 1;
+                } else if mp.value_offset >= 8 && mp.value_offset + 4 <= exp.serial_size {
+                    let mut smc_ser = upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size].to_vec();
+                    write_i32_le(&mut smc_ser, mp.value_offset - 8, 8);
+                    write_i32_le(&mut smc_ser, mp.value_offset, 1);
+                    let ins = mp.value_offset + 4;
+                    smc_ser.splice(ins..ins, sky_mic_exp1.to_le_bytes());
+                    replacements.push((smc_idx, smc_ser));
+                    grafted_domes += 1;
                 }
-                grafted_domes += 1;
             } else {
                 let mut smc_ser = upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size].to_vec();
                 if let Some((_, props_end, _)) = find_props_bounds_extra(&upk, &added_names, &smc_ser) {
@@ -1411,13 +1434,18 @@ pub fn inject_custom_sky_into_arena_with_options(
     fs::write(&target_path, built).map_err(|e| e.to_string())?;
 
     let mut modified_pkgs = vec![arena_pkg.to_string()];
-    if match_lighting {
-        if let Some(comp) = sky_lighting_companion_pkg(arena_pkg) {
-            if let Ok(Some((real_comp, comp_hits))) =
-                patch_companion_arena_lighting(cooked_dir, comp, &palette, brightness_scale)
+    if let Some(comp) = sky_lighting_companion_pkg(arena_pkg) {
+        if match_lighting {
+            if let Some((real_comp, comp_hits)) =
+                patch_companion_arena_lighting(cooked_dir, comp, &palette, brightness_scale)?
             {
                 light_hits += comp_hits;
                 modified_pkgs.push(real_comp);
+            }
+        } else if let Some(real_comp) = find_exact_pkg_name_ci(cooked_dir, comp) {
+            let comp_path = cooked_dir.join(&real_comp);
+            if bak_path_for(&comp_path).is_file() {
+                restore_single_package(&comp_path);
             }
         }
     }

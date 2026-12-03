@@ -306,6 +306,8 @@ impl RLSwapperGui {
     }
 
     fn load_custom_audio_async(&mut self, src_path: PathBuf) {
+        self.custom_audio_load_gen = self.custom_audio_load_gen.wrapping_add(1);
+        let gen = self.custom_audio_load_gen;
         let saved_path = save_custom_audio_to_library(&src_path);
         self.saved_custom_audio_at = None;
         let name = saved_path
@@ -320,6 +322,7 @@ impl RLSwapperGui {
                 (pcm, wav, dur)
             });
             let _ = tx.send(WorkerEvent::CustomAudioLoaded {
+                gen,
                 path: saved_path,
                 name,
                 res,
@@ -437,6 +440,7 @@ impl RLSwapperGui {
                                         stream_index: stream_idx,
                                         target_wem_ids: Vec::new(),
                                         edits: edits_cl,
+                                        muted: false,
                                     });
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,
@@ -928,6 +932,7 @@ impl RLSwapperGui {
                                             stream_index: None,
                                             target_wem_ids: wems,
                                             edits: edits_cl,
+                                            muted: false,
                                         });
                                         let _ = tx.send(WorkerEvent::OperationDone {
                                             success: true,
@@ -951,83 +956,121 @@ impl RLSwapperGui {
                         }
                     }
                 }
+                let mute_lbl = if let Some(vi) = self.gameplay_sfx_selected_var_idx {
+                    format!("Mute Var #{}", vi + 1)
+                } else {
+                    "Mute Sound".into()
+                };
                 if rui
-                    .add_enabled(can_act, pill_button("Mute Sound", LEMON))
-                    .on_hover_text("Silence this gameplay event without muting unrelated sounds in the bank")
+                    .add_enabled(can_act, pill_button(&mute_lbl, LEMON))
+                    .on_hover_text("Silence this gameplay event (or selected variation) without muting unrelated sounds in the bank")
                     .clicked()
                 {
                     if let Some(entry) = sel_entry.clone() {
-                        self.stop_audio_preview();
-                        self.is_busy = true;
-                        let cdir = PathBuf::from(&self.cooked_dir);
-                        let wems = entry.wem_ids.clone();
-                        self.spawn_op_with_repaint(move |tx| match mute_bnk_wems(&cdir, &entry.bnk_filename, &wems) {
-                            Ok(msg) => {
-                                let rec = ActiveSwapRecord {
-                                    target_pkg: entry.bnk_filename.clone(),
-                                    donor_desc: format!("Muted: {}", entry.label),
-                                    target_desc: format!("Gameplay: {}", entry.label),
-                                    kind: "AUDIO".into(),
-                                    slot: "GAMEPLAY".into(),
-                                    ..Default::default()
-                                };
-                                let _ = tx.send(WorkerEvent::OperationDone {
-                                    success: true,
-                                    message: msg,
-                                    swapped_pkgs: vec![rec],
-                                    cleared_pkgs: vec![],
-                                    studio_delta: None,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx.send(WorkerEvent::OperationDone {
-                                    success: false,
-                                    message: e,
-                                    swapped_pkgs: vec![],
-                                    cleared_pkgs: vec![],
-                                    studio_delta: None,
-                                });
-                            }
-                        });
+                        let wems: Vec<u32> = if let Some(vi) = self.gameplay_sfx_selected_var_idx {
+                            entry.wem_ids.get(vi).copied().into_iter().collect()
+                        } else {
+                            entry.wem_ids.clone()
+                        };
+                        if !wems.is_empty() {
+                            self.stop_audio_preview();
+                            self.is_busy = true;
+                            let cdir = PathBuf::from(&self.cooked_dir);
+                            self.spawn_op_with_repaint(move |tx| match mute_bnk_wems(&cdir, &entry.bnk_filename, &wems) {
+                                Ok(msg) => {
+                                    let rec = ActiveSwapRecord {
+                                        target_pkg: entry.bnk_filename.clone(),
+                                        donor_desc: format!("Muted: {}", entry.label),
+                                        target_desc: format!("Gameplay: {}", entry.label),
+                                        kind: "AUDIO".into(),
+                                        slot: "GAMEPLAY".into(),
+                                        ..Default::default()
+                                    };
+                                    let mut sd = StudioStateDelta {
+                                        force_refresh_swaps: true,
+                                        ..Default::default()
+                                    };
+                                    sd.custom_audio_add.push(ActiveCustomAudioEntry {
+                                        target_bnk: entry.bnk_filename,
+                                        target_desc: format!("Gameplay: {}", entry.label),
+                                        category: "GAMEPLAY".into(),
+                                        source_file: String::new(),
+                                        display_name: format!("Muted: {}", entry.label),
+                                        stream_index: None,
+                                        target_wem_ids: wems,
+                                        edits: CustomAudioEditParams::default(),
+                                        muted: true,
+                                    });
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: true,
+                                        message: msg,
+                                        swapped_pkgs: vec![rec],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: Some(sd),
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: false,
+                                        message: e,
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                }
+                            });
+                        }
                     }
                 }
                 if let Some(ref entry) = sel_entry {
+                    let reset_lbl = if let Some(vi) = self.gameplay_sfx_selected_var_idx {
+                        format!("Reset Var #{}", vi + 1)
+                    } else {
+                        "Reset Sound".into()
+                    };
                     if entry.is_modified
                         && rui
-                            .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset Sound", CORAL))
-                            .on_hover_text("Restore only this gameplay sound while preserving other edited sounds in the bank")
+                            .add_enabled(!self.is_busy && !self.rl_running, pill_button(&reset_lbl, CORAL))
+                            .on_hover_text("Restore this gameplay sound (or selected variation) while preserving other edited sounds in the bank")
                             .clicked()
                     {
-                        self.stop_audio_preview();
-                        let bnk_f = entry.bnk_filename.clone();
-                        let wems = entry.wem_ids.clone();
-                        self.state.active_studio.custom_audio.retain(|ca| {
-                            !(ca.target_bnk.eq_ignore_ascii_case(&bnk_f) && ca.target_wem_ids == wems)
-                        });
-                        self.save_state();
-                        self.is_busy = true;
-                        let cdir = PathBuf::from(&self.cooked_dir);
-                        self.spawn_op_with_repaint(move |tx| match restore_bnk_wems_from_pristine(&cdir, &bnk_f, &wems) {
-                            Ok((msg, full_bank_restored)) => {
-                                let cleared = if full_bank_restored { vec![bnk_f] } else { vec![] };
-                                let _ = tx.send(WorkerEvent::OperationDone {
-                                    success: true,
-                                    message: msg,
-                                    swapped_pkgs: vec![],
-                                    cleared_pkgs: cleared,
-                                    studio_delta: None,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx.send(WorkerEvent::OperationDone {
-                                    success: false,
-                                    message: e,
-                                    swapped_pkgs: vec![],
-                                    cleared_pkgs: vec![],
-                                    studio_delta: None,
-                                });
-                            }
-                        });
+                        let wems: Vec<u32> = if let Some(vi) = self.gameplay_sfx_selected_var_idx {
+                            entry.wem_ids.get(vi).copied().into_iter().collect()
+                        } else {
+                            entry.wem_ids.clone()
+                        };
+                        if !wems.is_empty() {
+                            self.stop_audio_preview();
+                            let bnk_f = entry.bnk_filename.clone();
+                            self.is_busy = true;
+                            let cdir = PathBuf::from(&self.cooked_dir);
+                            self.spawn_op_with_repaint(move |tx| match restore_bnk_wems_from_pristine(&cdir, &bnk_f, &wems) {
+                                Ok((msg, full_bank_restored)) => {
+                                    let cleared = if full_bank_restored { vec![bnk_f.clone()] } else { vec![] };
+                                    let sd = StudioStateDelta {
+                                        custom_audio_remove: vec![(bnk_f, wems)],
+                                        force_refresh_swaps: true,
+                                        ..Default::default()
+                                    };
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: true,
+                                        message: msg,
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: cleared,
+                                        studio_delta: Some(sd),
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: false,
+                                        message: e,
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                }
+                            });
+                        }
                     }
                 }
             });
@@ -1120,8 +1163,10 @@ impl RLSwapperGui {
                                         let Some(entry) = self.gameplay_sfx_cache.get(ri) else {
                                             continue;
                                         };
-                                        let first_si = entry.stream_indices.first().copied().unwrap_or(0);
-                                        let k = format!("{}#{}", entry.bnk_filename.to_ascii_lowercase(), first_si);
+                                        let first_si_opt = entry.stream_indices.iter().copied().flatten().next();
+                                        let k = first_si_opt
+                                            .map(|si| format!("{}#{}", entry.bnk_filename.to_ascii_lowercase(), si))
+                                            .unwrap_or_default();
                                         let dur_str = format_duration_short(entry.primary_duration_secs);
                                         let badge = if entry.wem_ids.len() > 1 {
                                             format!("{}x · {}", entry.wem_ids.len(), dur_str)
@@ -1136,13 +1181,13 @@ impl RLSwapperGui {
                                             &title,
                                             Some(&badge),
                                             entry.is_modified,
-                                            !entry.stream_indices.is_empty(),
-                                            playing_key.as_deref() == Some(k.as_str()),
-                                            loading_key.as_deref() == Some(k.as_str()),
+                                            first_si_opt.is_some(),
+                                            first_si_opt.is_some() && playing_key.as_deref() == Some(k.as_str()),
+                                            first_si_opt.is_some() && loading_key.as_deref() == Some(k.as_str()),
                                         ) {
                                             AudioRowAction::Select => next_event_idx = Some(pos),
                                             AudioRowAction::TogglePlay => {
-                                                if let Some(&si) = entry.stream_indices.first() {
+                                                if let Some(si) = first_si_opt {
                                                     play_req = Some((entry.bnk_filename.clone(), si));
                                                 }
                                             }
@@ -1290,15 +1335,20 @@ impl RLSwapperGui {
                                 .max_height(var_h)
                                 .show(wui, |sui| {
                                     for (vi, &wid) in entry.wem_ids.iter().enumerate() {
-                                        let si = entry.stream_indices.get(vi).copied().unwrap_or(0);
+                                        let stream_opt = entry.stream_indices.get(vi).copied().flatten();
+                                        let si = stream_opt.unwrap_or(0);
                                         let k = format!("{}#{}", entry.bnk_filename.to_ascii_lowercase(), si);
-                                        let is_p = playing_key.as_deref() == Some(k.as_str());
-                                        let is_l = loading_key.as_deref() == Some(k.as_str());
-                                        let dur_s = bank_sum
-                                            .and_then(|b| b.streams.get(si))
+                                        let is_p = stream_opt.is_some() && playing_key.as_deref() == Some(k.as_str());
+                                        let is_l = stream_opt.is_some() && loading_key.as_deref() == Some(k.as_str());
+                                        let dur_s = stream_opt
+                                            .and_then(|s_idx| bank_sum.and_then(|b| b.streams.get(s_idx)))
                                             .map(|st| format_duration_short(st.duration_secs))
                                             .unwrap_or_else(|| format_duration_short(entry.primary_duration_secs));
-                                        let lbl = format!("Variation #{}  ({})", vi + 1, dur_s);
+                                        let lbl = if stream_opt.is_some() {
+                                            format!("Variation #{}  ({})", vi + 1, dur_s)
+                                        } else {
+                                            format!("Variation #{}  (Muted)", vi + 1)
+                                        };
                                         let badge_id = format!("0x{:08X}", wid);
                                         match audio_picker_row(
                                             sui,
@@ -1307,7 +1357,7 @@ impl RLSwapperGui {
                                             &lbl,
                                             Some(&badge_id),
                                             false,
-                                            true,
+                                            stream_opt.is_some(),
                                             is_p,
                                             is_l,
                                         ) {
@@ -1315,7 +1365,9 @@ impl RLSwapperGui {
                                                 self.gameplay_sfx_selected_var_idx = Some(vi);
                                             }
                                             AudioRowAction::TogglePlay => {
-                                                play_req = Some((entry.bnk_filename.clone(), si));
+                                                if let Some(s_idx) = stream_opt {
+                                                    play_req = Some((entry.bnk_filename.clone(), s_idx));
+                                                }
                                             }
                                             AudioRowAction::None => {}
                                         }
@@ -1701,19 +1753,34 @@ impl RLSwapperGui {
                             self.spawn_op_with_repaint(move |tx| match mute_bnk_bank(&cdir, &tf) {
                                 Ok(msg) => {
                                     let rec = ActiveSwapRecord {
-                                        target_pkg: tf,
+                                        target_pkg: tf.clone(),
                                         donor_desc: "Muted (.bnk)".into(),
-                                        target_desc: tl,
+                                        target_desc: tl.clone(),
                                         kind: "AUDIO".into(),
                                         slot: slot_name.into(),
                                         ..Default::default()
                                     };
+                                    let mut sd = StudioStateDelta {
+                                        force_refresh_swaps: true,
+                                        ..Default::default()
+                                    };
+                                    sd.custom_audio_add.push(ActiveCustomAudioEntry {
+                                        target_bnk: tf,
+                                        target_desc: tl,
+                                        category: slot_name.into(),
+                                        source_file: String::new(),
+                                        display_name: "Muted (.bnk)".into(),
+                                        stream_index: None,
+                                        target_wem_ids: Vec::new(),
+                                        edits: CustomAudioEditParams::default(),
+                                        muted: true,
+                                    });
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: None,
+                                        studio_delta: Some(sd),
                                     });
                                 }
                                 Err(e) => {
@@ -2234,6 +2301,7 @@ impl RLSwapperGui {
                                             stream_index: stream_idx,
                                             target_wem_ids: Vec::new(),
                                             edits: edits_cl,
+                                            muted: false,
                                         });
                                         let _ = tx.send(WorkerEvent::OperationDone {
                                             success: true,

@@ -310,7 +310,7 @@ pub fn ensure_pristine_before_swap(target_path: &Path) -> Result<PathBuf, String
         clear_readonly(&bak);
         fs::copy(target_path, &bak).map_err(|e| e.to_string())?;
         clear_readonly(&bak);
-        if !vpath.exists() {
+        if !is_avatar_border_modified(target_path) {
             clear_readonly(&vpath);
             if fs::copy(target_path, &vpath).is_ok() {
                 clear_readonly(&vpath);

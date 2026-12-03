@@ -537,6 +537,7 @@ impl RLSwapperGui {
             self.sky_brightness = 1.0;
             self.sky_hide_clouds = true;
             self.sky_match_lighting = true;
+            self.sky_preview_dirty = true;
         }
     }
 
@@ -765,8 +766,13 @@ impl RLSwapperGui {
         if self.state.active_studio.flag.as_ref().map_or(false, |f| f.antenna_pkg.eq_ignore_ascii_case(pkg_name)) {
             self.state.active_studio.flag = None;
         }
-        if self.state.active_studio.loading.as_ref().map_or(false, |l| l.target_pkg.eq_ignore_ascii_case(pkg_name)) {
-            self.state.active_studio.loading = None;
+        if let Some(ref l) = self.state.active_studio.loading {
+            if l.target_pkg.eq_ignore_ascii_case(pkg_name)
+                || (l.target_pkg == "__ALL_MAP_IMAGES__"
+                    && !self.state.active_swaps.values().any(|r| r.kind == "LOADING"))
+            {
+                self.state.active_studio.loading = None;
+            }
         }
         if let Some(ref mut sky) = self.state.active_studio.sky {
             sky.target_pkgs.retain(|(_, p)| !p.eq_ignore_ascii_case(pkg_name));
@@ -789,7 +795,7 @@ impl RLSwapperGui {
 
     /// Restores a single target package to vanilla, updates persisted state, clears RL cache, and refreshes views.
     pub(crate) fn restore_target_pkg(&mut self, pkg_name: &str, display_label: &str) {
-        if self.is_busy {
+        if self.is_busy || self.rl_restarting {
             return;
         }
         self.stop_audio_preview();
@@ -808,12 +814,10 @@ impl RLSwapperGui {
             };
             match res {
                 Ok(msg) => {
+                    self.health_bak_set.remove("splash.bmp");
                     self.state.active_swaps.remove("splash.bmp");
                     self.state.swap_history.retain(|x| x != "splash.bmp");
-                    self.splash_custom_img = None;
-                    self.splash_custom_label.clear();
-                    self.splash_source_path = None;
-                    self.splash_preview_dirty = true;
+                    self.mark_package_restored_side_effects("Splash.bmp");
                     self.bump_swaps_revision();
                     self.save_state();
                     self.refresh_health_report();
@@ -844,6 +848,7 @@ impl RLSwapperGui {
                         self.inp_has_backup = false;
                         self.inp_ini_readonly_now = false;
                     }
+                    self.health_bak_set.remove("tainput.ini");
                     self.state.active_swaps.remove("tainput.ini");
                     self.state.swap_history.retain(|x| x != "tainput.ini");
                     self.bump_swaps_revision();
@@ -879,6 +884,7 @@ impl RLSwapperGui {
                         self.gfx_inferred_preset = None;
                         self.gfx_has_backup = false;
                     }
+                    self.health_bak_set.remove("tasystemsettings.ini");
                     self.state.active_swaps.remove("tasystemsettings.ini");
                     self.state.swap_history.retain(|x| x != "tasystemsettings.ini");
                     self.gfx_diff_cache_dirty = true;
@@ -914,17 +920,42 @@ impl RLSwapperGui {
             };
             return;
         }
-        clear_rl_texture_cache();
         let low = pkg_name.to_lowercase();
+        self.health_bak_set.remove(&low);
         self.state.active_swaps.remove(&low);
         self.state.swap_history.retain(|x| x != &low);
         self.mark_package_restored_side_effects(pkg_name);
         append_swap_history_log(&format!("RESTORE {} ({})", display_label, pkg_name));
+
+        // If this is a sublevel skybox package, also restore its companion arena lighting/fog UPK
+        let mut comp_err: Option<String> = None;
+        if let Some(comp) = sky_lighting_companion_pkg(pkg_name) {
+            let comp_p = Path::new(&self.cooked_dir).join(comp);
+            let comp_bak = bak_path_for(&comp_p).exists();
+            if self.is_pkg_swapped(comp) || comp_bak {
+                if restore_single_package(&comp_p) || !comp_bak {
+                    let clow = comp.to_lowercase();
+                    self.health_bak_set.remove(&clow);
+                    self.state.active_swaps.remove(&clow);
+                    self.state.swap_history.retain(|x| x != &clow);
+                    self.mark_package_restored_side_effects(comp);
+                } else {
+                    comp_err = Some(format!("Restored {}, but failed restoring companion lighting {}", display_label, comp));
+                }
+            }
+        }
+
+        clear_rl_texture_cache();
         self.bump_swaps_revision();
         self.save_state();
         self.refresh_health_report();
-        self.status_is_error = false;
-        self.status_text = format!("Restored {}", display_label);
+        if let Some(err) = comp_err {
+            self.status_is_error = true;
+            self.status_text = err;
+        } else {
+            self.status_is_error = false;
+            self.status_text = format!("Restored {}", display_label);
+        }
     }
 
     pub(crate) fn active_paint_spec(&self) -> Option<PaintColorSpec> {
@@ -1071,7 +1102,7 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn undo_last_swap(&mut self) {
-        if self.is_busy {
+        if self.is_busy || self.rl_restarting {
             return;
         }
         if let Err(e) = ensure_rl_closed_for_write(Path::new(&self.cooked_dir)) {
@@ -1091,11 +1122,9 @@ impl RLSwapperGui {
                     };
                     match res {
                         Ok(msg) => {
+                            self.health_bak_set.remove(&last_key);
                             self.state.active_swaps.remove(&last_key);
-                            self.splash_custom_img = None;
-                            self.splash_custom_label.clear();
-                            self.splash_source_path = None;
-                            self.splash_preview_dirty = true;
+                            self.mark_package_restored_side_effects("Splash.bmp");
                             self.bump_swaps_revision();
                             self.save_state();
                             self.refresh_health_report();
@@ -1127,6 +1156,7 @@ impl RLSwapperGui {
                                 self.inp_has_backup = false;
                                 self.inp_ini_readonly_now = false;
                             }
+                            self.health_bak_set.remove(&last_key);
                             self.state.active_swaps.remove(&last_key);
                             self.bump_swaps_revision();
                             self.save_state();
@@ -1162,6 +1192,7 @@ impl RLSwapperGui {
                                 self.gfx_inferred_preset = None;
                                 self.gfx_has_backup = false;
                             }
+                            self.health_bak_set.remove(&last_key);
                             self.state.active_swaps.remove(&last_key);
                             self.gfx_diff_cache_dirty = true;
                             self.bump_swaps_revision();
@@ -1188,6 +1219,7 @@ impl RLSwapperGui {
                     self.status_text = format!("Failed restoring {} — make sure Rocket League is closed", rec.target_desc);
                     return;
                 }
+                self.health_bak_set.remove(&last_key);
                 self.state.active_swaps.remove(&last_key);
                 clear_rl_texture_cache();
                 self.mark_package_restored_side_effects(&rec.target_pkg);
@@ -1204,7 +1236,7 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn reset_all_swaps(&mut self) {
-        if self.is_busy {
+        if self.is_busy || self.rl_restarting {
             return;
         }
         let cdir = PathBuf::from(&self.cooked_dir);
@@ -1224,12 +1256,10 @@ impl RLSwapperGui {
         for (k, pkg) in active_keys {
             if pkg.eq_ignore_ascii_case("Splash.bmp") {
                 if !is_splash_swapped(&cdir) || restore_custom_splash_bmp(&cdir).is_ok() {
+                    self.health_bak_set.remove(&k);
                     self.state.active_swaps.remove(&k);
                     self.state.swap_history.retain(|x| x != &k);
-                    self.splash_custom_img = None;
-                    self.splash_custom_label.clear();
-                    self.splash_source_path = None;
-                    self.splash_preview_dirty = true;
+                    self.mark_package_restored_side_effects("Splash.bmp");
                 } else {
                     failed_pkgs.push(pkg);
                 }
@@ -1238,6 +1268,7 @@ impl RLSwapperGui {
             if pkg.eq_ignore_ascii_case("TAInput.ini") {
                 let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
                 if !bak_ex || restore_input_ini_backup().is_ok() {
+                    self.health_bak_set.remove(&k);
                     self.state.active_swaps.remove(&k);
                     self.state.swap_history.retain(|x| x != &k);
                 } else {
@@ -1248,6 +1279,7 @@ impl RLSwapperGui {
             if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
                 let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
                 if !bak_ex || restore_graphics_ini_backup().is_ok() {
+                    self.health_bak_set.remove(&k);
                     self.state.active_swaps.remove(&k);
                     self.state.swap_history.retain(|x| x != &k);
                 } else {
@@ -1258,6 +1290,7 @@ impl RLSwapperGui {
             let tp = cdir.join(&pkg);
             let bak_ex = bak_path_for(&tp).exists();
             if restore_single_package(&tp) || !bak_ex {
+                self.health_bak_set.remove(&k);
                 self.state.active_swaps.remove(&k);
                 self.state.swap_history.retain(|x| x != &k);
                 self.mark_package_restored_side_effects(&pkg);
@@ -1269,19 +1302,17 @@ impl RLSwapperGui {
         for pkg in &fresh_rep.bak_filenames {
             if pkg.eq_ignore_ascii_case("Splash.bmp") {
                 if restore_custom_splash_bmp(&cdir).is_ok() {
-                    self.splash_custom_img = None;
-                    self.splash_custom_label.clear();
-                    self.splash_source_path = None;
-                    self.splash_preview_dirty = true;
+                    self.health_bak_set.remove("splash.bmp");
+                    self.mark_package_restored_side_effects("Splash.bmp");
                 } else if is_splash_swapped(&cdir) {
                     failed_pkgs.push(pkg.clone());
                 }
                 continue;
             }
-            if !restore_single_package(&cdir.join(pkg)) {
-                if !failed_pkgs.iter().any(|f| f.eq_ignore_ascii_case(pkg)) {
-                    failed_pkgs.push(pkg.clone());
-                }
+            if restore_single_package(&cdir.join(pkg)) {
+                self.health_bak_set.remove(&pkg.to_lowercase());
+            } else if !failed_pkgs.iter().any(|f| f.eq_ignore_ascii_case(pkg)) {
+                failed_pkgs.push(pkg.clone());
             }
         }
         self.inp_has_backup = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
@@ -1318,6 +1349,7 @@ impl RLSwapperGui {
         self.coalesced_load_attempted = false;
         clear_rl_texture_cache();
         if failed_pkgs.is_empty() {
+            self.health_bak_set.clear();
             self.state.active_swaps.clear();
             self.state.swap_history.clear();
             self.state.active_studio = ActiveStudioState::default();
@@ -1517,6 +1549,20 @@ impl RLSwapperGui {
             .custom_audio
             .iter()
             .filter_map(|ca| {
+                if ca.muted {
+                    return Some(PresetCustomAudioClip {
+                        target_bnk: ca.target_bnk.clone(),
+                        target_desc: ca.target_desc.clone(),
+                        category: ca.category.clone(),
+                        ext: String::new(),
+                        display_name: ca.display_name.clone(),
+                        stream_index: ca.stream_index,
+                        target_wem_ids: ca.target_wem_ids.clone(),
+                        edits: ca.edits,
+                        muted: true,
+                        audio_b64: String::new(),
+                    });
+                }
                 let p = Path::new(&ca.source_file);
                 let meta = fs::metadata(p).ok()?;
                 if meta.len() > 16 * 1024 * 1024 {
@@ -1537,6 +1583,7 @@ impl RLSwapperGui {
                     stream_index: ca.stream_index,
                     target_wem_ids: ca.target_wem_ids.clone(),
                     edits: ca.edits,
+                    muted: false,
                     audio_b64: base64::engine::general_purpose::STANDARD.encode(raw),
                 })
             })
@@ -1545,6 +1592,16 @@ impl RLSwapperGui {
             read_current_input_settings()
                 .map(|(c, _, _)| c)
                 .or_else(|| Some(self.inp_cfg.clone()))
+        } else {
+            None
+        };
+        let graphics_cfg = if self.state.active_graphics_preset.is_some()
+            || self.gfx_has_backup
+            || self.state.active_swaps.contains_key("tasystemsettings.ini")
+        {
+            read_current_graphics_settings()
+                .map(|(c, _, _)| c)
+                .or_else(|| Some(self.gfx_cfg.clone()))
         } else {
             None
         };
@@ -1559,12 +1616,7 @@ impl RLSwapperGui {
             custom_ball,
             custom_hud: self.state.active_studio.hud.clone(),
             workshop_map_id: self.state.active_studio.workshop_map_id.clone(),
-            graphics_cfg: self
-                .state
-                .active_graphics_preset
-                .as_ref()
-                .and_then(|_| read_current_graphics_settings().map(|(c, _, _)| c))
-                .or_else(|| self.state.active_graphics_preset.as_ref().map(|_| self.gfx_cfg.clone())),
+            graphics_cfg,
             input_cfg,
             custom_flag,
             custom_loading,
@@ -1576,7 +1628,7 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn apply_preset(&mut self, pr_raw: LoadoutPreset, clean_first: bool) {
-        if self.is_busy {
+        if self.is_busy || self.rl_restarting {
             return;
         }
         let cdir = PathBuf::from(&self.cooked_dir);
@@ -2056,15 +2108,17 @@ impl RLSwapperGui {
                                     ..Default::default()
                                 });
                             }
-                            if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
-                                studio_delta.sky = Some(ActiveCustomSkyRef {
-                                    label: sk.label.clone(),
-                                    target_pkgs: succ,
-                                    image_file: f,
-                                    brightness: sk.brightness,
-                                    hide_clouds: sk.hide_clouds,
-                                    match_lighting: sk.match_lighting,
-                                });
+                            if !succ.is_empty() {
+                                if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
+                                    studio_delta.sky = Some(ActiveCustomSkyRef {
+                                        label: sk.label.clone(),
+                                        target_pkgs: succ,
+                                        image_file: f,
+                                        brightness: sk.brightness,
+                                        hide_clouds: sk.hide_clouds,
+                                        match_lighting: sk.match_lighting,
+                                    });
+                                }
                             }
                             if !skips.is_empty() && applied_recs.iter().all(|r| r.kind != "SKY") {
                                 err_list.push(skips[0].clone());
@@ -2076,6 +2130,38 @@ impl RLSwapperGui {
             }
 
             for (ci, ca) in pr_cl.custom_audio.iter().enumerate() {
+                if ca.muted {
+                    let res = if !ca.target_wem_ids.is_empty() {
+                        mute_bnk_wems(&cdir, &ca.target_bnk, &ca.target_wem_ids)
+                    } else {
+                        mute_bnk_bank(&cdir, &ca.target_bnk)
+                    };
+                    match res {
+                        Ok(_) => {
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: ca.target_bnk.clone(),
+                                donor_desc: ca.display_name.clone(),
+                                target_desc: ca.target_desc.clone(),
+                                kind: "AUDIO".into(),
+                                slot: ca.category.clone(),
+                                ..Default::default()
+                            });
+                            studio_delta.custom_audio_add.push(ActiveCustomAudioEntry {
+                                target_bnk: ca.target_bnk.clone(),
+                                target_desc: ca.target_desc.clone(),
+                                category: ca.category.clone(),
+                                source_file: String::new(),
+                                display_name: ca.display_name.clone(),
+                                stream_index: ca.stream_index,
+                                target_wem_ids: ca.target_wem_ids.clone(),
+                                edits: ca.edits,
+                                muted: true,
+                            });
+                        }
+                        Err(e) => err_list.push(e),
+                    }
+                    continue;
+                }
                 if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(ca.audio_b64.trim()) {
                     let lib_dir = get_custom_items_dir("Audio");
                     let ext = if ca.ext.trim().is_empty() { "wav" } else { ca.ext.trim() };
@@ -2118,6 +2204,7 @@ impl RLSwapperGui {
                                     stream_index: ca.stream_index,
                                     target_wem_ids: ca.target_wem_ids.clone(),
                                     edits: ca.edits,
+                                    muted: false,
                                 });
                             }
                             Err(e) => err_list.push(e),
@@ -2313,6 +2400,27 @@ impl RLSwapperGui {
                             self.open_image_cropper(ctx, ct, Some(p), im.to_rgba8(), fname);
                         }
                     }
+                    ActiveTab::Skyboxes => match image::open(&p) {
+                        Ok(im) => {
+                            let rgba = im.to_rgba8();
+                            let lbl = p
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Custom Sky")
+                                .to_string();
+                            let _ = save_custom_image_to_library("Skies", &lbl, &rgba);
+                            self.saved_skies_at = None;
+                            self.sky_custom_img = Some(rgba);
+                            self.sky_label = lbl.clone();
+                            self.sky_preview_dirty = true;
+                            self.status_is_error = false;
+                            self.status_text = format!("Loaded custom skybox '{}'", lbl);
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = format!("Could not load dropped skybox image: {e}");
+                        }
+                    },
                     _ => {
                         self.active_tab = ActiveTab::Decals;
                         self.import_decal_file(&p);

@@ -1066,6 +1066,15 @@ pub fn swap_item_packages_with_options(
         return swap_item_packages(cooked_dir, donor_item, target_item, paint_color);
     }
 
+    if let Some(pc) = paint_color {
+        let paint_opts = MultiTonePaintOptions {
+            primary: Some(pc.clone()),
+            secondary: None,
+            glow_scale: 1.0,
+        };
+        return swap_item_packages_with_paint_options(cooked_dir, donor_item, target_item, &paint_opts, true);
+    }
+
     // Swap donor -> target AND strip owned paint settings so owned painted target won't tint unpainted donor
     let target_path = cooked_dir.join(&target_item.asset_package);
     let donor_raw_path = cooked_dir.join(&donor_item.asset_package);
@@ -1179,6 +1188,7 @@ pub fn swap_item_packages_with_paint_options(
 
     let mut color_edits = 0usize;
     let mut tex_tints = 0usize;
+    let mut stripped_count = 0usize;
     let (donor_data, donor_key) = if paint_opts.is_active() {
         let (donor_upk, donor_orig_raw) = unpack_upk_from_disk(donor_path)?;
         let mut mod_bytes = donor_upk.file_bytes.clone();
@@ -1189,7 +1199,7 @@ pub fn swap_item_packages_with_paint_options(
             .unwrap();
         let paint_plan = UpkPaintPlan::analyze(&donor_upk, &mod_bytes, ref_color);
         color_edits = inject_paint_color_with_options(&donor_upk, &mut mod_bytes, paint_opts, &paint_plan);
-        let (paint_reps, added_names, resized_edits) = if let Some(ref prim) = paint_opts.primary {
+        let (paint_reps, mut all_added_names, resized_edits) = if let Some(ref prim) = paint_opts.primary {
             build_paint_resized_replacements_with_glow(
                 &donor_upk,
                 &mod_bytes,
@@ -1201,14 +1211,34 @@ pub fn swap_item_packages_with_paint_options(
             (Vec::new(), Vec::new(), 0)
         };
         color_edits += resized_edits;
-        let built = if !paint_reps.is_empty() || !added_names.is_empty() {
+        if strip_owned_paint {
+            stripped_count = strip_paint_settings_in_upk(&donor_upk, &mut mod_bytes, &mut all_added_names);
+        }
+        let built = if !paint_reps.is_empty() || !all_added_names.is_empty() {
+            let extra_reps = if paint_reps.is_empty() && color_edits == 0 {
+                if let Some(ref prim) = paint_opts.primary {
+                    let (tex_reps, tex_added_names) =
+                        crate::custom_studio::build_tinted_texture_replacements_with_names(&donor_upk, cooked_dir, prim);
+                    tex_tints = tex_reps.len();
+                    for nm in tex_added_names {
+                        if !all_added_names.iter().any(|x| x.eq_ignore_ascii_case(&nm)) {
+                            all_added_names.push(nm);
+                        }
+                    }
+                    tex_reps
+                } else {
+                    Vec::new()
+                }
+            } else {
+                paint_reps
+            };
             rebuild_upk_with_mod_resized_added_and_names_to_vec(
                 &donor_orig_raw,
                 &donor_upk,
                 &mod_bytes,
-                &paint_reps,
+                &extra_reps,
                 &[],
-                &added_names,
+                &all_added_names,
                 &donor_upk.key,
             )?
         } else if color_edits == 0 {
@@ -1235,6 +1265,7 @@ pub fn swap_item_packages_with_paint_options(
         } else {
             rebuild_upk_selective_chunks_to_vec(&donor_orig_raw, &donor_upk, &mod_bytes, &donor_upk.key)?
         };
+        let _ = stripped_count;
         (built, donor_upk.key)
     } else {
         let raw = fs::read(donor_path).map_err(|e| e.to_string())?;
@@ -1991,6 +2022,11 @@ pub fn build_fast_launch_args(cooked_dir: &Path, steam_no_eac: bool) -> Vec<&'st
     args
 }
 
+pub fn build_steam_launch_uri(cooked_dir: &Path, steam_no_eac: bool) -> String {
+    let args = build_fast_launch_args(cooked_dir, steam_no_eac).join("%20");
+    format!("steam://rungameid/252950//{}", args)
+}
+
 /// Launches Rocket League via Epic Games (`Sugar`), Steam (`252950`, with fast-boot flags), or direct executable.
 pub fn launch_rocket_league(
     cooked_dir: &Path,
@@ -2004,8 +2040,7 @@ pub fn launch_rocket_league(
 
     match plat {
         RlPlatform::Steam => {
-            let args = build_fast_launch_args(cooked_dir, steam_no_eac).join(" ");
-            let uri = format!("steam://rungameid/252950//{}", args);
+            let uri = build_steam_launch_uri(cooked_dir, steam_no_eac);
             shell_open_launch_uri(&uri).map_err(|e| format!("Failed launching Steam URI: {e}"))?;
             Ok(if steam_no_eac {
                 "Launching Rocket League via Steam (fast boot, -noeac)...".into()
@@ -2093,6 +2128,10 @@ mod health_tests {
         fs::write(splash.join("Splash.bmp.bak"), b"orig").unwrap();
         assert_eq!(build_fast_launch_args(&cooked, false), vec!["-nomovie"]);
         assert_eq!(build_fast_launch_args(&cooked, true), vec!["-nomovie", "-noeac"]);
+        assert_eq!(
+            build_steam_launch_uri(&cooked, true),
+            "steam://rungameid/252950//-nomovie%20-noeac"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -33,8 +33,11 @@ use rl_swapper::workshop::{
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
+
+static TEST_HUB_LOCK: Mutex<()> = Mutex::new(());
 
 fn detect_test_cooked_dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("RL_COOKED_DIR").map(PathBuf::from) {
@@ -58,6 +61,7 @@ fn detect_test_cooked_dir() -> Option<PathBuf> {
 
 #[test]
 fn test_v4_complete_pipeline() {
+    let _hub_guard = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(real_cooked_buf) = detect_test_cooked_dir() else {
         eprintln!("Skipping UPK integration test: Rocket League CookedPCConsole not found (set RL_COOKED_DIR to enable).");
         return;
@@ -185,6 +189,11 @@ fn test_v4_complete_pipeline() {
             fs::copy(&src, sandbox.join(f)).unwrap();
         }
     }
+    let v4_hub = std::env::temp_dir().join("rl_swapper_v4_test_hub");
+    let _ = fs::remove_dir_all(&v4_hub);
+    fs::create_dir_all(&v4_hub).unwrap();
+    let prev_hub = std::env::var_os("RL_SWAPPER_HUB_OVERRIDE");
+    std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &v4_hub);
 
     // 5a. Surgical Item Swap WITH ExportTable Rewiring Verification + Multi-Category + Car Body Trim Paint Test
     let target_item = catalog.iter().find(|i| i.asset_package.eq_ignore_ascii_case("Body_Backfire_SF.upk")).unwrap();
@@ -825,11 +834,17 @@ fn test_v4_complete_pipeline() {
         let _ = delete_library_map(&dl_entry);
     }
 
+    match prev_hub {
+        Some(v) => std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", v),
+        None => std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE"),
+    }
+    let _ = fs::remove_dir_all(&v4_hub);
     let _ = fs::remove_dir_all(&sandbox);
 }
 
 #[test]
 fn test_alphaconsole_real_world_parity() {
+    let _hub_guard = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use rl_swapper::custom_studio::parse_alphaconsole_decal_source;
     use rl_swapper::upk_engine::extract_package_guid;
     use std::collections::HashSet;
@@ -851,12 +866,24 @@ fn test_alphaconsole_real_world_parity() {
         "skin_octane_badbeats_SF.upk",
         "GameInfo_Soccar_SF.upk",
     ] {
+        let bak_p = rl_swapper::upk_engine::bak_path_for(&real_cooked.join(pkg));
         let vp = rl_swapper::upk_engine::vault_backup_path(&real_cooked.join(pkg));
-        let src = if vp.is_file() { vp } else { real_cooked.join(pkg) };
+        let src = if bak_p.is_file() {
+            bak_p
+        } else if vp.is_file() {
+            vp
+        } else {
+            real_cooked.join(pkg)
+        };
         if src.is_file() {
             fs::copy(&src, sandbox.join(pkg)).unwrap();
         }
     }
+    let ac_hub = std::env::temp_dir().join("rl_swapper_v4_ac_hub");
+    let _ = fs::remove_dir_all(&ac_hub);
+    fs::create_dir_all(&ac_hub).unwrap();
+    let prev_hub = std::env::var_os("RL_SWAPPER_HUB_OVERRIDE");
+    std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &ac_hub);
 
     let assert_ta_valid = |label: &str, raw: &[u8], upk: &rl_swapper::upk_engine::UnpackedUpk, expected_tex_exps1: &[usize]| {
         let pfx = parse_upk_prefix(raw).unwrap();
@@ -1026,5 +1053,10 @@ fn test_alphaconsole_real_world_parity() {
         assert!(restore_single_package(&sandbox.join("GameInfo_Soccar_SF.upk")));
     }
 
+    match prev_hub {
+        Some(v) => std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", v),
+        None => std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE"),
+    }
+    let _ = fs::remove_dir_all(&ac_hub);
     let _ = fs::remove_dir_all(&sandbox);
 }

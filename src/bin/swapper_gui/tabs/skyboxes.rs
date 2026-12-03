@@ -62,13 +62,16 @@ impl RLSwapperGui {
                     trigger_batch = true;
                 }
                 if let Some((ref title, ref pkg)) = sel_arena {
-                    if self.is_pkg_swapped(pkg)
+                    let any_swapped = self.is_pkg_swapped(pkg)
+                        || sky_lighting_companion_pkg(pkg).is_some_and(|c| self.is_pkg_swapped(c));
+                    if any_swapped
                         && rui
                             .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL))
                             .clicked()
                     {
-                        self.restore_target_pkg(pkg, title);
-                        if let Some(comp) = sky_lighting_companion_pkg(pkg) {
+                        if self.is_pkg_swapped(pkg) {
+                            self.restore_target_pkg(pkg, title);
+                        } else if let Some(comp) = sky_lighting_companion_pkg(pkg) {
                             if self.is_pkg_swapped(comp) {
                                 self.restore_target_pkg(comp, &format!("{} (Lighting)", title));
                             }
@@ -237,7 +240,9 @@ impl RLSwapperGui {
                                     for pos in range {
                                         let ri = filtered_idxs[pos];
                                         let (ref title, ref pkg) = self.sky_arenas[ri];
-                                        let swapped = is_pkg_swapped_cached(pkg, active_swaps, health_bak_set);
+                                        let swapped = is_pkg_swapped_cached(pkg, active_swaps, health_bak_set)
+                                            || sky_lighting_companion_pkg(pkg)
+                                                .is_some_and(|c| is_pkg_swapped_cached(c, active_swaps, health_bak_set));
                                         let tag = if swapped { Some(("Sky", MINT)) } else { None };
                                         if minimal_row(sui, sel_idx == pos, 26.0, None, 0.0, title, tag) {
                                             pick_arena = Some(pos);
@@ -290,6 +295,14 @@ impl RLSwapperGui {
                                     }
                                 })
                                 .collect();
+                            let mut cleared_pkgs = Vec::new();
+                            if !match_light {
+                                if let Some(comp) = sky_lighting_companion_pkg(&pkg) {
+                                    if !bak_path_for(&cdir.join(comp)).is_file() {
+                                        cleared_pkgs.push(comp.to_string());
+                                    }
+                                }
+                            }
                             let mut sd = StudioStateDelta::default();
                             if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
                                 sd.sky = Some(ActiveCustomSkyRef {
@@ -305,7 +318,7 @@ impl RLSwapperGui {
                                 success: true,
                                 message: msg,
                                 swapped_pkgs: recs,
-                                cleared_pkgs: vec![],
+                                cleared_pkgs,
                                 studio_delta: Some(sd),
                             });
                         }
@@ -357,27 +370,42 @@ impl RLSwapperGui {
                                 });
                             }
                             let mut sd = StudioStateDelta::default();
-                            if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
-                                sd.sky = Some(ActiveCustomSkyRef {
-                                    label: lbl,
-                                    target_pkgs: succ.clone(),
-                                    image_file: f,
-                                    brightness: bright,
-                                    hide_clouds: hide,
-                                    match_lighting: match_light,
-                                });
+                            if !succ.is_empty() {
+                                if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
+                                    sd.sky = Some(ActiveCustomSkyRef {
+                                        label: lbl,
+                                        target_pkgs: succ.clone(),
+                                        image_file: f,
+                                        brightness: bright,
+                                        hide_clouds: hide,
+                                        match_lighting: match_light,
+                                    });
+                                }
+                            }
+                            let mut cleared_pkgs = Vec::new();
+                            if !match_light {
+                                for (_, apkg) in &succ {
+                                    if let Some(comp) = sky_lighting_companion_pkg(apkg) {
+                                        if !bak_path_for(&cdir.join(comp)).is_file()
+                                            && !cleared_pkgs.iter().any(|p: &String| p.eq_ignore_ascii_case(comp))
+                                        {
+                                            cleared_pkgs.push(comp.to_string());
+                                        }
+                                    }
+                                }
                             }
                             let msg = if skips.is_empty() {
                                 format!("Applied custom sky to {} arena(s)", succ.len())
                             } else {
                                 format!("Applied sky to {} arena(s) ({} skipped)", succ.len(), skips.len())
                             };
+                            let sd_opt = (!succ.is_empty() || !cleared_pkgs.is_empty()).then_some(sd);
                             let _ = tx.send(WorkerEvent::OperationDone {
                                 success: !succ.is_empty(),
                                 message: msg,
                                 swapped_pkgs: recs,
-                                cleared_pkgs: vec![],
-                                studio_delta: Some(sd),
+                                cleared_pkgs,
+                                studio_delta: sd_opt,
                             });
                         }
                         Err(e) => {

@@ -235,6 +235,7 @@ pub fn swap_standard_map(
     target_upk_name: &str,
     override_all_default_size: bool,
 ) -> Result<String, String> {
+    crate::upk_engine::ensure_rl_closed_for_write(cooked_dir)?;
     if !is_standard_soccar_map_name(donor_upk_name) {
         return Err(format!("Unsupported donor map: {}", donor_upk_name));
     }
@@ -294,6 +295,12 @@ pub fn swap_standard_map(
         .sum();
 
     clear_rl_texture_cache();
+    if applied == 0 {
+        return Err(format!(
+            "No arena package updated for {} -> {}",
+            donor_upk_name, target_upk_name
+        ));
+    }
     if override_all_default_size {
         Ok(format!("Swapped {} across {} default-size arenas", donor_upk_name, applied))
     } else {
@@ -303,6 +310,9 @@ pub fn swap_standard_map(
 
 /// Restores all official arenas to their original vanilla files in parallel.
 pub fn reset_all_standard_maps(cooked_dir: &Path) -> usize {
+    if crate::upk_engine::ensure_rl_closed_for_write(cooked_dir).is_err() {
+        return 0;
+    }
     let count: usize = STANDARD_SOCCAR_MAPS
         .par_iter()
         .map(|spec| {

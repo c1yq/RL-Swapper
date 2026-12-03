@@ -17,10 +17,10 @@ use rl_swapper::templates::{
     render_2d_banner_scoreboard_preview, render_2d_car_decal_with_mask_preview,
 };
 use rl_swapper::upk_engine::{
-    bak_path_for, body_hitbox_for_item, clear_rl_texture_cache, detect_car_uv_label,
-    inspect_cooked_health, is_avatar_border_modified, load_catalog_items, official_paints,
-    repair_avatar_border_upk, repair_cooked_health, restore_single_package, swap_item_packages,
-    unpack_upk_from_disk, CarHitbox, CatalogItem, PaintColorSpec,
+    bak_path_for, body_hitbox_for_item, detect_car_uv_label, inspect_cooked_health,
+    is_avatar_border_modified, load_catalog_items, official_paints, repair_avatar_border_upk,
+    repair_cooked_health, restore_single_package, swap_item_packages, unpack_upk_from_disk,
+    CarHitbox, CatalogItem, PaintColorSpec,
 };
 use rl_swapper::workshop::{
     delete_library_map, download_online_workshop_map_with_progress, import_workshop_file_or_zip,
@@ -72,7 +72,9 @@ fn detect_test_cooked_dir() -> Option<PathBuf> {
 }
 
 fn copy_if_present(src_dir: &Path, dst_dir: &Path, filename: &str) -> bool {
-    let s = src_dir.join(filename);
+    let live = src_dir.join(filename);
+    let bak = bak_path_for(&live);
+    let s = if bak.is_file() { bak } else { live };
     let d = dst_dir.join(filename);
     if s.is_file() {
         if !d.exists() {
@@ -229,6 +231,11 @@ fn test_exhaustive_live_cooked_matrix_all_12_slots_all_paints_all_studios() {
     let sandbox = std::env::temp_dir().join("rl_swapper_v5_exhaustive_sandbox");
     let _ = fs::remove_dir_all(&sandbox);
     fs::create_dir_all(&sandbox).unwrap();
+    let test_hub = std::env::temp_dir().join("rl_swapper_v5_exhaustive_hub");
+    let _ = fs::remove_dir_all(&test_hub);
+    fs::create_dir_all(&test_hub).unwrap();
+    let prev_hub = std::env::var_os("RL_SWAPPER_HUB_OVERRIDE");
+    std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &test_hub);
 
     let catalog = load_catalog_items(Some(&real_cooked));
     let mut by_slot: HashMap<String, Vec<CatalogItem>> = HashMap::new();
@@ -399,6 +406,10 @@ fn test_exhaustive_live_cooked_matrix_all_12_slots_all_paints_all_studios() {
     let (_, src) = mgr.get_icon_sync(&real_cooked, octane, false);
     assert!(!src.is_empty());
 
-    clear_rl_texture_cache();
+    match prev_hub {
+        Some(v) => std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", v),
+        None => std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE"),
+    }
+    let _ = fs::remove_dir_all(&test_hub);
     let _ = fs::remove_dir_all(&sandbox);
 }

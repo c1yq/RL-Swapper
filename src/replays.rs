@@ -311,15 +311,7 @@ fn parse_property_map(buf: &[u8], off: &mut usize, top_level: bool, out: &mut He
             }
             "ByteProperty" => {
                 let enum_ty = read_replay_fstring(buf, off)?;
-                if enum_ty == "OnlinePlatform_Steam"
-                    || enum_ty == "OnlinePlatform_Epic"
-                    || enum_ty == "OnlinePlatform_PS4"
-                    || enum_ty == "OnlinePlatform_Dingo"
-                    || enum_ty == "OnlinePlatform_QQ"
-                    || enum_ty == "OnlinePlatform_NNX"
-                    || enum_ty == "OnlinePlatform_PsyNet"
-                    || prop_size == 0
-                {
+                if enum_ty.starts_with("OnlinePlatform_") || prop_size == 0 {
                     // Single FString ByteProperty value
                 } else if prop_size == 1 {
                     if *off + 1 > buf.len() {
@@ -555,6 +547,14 @@ pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String>
 
     let tmp = path.with_extension("replay.tmp");
     fs::write(&tmp, &out).map_err(|e| format!("Failed writing temp replay: {e}"))?;
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perm = meta.permissions();
+        if perm.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = fs::set_permissions(path, perm);
+        }
+    }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed replacing replay: {e}")
@@ -563,20 +563,40 @@ pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String>
 }
 
 pub fn export_replay_copy(src: &Path, dest: &Path) -> Result<(), String> {
+    let same = match (fs::canonicalize(src), fs::canonicalize(dest)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => src == dest,
+    };
+    if same {
+        return Ok(());
+    }
     fs::copy(src, dest).map_err(|e| format!("Failed exporting replay: {e}"))?;
     Ok(())
 }
 
-/// Copies all discovered `.replay` files into `Downloads\RL Swapper\Backups\Replays\`.
+/// Copies all discovered `.replay` files into `Downloads\RL Swapper\Backups\Replays\<platform>\`.
 pub fn backup_all_replays_to_hub() -> Result<(usize, PathBuf), String> {
     let dest_dir = get_swapper_hub_dir().join("Backups").join("Replays");
     fs::create_dir_all(&dest_dir).map_err(|e| format!("Failed creating backup folder: {e}"))?;
-    let replays = list_all_replays();
     let mut copied = 0usize;
-    for r in &replays {
-        let target = dest_dir.join(&r.filename);
-        if fs::copy(&r.path, &target).is_ok() {
-            copied += 1;
+    for (plat, src_dir) in discover_replay_dirs() {
+        let plat_dir = dest_dir.join(plat.to_ascii_lowercase());
+        let _ = fs::create_dir_all(&plat_dir);
+        if let Ok(entries) = fs::read_dir(&src_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|ex| ex.eq_ignore_ascii_case("replay"))
+                {
+                    if let Some(fname) = p.file_name() {
+                        if fs::copy(&p, plat_dir.join(fname)).is_ok() {
+                            copied += 1;
+                        }
+                    }
+                }
+            }
         }
     }
     Ok((copied, dest_dir))

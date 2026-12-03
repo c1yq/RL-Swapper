@@ -43,22 +43,42 @@ pub static EMBEDDED_KEYS_TXT: &str = include_str!("../../keys.txt");
 
 #[inline]
 pub fn read_u32_le(buf: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]))
+    u32::from_le_bytes(
+        off.checked_add(4)
+            .and_then(|end| buf.get(off..end))
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 4]),
+    )
 }
 
 #[inline]
 pub fn read_i32_le(buf: &[u8], off: usize) -> i32 {
-    i32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]))
+    i32::from_le_bytes(
+        off.checked_add(4)
+            .and_then(|end| buf.get(off..end))
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 4]),
+    )
 }
 
 #[inline]
 pub fn read_i64_le(buf: &[u8], off: usize) -> i64 {
-    i64::from_le_bytes(buf[off..off + 8].try_into().unwrap_or([0; 8]))
+    i64::from_le_bytes(
+        off.checked_add(8)
+            .and_then(|end| buf.get(off..end))
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 8]),
+    )
 }
 
 #[inline]
 pub fn read_f32_le(buf: &[u8], off: usize) -> f32 {
-    f32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]))
+    f32::from_le_bytes(
+        off.checked_add(4)
+            .and_then(|end| buf.get(off..end))
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 4]),
+    )
 }
 
 #[inline]
@@ -327,5 +347,28 @@ mod tests {
         let mut trunc = PACKAGE_FILE_TAG.to_le_bytes().to_vec();
         trunc.extend_from_slice(&[0u8; 80]);
         assert!(parse_upk_prefix(&trunc).is_err());
+    }
+
+    #[test]
+    fn safe_le_readers_and_decompress_reject_oob_and_negative_sizes() {
+        let short = [1u8, 2];
+        assert_eq!(read_u32_le(&short, 0), 0);
+        assert_eq!(read_i32_le(&short, usize::MAX), 0);
+        assert_eq!(read_i64_le(&short, 0), 0);
+        assert_eq!(read_f32_le(&short, 1), 0.0);
+
+        let mut bad_chunk = Vec::new();
+        bad_chunk.extend_from_slice(&PACKAGE_FILE_TAG.to_le_bytes());
+        bad_chunk.extend_from_slice(&(-1i32).to_le_bytes()); // negative block_size
+        bad_chunk.extend_from_slice(&16i32.to_le_bytes());
+        bad_chunk.extend_from_slice(&128i32.to_le_bytes());
+        assert!(decompress_chunk_payload(&bad_chunk).is_err());
+
+        let mut bad_total = Vec::new();
+        bad_total.extend_from_slice(&PACKAGE_FILE_TAG.to_le_bytes());
+        bad_total.extend_from_slice(&131072i32.to_le_bytes());
+        bad_total.extend_from_slice(&16i32.to_le_bytes());
+        bad_total.extend_from_slice(&(-64i32).to_le_bytes()); // negative total_uncomp
+        assert!(decompress_chunk_payload(&bad_total).is_err());
     }
 }

@@ -391,17 +391,57 @@ fn extract_bnk_wems(chunks: &[([u8; 4], Vec<u8>)]) -> Result<Vec<(u32, Vec<u8>)>
 fn read_pristine_bnk_or_live(cooked_dir: &Path, filename: &str) -> Result<Vec<u8>, String> {
     let live = cooked_dir.join(filename);
     let bak = bak_path_for(&live);
+    if bak.is_file() {
+        return fs::read(&bak).map_err(|e| format!("Failed reading {}: {e}", bak.display()));
+    }
+    if live.is_file() {
+        let raw = fs::read(&live).map_err(|e| format!("Failed reading {}: {e}", live.display()))?;
+        let has_didx = parse_bnk_chunks(&raw)
+            .map(|ch| ch.iter().any(|(t, _)| t == b"DIDX"))
+            .unwrap_or(false);
+        if has_didx {
+            return Ok(raw);
+        }
+        let vault = vault_backup_path(&live);
+        if vault.is_file() {
+            return fs::read(&vault).map_err(|e| format!("Failed reading {}: {e}", vault.display()));
+        }
+        return Ok(raw);
+    }
     let vault = vault_backup_path(&live);
-    let src = if vault.is_file() {
-        vault
-    } else if bak.is_file() {
-        bak
-    } else if live.is_file() {
-        live
-    } else {
-        return Err(format!("Soundbank not found: {}", filename));
-    };
-    fs::read(&src).map_err(|e| format!("Failed reading {}: {e}", src.display()))
+    if vault.is_file() {
+        return fs::read(&vault).map_err(|e| format!("Failed reading {}: {e}", vault.display()));
+    }
+    Err(format!("Soundbank not found: {}", filename))
+}
+
+fn extract_hirc_plugin_ids(hirc: &[u8]) -> HashMap<u32, u32> {
+    let mut map = HashMap::new();
+    if hirc.len() < 4 {
+        return map;
+    }
+    let count = crate::upk_engine::read_u32_le(hirc, 0) as usize;
+    let mut pos = 4usize;
+    for _ in 0..count {
+        if pos + 5 > hirc.len() {
+            break;
+        }
+        let obj_type = hirc[pos];
+        let obj_size = crate::upk_engine::read_u32_le(hirc, pos + 1) as usize;
+        if pos + 5 + obj_size > hirc.len() {
+            break;
+        }
+        if obj_type == 2 && obj_size >= 17 && pos + 22 <= hirc.len() {
+            let plug = crate::upk_engine::read_u32_le(hirc, pos + 9);
+            let stream_type = hirc[pos + 13];
+            let source_id = crate::upk_engine::read_u32_le(hirc, pos + 14);
+            if stream_type == 0 {
+                map.insert(source_id, plug);
+            }
+        }
+        pos += 5 + obj_size;
+    }
+    map
 }
 
 fn detect_wem_hirc_plugin_id(wem: &[u8]) -> Option<u32> {
@@ -1329,7 +1369,7 @@ pub fn process_pcm_with_edits(pcm: &DecodedPcmAudio, params: &CustomAudioEditPar
     }
     let sr = pcm.sample_rate.max(1) as f32;
     let start_f = ((params.trim_start_secs.max(0.0) * sr).round() as usize).min(total_frames.saturating_sub(1));
-    let raw_end_f = if params.trim_end_secs > params.trim_start_secs + 0.02 {
+    let raw_end_f = if params.trim_end_secs > 0.0 {
         (params.trim_end_secs * sr).round() as usize
     } else {
         total_frames
@@ -1514,7 +1554,7 @@ pub struct GameplaySfxEntry {
     pub label: String,
     pub bnk_filename: String,
     pub wem_ids: Vec<u32>,
-    pub stream_indices: Vec<usize>,
+    pub stream_indices: Vec<Option<usize>>,
     pub primary_duration_secs: f32,
     pub is_modified: bool,
 }
@@ -1866,11 +1906,11 @@ pub fn scan_gameplay_sfx_catalog(cooked_dir: &Path) -> Vec<GameplaySfxEntry> {
             let live_graph = ParsedBnkGraph::from_raw(&live_raw).ok()?;
 
             let bak = bak_path_for(&live_path);
-            let vault = vault_backup_path(&live_path);
-            let pristine_path = if vault.is_file() {
-                Some(vault)
-            } else if bak.is_file() {
+            let pristine_path = if bak.is_file() {
                 Some(bak)
+            } else if live_graph.didx_map.is_empty() {
+                let vault = vault_backup_path(&live_path);
+                vault.is_file().then_some(vault)
             } else {
                 None
             };
@@ -1901,7 +1941,7 @@ pub fn scan_gameplay_sfx_catalog(cooked_dir: &Path) -> Vec<GameplaySfxEntry> {
         let mut is_modified = false;
         for &wid in &wem_ids {
             if let Some(&(si, dur, ref live_bytes)) = live_g.didx_map.get(&wid) {
-                stream_indices.push(si);
+                stream_indices.push(Some(si));
                 if first_dur <= 0.0 && dur > 0.0 {
                     first_dur = dur;
                 }
@@ -1914,8 +1954,11 @@ pub fn scan_gameplay_sfx_catalog(cooked_dir: &Path) -> Vec<GameplaySfxEntry> {
                         is_modified = true;
                     }
                 }
-            } else if pris_opt.is_some() {
-                is_modified = true;
+            } else {
+                stream_indices.push(None);
+                if pris_opt.is_some() {
+                    is_modified = true;
+                }
             }
         }
         if first_dur <= 0.0 {
@@ -2113,6 +2156,11 @@ pub fn restore_bnk_wems_from_pristine(
     let pris_chunks = parse_bnk_chunks(&pris_raw)?;
     let pris_wems = extract_bnk_wems(&pris_chunks)?;
     let pris_map: HashMap<u32, Vec<u8>> = pris_wems.iter().cloned().collect();
+    let pris_plugs: HashMap<u32, u32> = pris_chunks
+        .iter()
+        .find(|(t, _)| t == b"HIRC")
+        .map(|(_, h)| extract_hirc_plugin_ids(h))
+        .unwrap_or_default();
 
     let live_raw = read_live_or_pristine_playable_bnk(cooked_dir, target_bnk)?;
     let want_set: HashSet<u32> = target_wem_ids.iter().copied().collect();
@@ -2121,7 +2169,8 @@ pub fn restore_bnk_wems_from_pristine(
         let orig = pris_map
             .get(&wid)
             .ok_or_else(|| format!("WEM 0x{:08X} missing in pristine {}", wid, target_bnk))?;
-        repl.insert(wid, (orig.clone(), detect_wem_hirc_plugin_id(orig)));
+        let plug = pris_plugs.get(&wid).copied().or_else(|| detect_wem_hirc_plugin_id(orig));
+        repl.insert(wid, (orig.clone(), plug));
     }
 
     let (rebuilt, restored_cnt) = rebuild_bnk_replacing_wems(&live_raw, &repl)?;
@@ -2569,6 +2618,17 @@ mod bnk_tests {
         // Trailing fade sample must attenuate smoothly toward 0
         assert!(edited.samples_i16[999] < 50 && edited.samples_i16[999] >= 0);
         assert!(CustomAudioEditParams::default().is_identity(2.0));
+
+        // Short trim_end_secs (0.015s) must honor the cut instead of falling back to full length
+        let short_cut = CustomAudioEditParams {
+            trim_start_secs: 0.0,
+            trim_end_secs: 0.015,
+            gain_db: 0.0,
+            fade_out_secs: 0.0,
+        };
+        assert!(!short_cut.is_identity(pcm.duration_secs));
+        let edited_short = process_pcm_with_edits(&pcm, &short_cut);
+        assert_eq!(edited_short.samples_i16.len(), 15);
     }
 
     #[test]
