@@ -220,9 +220,8 @@ pub fn swap_item_audio_only(
         return Err(format!("Target package not found: {}", target_pkg_name));
     }
 
-    // Read donor audio cue from pristine `.bak` when available so chained swaps always read original donor audio
-    let donor_bak = bak_path_for(&donor_path);
-    let donor_src = if donor_bak.is_file() { donor_bak } else { donor_path };
+    // Read donor audio cue from pristine `.bak`/vault when available so chained swaps always read original donor audio
+    let donor_src = pristine_source_path_or_live(&donor_path);
     let (donor_upk, _) = unpack_upk_from_disk(&donor_src)?;
     let donor_audio = inspect_primary_audio_cue(&donor_upk)
         .ok_or_else(|| format!("No swappable Wwise AkBank/AkSoundCue found in {}", donor_pkg_name))?;
@@ -260,8 +259,7 @@ pub fn swap_item_audio_only(
         &target_upk.key,
     )?;
     verify_written_upk(&built, &target_path, None)?;
-    ensure_pristine_before_swap(&target_path)?;
-    fs::write(&target_path, built).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &built)?;
     Ok(format!(
         "Swapped audio: {} ({}) -> {} (visuals untouched)",
         donor_audio.bank_name, donor_audio.start_event, target_pkg_name
@@ -390,27 +388,9 @@ fn extract_bnk_wems(chunks: &[([u8; 4], Vec<u8>)]) -> Result<Vec<(u32, Vec<u8>)>
 
 fn read_pristine_bnk_or_live(cooked_dir: &Path, filename: &str) -> Result<Vec<u8>, String> {
     let live = cooked_dir.join(filename);
-    let bak = bak_path_for(&live);
-    if bak.is_file() {
-        return fs::read(&bak).map_err(|e| format!("Failed reading {}: {e}", bak.display()));
-    }
-    if live.is_file() {
-        let raw = fs::read(&live).map_err(|e| format!("Failed reading {}: {e}", live.display()))?;
-        let has_didx = parse_bnk_chunks(&raw)
-            .map(|ch| ch.iter().any(|(t, _)| t == b"DIDX"))
-            .unwrap_or(false);
-        if has_didx {
-            return Ok(raw);
-        }
-        let vault = vault_backup_path(&live);
-        if vault.is_file() {
-            return fs::read(&vault).map_err(|e| format!("Failed reading {}: {e}", vault.display()));
-        }
-        return Ok(raw);
-    }
-    let vault = vault_backup_path(&live);
-    if vault.is_file() {
-        return fs::read(&vault).map_err(|e| format!("Failed reading {}: {e}", vault.display()));
+    let src = pristine_source_path_or_live(&live);
+    if src.is_file() {
+        return fs::read(&src).map_err(|e| format!("Failed reading {}: {e}", src.display()));
     }
     Err(format!("Soundbank not found: {}", filename))
 }
@@ -571,8 +551,7 @@ pub fn swap_bnk_audio_streams(
 
     parse_bnk_chunks(&out)?;
     let target_live = cooked_dir.join(target_bnk);
-    ensure_pristine_before_swap(&target_live)?;
-    fs::write(&target_live, &out).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+    commit_swapped_bytes(&target_live, &out).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
     Ok(format!(
         "Swapped {} Wwise sound stream(s): {} -> {}",
         target_entries.len(),
@@ -902,14 +881,10 @@ pub fn resolve_upk_primary_bnk_filename(cooked_dir: &Path, upk_pkg_name: &str) -
         return None;
     }
     let live = cooked_dir.join(upk_pkg_name);
-    let bak = bak_path_for(&live);
-    let src = if bak.is_file() {
-        bak
-    } else if live.is_file() {
-        live
-    } else {
+    let src = pristine_source_path_or_live(&live);
+    if !src.is_file() {
         return None;
-    };
+    }
     let (upk, _) = unpack_upk_from_disk(&src).ok()?;
     let cue = inspect_primary_audio_cue(&upk)?;
     let bnk = if cue.bank_name.to_ascii_lowercase().ends_with(".bnk") {
@@ -1512,8 +1487,7 @@ pub fn inject_custom_sound_into_bnk_with_edits(
     }
 
     parse_bnk_chunks(&out)?;
-    ensure_pristine_before_swap(&target_live)?;
-    fs::write(&target_live, &out).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+    commit_swapped_bytes(&target_live, &out).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
     let fname = custom_audio_path
         .file_name()
         .and_then(|s| s.to_str())
@@ -1540,8 +1514,7 @@ pub fn mute_bnk_bank(cooked_dir: &Path, target_bnk: &str) -> Result<String, Stri
     out.extend_from_slice(bkhd);
     parse_bnk_chunks(&out)?;
     let target_live = cooked_dir.join(target_bnk);
-    ensure_pristine_before_swap(&target_live)?;
-    fs::write(&target_live, &out).map_err(|e| format!("Failed muting {}: {e}", target_bnk))?;
+    commit_swapped_bytes(&target_live, &out).map_err(|e| format!("Failed muting {}: {e}", target_bnk))?;
     Ok(format!("Muted {} (restorable anytime)", target_bnk))
 }
 
@@ -1906,11 +1879,11 @@ pub fn scan_gameplay_sfx_catalog(cooked_dir: &Path) -> Vec<GameplaySfxEntry> {
             let live_graph = ParsedBnkGraph::from_raw(&live_raw).ok()?;
 
             let bak = bak_path_for(&live_path);
+            let vault = vault_backup_path(&live_path);
             let pristine_path = if bak.is_file() {
                 Some(bak)
-            } else if live_graph.didx_map.is_empty() {
-                let vault = vault_backup_path(&live_path);
-                vault.is_file().then_some(vault)
+            } else if vault.is_file() {
+                Some(vault)
             } else {
                 None
             };
@@ -2088,8 +2061,7 @@ pub fn inject_custom_sound_into_bnk_wems(
     let (out, replaced_count) = rebuild_bnk_replacing_wems(&target_raw, &repl)?;
 
     let target_live = cooked_dir.join(target_bnk);
-    ensure_pristine_before_swap(&target_live)?;
-    fs::write(&target_live, &out).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+    commit_swapped_bytes(&target_live, &out).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
     let fname = custom_audio_path
         .file_name()
         .and_then(|s| s.to_str())
@@ -2130,8 +2102,7 @@ pub fn mute_bnk_wems(
     let (out, replaced_count) = rebuild_bnk_replacing_wems(&target_raw, &repl)?;
 
     let target_live = cooked_dir.join(target_bnk);
-    ensure_pristine_before_swap(&target_live)?;
-    fs::write(&target_live, &out).map_err(|e| format!("Failed muting clips in {}: {e}", target_bnk))?;
+    commit_swapped_bytes(&target_live, &out).map_err(|e| format!("Failed muting clips in {}: {e}", target_bnk))?;
     Ok(format!(
         "Muted {} clip{} in {} (other sounds untouched)",
         replaced_count,
@@ -2183,14 +2154,16 @@ pub fn restore_bnk_wems_from_pristine(
 
     if all_vanilla {
         if !crate::upk_engine::restore_single_package(&target_live) {
-            fs::write(&target_live, &pris_raw).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+            atomic_write_bytes(&target_live, &pris_raw)
+                .map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
         }
         Ok((
             format!("Restored {} completely to original vanilla audio", target_bnk),
             true,
         ))
     } else {
-        fs::write(&target_live, &rebuilt).map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+        commit_swapped_bytes(&target_live, &rebuilt)
+            .map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
         Ok((
             format!(
                 "Restored {} variation{} in {} (other edits preserved)",

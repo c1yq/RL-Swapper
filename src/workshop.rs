@@ -3,7 +3,7 @@
 //! Community Workshop Catalog (`lethamyr.com` API).
 
 use crate::upk_engine::{
-    clear_rl_texture_cache, ensure_pristine_before_swap, get_appdata_dir, parse_upk_prefix,
+    clear_rl_texture_cache, commit_swapped_copy, get_appdata_dir, parse_upk_prefix,
     read_fstring_at, read_i32_le, read_u32_le, restore_single_package, unpack_upk_from_disk,
     PACKAGE_FILE_TAG,
 };
@@ -245,13 +245,17 @@ pub fn scan_upk_external_dependencies(map_path: &Path, cooked_dir: &Path) -> Vec
 }
 
 /// Copies shared custom `workshopTextures` (`.upk` / `.tfc`) packages from `src_dir` into `cooked_dir`
-/// without overwriting existing vanilla Rocket League packages. Returns `(copied, skipped_existing)`.
-pub fn install_workshop_textures_folder(src_dir: &Path, cooked_dir: &Path) -> Result<(usize, usize), String> {
+/// without overwriting existing vanilla Rocket League packages. Returns `(copied, skipped_existing, copied_filenames)`.
+pub fn install_workshop_textures_folder_tracked(
+    src_dir: &Path,
+    cooked_dir: &Path,
+) -> Result<(usize, usize, Vec<String>), String> {
     if !src_dir.is_dir() || !cooked_dir.is_dir() {
         return Err("Invalid source workshopTextures or CookedPCConsole folder".into());
     }
     let mut copied = 0usize;
     let mut skipped = 0usize;
+    let mut copied_names = Vec::new();
     for entry in walkdir::WalkDir::new(src_dir).max_depth(3).into_iter().flatten() {
         if !entry.file_type().is_file() {
             continue;
@@ -265,11 +269,19 @@ pub fn install_workshop_textures_folder(src_dir: &Path, cooked_dir: &Path) -> Re
         let dst = cooked_dir.join(fname);
         if dst.exists() {
             skipped += 1;
-        } else if fs::copy(p, &dst).is_ok() {
+        } else if crate::upk_engine::atomic_copy_file(p, &dst).is_ok() {
             copied += 1;
+            copied_names.push(fname.to_string_lossy().to_string());
         }
     }
-    Ok((copied, skipped))
+    Ok((copied, skipped, copied_names))
+}
+
+/// Copies shared custom `workshopTextures` (`.upk` / `.tfc`) packages from `src_dir` into `cooked_dir`
+/// without overwriting existing vanilla Rocket League packages. Returns `(copied, skipped_existing)`.
+pub fn install_workshop_textures_folder(src_dir: &Path, cooked_dir: &Path) -> Result<(usize, usize), String> {
+    let (c, s, _) = install_workshop_textures_folder_tracked(src_dir, cooked_dir)?;
+    Ok((c, s))
 }
 
 // ── Local Workshop Library Management ────────────────────────────────────────
@@ -536,12 +548,12 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
 }
 
 /// Loads a Workshop `.udk`/`.upk` map into the safe offline Free Play slot (`Labs_Underpass_P.upk`)
-/// inside `cooked_dir`, automatically installing any bundled `.upk`/`.tfc` extra files and warning
-/// about any remaining missing external texture dependencies.
-pub fn load_workshop_map_into_underpass(
+/// inside `cooked_dir`, automatically installing any bundled `.upk`/`.tfc` extra files and returning
+/// `(status_message, missing_deps, newly_copied_extra_filenames)`.
+pub fn load_workshop_map_into_underpass_with_extras(
     cooked_dir: &Path,
     entry: &WorkshopMapEntry,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<(String, Vec<String>, Vec<String>), String> {
     let target_path = cooked_dir.join(WORKSHOP_SAFE_SLOT);
     if !target_path.exists() {
         return Err(format!("Safe Workshop slot {} not found in {}", WORKSHOP_SAFE_SLOT, cooked_dir.display()));
@@ -566,37 +578,31 @@ pub fn load_workshop_map_into_underpass(
     let _ = parse_upk_prefix(&hdr_buf[..hdr_n]).map_err(|e| format!("Corrupt UPK/UDK header: {e}"))?;
 
     // Copy any non-conflicting bundled extra texture/dependency UPKs shipped in the zip
-    let mut copied_extras = 0usize;
+    let mut newly_copied_extras: Vec<String> = Vec::new();
     for extra in &entry.extra_files_rel {
         let ep = map_dir.join(extra);
         let dst = cooked_dir.join(extra);
         if ep.is_file() && !dst.exists() {
-            if fs::copy(&ep, &dst).is_ok() {
-                copied_extras += 1;
+            if crate::upk_engine::atomic_copy_file(&ep, &dst).is_ok() {
+                newly_copied_extras.push(extra.clone());
             }
         }
     }
 
     // Also auto-install any cached shared Workshop Textures from `Downloads\RL Swapper\Workshop Textures`
     let tex_dir = get_workshop_textures_dir();
-    if let Ok((c, _)) = install_workshop_textures_folder(&tex_dir, cooked_dir) {
-        copied_extras += c;
+    if let Ok((_, _, tex_copied)) = install_workshop_textures_folder_tracked(&tex_dir, cooked_dir) {
+        newly_copied_extras.extend(tex_copied);
     }
+    let copied_extras = newly_copied_extras.len();
 
     let missing_deps = scan_upk_external_dependencies(&src_map_path, cooked_dir);
 
-    ensure_pristine_before_swap(&target_path).map_err(|e| {
+    commit_swapped_copy(&src_map_path, &target_path).map_err(|e| {
         if crate::upk_engine::is_rocket_league_running() {
             "Labs_Underpass_P.upk is currently in use — return to the Rocket League Main Menu and try again.".into()
         } else {
             e
-        }
-    })?;
-    fs::copy(&src_map_path, &target_path).map_err(|e| {
-        if crate::upk_engine::is_rocket_league_running() {
-            "Labs_Underpass_P.upk is currently in use — return to the Rocket League Main Menu and try again.".into()
-        } else {
-            e.to_string()
         }
     })?;
     clear_rl_texture_cache();
@@ -612,7 +618,17 @@ pub fn load_workshop_map_into_underpass(
             entry.name, WORKSHOP_SAFE_SLOT, extra_note
         ),
         missing_deps,
+        newly_copied_extras,
     ))
+}
+
+/// Convenience wrapper returning `(status_message, missing_deps)` (without tracked extra filenames).
+pub fn load_workshop_map_into_underpass(
+    cooked_dir: &Path,
+    entry: &WorkshopMapEntry,
+) -> Result<(String, Vec<String>), String> {
+    let (msg, missing, _) = load_workshop_map_into_underpass_with_extras(cooked_dir, entry)?;
+    Ok((msg, missing))
 }
 
 /// Restores `Labs_Underpass_P.upk` back to its pristine Rocket League original.

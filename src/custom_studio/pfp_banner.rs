@@ -514,15 +514,7 @@ pub fn inject_custom_pfp(
         return Err(format!("Avatar border package not found: {}", target_path.display()));
     }
 
-    let bak_p = bak_path_for(&target_path);
-    let vpath = vault_backup_path(&target_path);
-    let read_src = if bak_p.is_file() {
-        bak_p
-    } else if vpath.is_file() {
-        vpath
-    } else {
-        target_path.clone()
-    };
+    let read_src = pristine_source_path_for_swap(&target_path)?;
     let (unpacked, orig_raw) = unpack_upk_from_disk(&read_src)?;
     let mut mod_bytes = unpacked.file_bytes.clone();
     let mut patched_count = 0usize;
@@ -597,8 +589,7 @@ pub fn inject_custom_pfp(
         rebuild_upk_selective_chunks_to_vec(&orig_raw, &unpacked, &mod_bytes, &unpacked.key)?
     };
     verify_written_upk(&built, &target_path, None)?;
-    ensure_pristine_before_swap(&target_path)?;
-    fs::write(&target_path, built).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &built)?;
     clear_rl_texture_cache();
     Ok(format!("Injected custom Profile Picture into {} ({} mips)", target_border_pkg, patched_count))
 }
@@ -616,15 +607,7 @@ pub fn inject_custom_banner(
         return Err(format!("Player banner package not found: {}", target_path.display()));
     }
 
-    let bak_p = bak_path_for(&target_path);
-    let vpath = vault_backup_path(&target_path);
-    let read_src = if bak_p.is_file() {
-        bak_p
-    } else if vpath.is_file() {
-        vpath
-    } else {
-        target_path.clone()
-    };
+    let read_src = pristine_source_path_for_swap(&target_path)?;
     let (unpacked, orig_raw) = unpack_upk_from_disk(&read_src)?;
     let mut mod_bytes = unpacked.file_bytes.clone();
 
@@ -725,8 +708,7 @@ pub fn inject_custom_banner(
         rebuild_upk_selective_chunks_to_vec(&orig_raw, &unpacked, &mod_bytes, &unpacked.key)?
     };
     verify_written_upk(&built, &target_path, None)?;
-    ensure_pristine_before_swap(&target_path)?;
-    fs::write(&target_path, built).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &built)?;
     clear_rl_texture_cache();
     Ok(format!("Injected custom 14:3 Player Banner into {} ({} mips)", target_banner_pkg, patched_count))
 }

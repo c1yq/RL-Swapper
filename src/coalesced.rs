@@ -10,7 +10,10 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use std::fs;
 use std::path::Path;
 
-use crate::upk_engine::{ensure_pristine_before_swap, ensure_rl_closed_for_write, read_i32_le, read_u32_le};
+use crate::upk_engine::{
+    commit_swapped_bytes, ensure_rl_closed_for_write, pristine_source_path_or_live, read_i32_le,
+    read_u32_le,
+};
 
 pub const COALESCED_AES_KEY_B64: &str = "14wySpRClDxtZc6YgYVMQWiZIgzHoUZAk5uWPJMqb68=";
 pub const COALESCED_EOF_MAGIC: [u8; 4] = [0x67, 0x3D, 0xF9, 0x82];
@@ -253,7 +256,19 @@ pub fn load_coalesced_from_cooked(cooked_dir: &Path, filename: &str) -> Result<C
     parse_coalesced_bytes(&bytes)
 }
 
-/// Validates round-trip encryption, creates a pristine `.bak`, and writes updated `Coalesced_*.bin`.
+/// Loads the pristine vanilla `Coalesced_*.bin` (checking clean `.bak` -> `Pristine Vault` -> live)
+/// so text diffs and preset clean-applies always start from an uncontaminated baseline.
+pub fn load_pristine_coalesced_from_cooked(cooked_dir: &Path, filename: &str) -> Result<CoalescedArchive, String> {
+    let live = cooked_dir.join(filename);
+    let src = pristine_source_path_or_live(&live);
+    if !src.is_file() {
+        return Err(format!("Localization archive not found: {}", filename));
+    }
+    let bytes = fs::read(&src).map_err(|e| format!("Failed reading {}: {e}", src.display()))?;
+    parse_coalesced_bytes(&bytes)
+}
+
+/// Validates round-trip encryption, creates a pristine `.bak` + vault backup, and atomically writes `Coalesced_*.bin`.
 pub fn save_coalesced_to_cooked(
     cooked_dir: &Path,
     filename: &str,
@@ -266,8 +281,7 @@ pub fn save_coalesced_to_cooked(
     }
     let encoded = serialize_coalesced_bytes(arc)?;
     parse_coalesced_bytes(&encoded)?; // Verify re-decryption before writing to disk
-    ensure_pristine_before_swap(&path)?;
-    fs::write(&path, &encoded).map_err(|e| format!("Failed writing {}: {e}", filename))?;
+    commit_swapped_bytes(&path, &encoded).map_err(|e| format!("Failed writing {}: {e}", filename))?;
     Ok(format!("Applied custom in-game text to {}", filename))
 }
 

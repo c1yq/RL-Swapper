@@ -975,8 +975,7 @@ fn patch_companion_arena_lighting(
         return Ok(None);
     };
     let comp_path = cooked_dir.join(&real_name);
-    let bak = bak_path_for(&comp_path);
-    let pristine = if bak.is_file() { bak } else { comp_path.clone() };
+    let pristine = pristine_source_path_for_swap(&comp_path)?;
     let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
     let mut mod_bytes = upk.file_bytes.clone();
     let hits = apply_sky_matched_lighting_in_place(&upk, &mut mod_bytes, palette, brightness_scale);
@@ -985,8 +984,7 @@ fn patch_companion_arena_lighting(
     }
     let built = rebuild_upk_full_to_vec(&orig_raw, &upk, &mod_bytes, &[], &[], &[], &[], &upk.key)?;
     verify_written_upk(&built, &comp_path, None)?;
-    ensure_pristine_before_swap(&comp_path)?;
-    fs::write(&comp_path, built).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&comp_path, &built)?;
     Ok(Some((real_name, hits)))
 }
 
@@ -1111,8 +1109,7 @@ fn inject_custom_sky_into_arena_prepared(
         return Err(format!("Arena package not found: {}", target_path.display()));
     }
 
-    let bak = bak_path_for(&target_path);
-    let pristine = if bak.is_file() { bak.clone() } else { target_path.clone() };
+    let pristine = pristine_source_path_for_swap(&target_path)?;
     let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
 
     let mut mod_bytes = upk.file_bytes.clone();
@@ -1510,30 +1507,24 @@ fn inject_custom_sky_into_arena_prepared(
         &upk.key,
     )?;
     verify_written_upk(&built, &target_path, None)?;
-    ensure_pristine_before_swap(&target_path)?;
-    fs::write(&target_path, built).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &built)?;
 
     let mut modified_pkgs = vec![arena_pkg.to_string()];
-    if let Some(comp) = sky_lighting_companion_pkg(arena_pkg) {
-        let should_process_companion = match claimed_companions {
-            Some(mtx) => mtx
-                .lock()
-                .map(|mut s| s.insert(comp.to_ascii_lowercase()))
-                .unwrap_or(true),
-            None => true,
-        };
-        if should_process_companion {
-            if match_lighting {
+    if match_lighting {
+        if let Some(comp) = sky_lighting_companion_pkg(arena_pkg) {
+            let should_process_companion = match claimed_companions {
+                Some(mtx) => mtx
+                    .lock()
+                    .map(|mut s| s.insert(comp.to_ascii_lowercase()))
+                    .unwrap_or(true),
+                None => true,
+            };
+            if should_process_companion {
                 if let Some((real_comp, comp_hits)) =
                     patch_companion_arena_lighting(cooked_dir, comp, palette, brightness_scale)?
                 {
                     light_hits += comp_hits;
                     modified_pkgs.push(real_comp);
-                }
-            } else if let Some(real_comp) = find_exact_pkg_name_ci(cooked_dir, comp) {
-                let comp_path = cooked_dir.join(&real_comp);
-                if bak_path_for(&comp_path).is_file() {
-                    restore_single_package(&comp_path);
                 }
             }
         }
@@ -1599,8 +1590,16 @@ where
     let batch_cache = EncodedTextureBatchCache::default();
     let _ = batch_cache.get_or_encode_chain(0, &batch_cache.get_or_resize(0, &bright_sky, 1024, 512).1, 1024, 512, "PF_DXT1", true);
 
+    // Deduplicate target arena list case-insensitively before parallel dispatch to prevent same-file races
+    let mut seen_arena_pkgs: HashSet<String> = HashSet::with_capacity(arenas.len());
+    let deduped_arenas: Vec<(String, String)> = arenas
+        .iter()
+        .filter(|(_, pkg)| seen_arena_pkgs.insert(pkg.to_ascii_lowercase()))
+        .cloned()
+        .collect();
+
     let claimed_companions = std::sync::Mutex::new(HashSet::<String>::new());
-    let total = arenas.len();
+    let total = deduped_arenas.len();
     let mut succeeded = Vec::new();
     let mut companions = Vec::new();
     let mut seen_comp: HashSet<String> = HashSet::new();
@@ -1612,9 +1611,10 @@ where
         let pal_ref = &palette;
         let cache_ref = &batch_cache;
         let comp_mtx = &claimed_companions;
+        let arenas_ref = &deduped_arenas;
 
         let worker = s.spawn(move || {
-            let out: Vec<Result<(String, String, Vec<String>), (String, String)>> = arenas
+            let out: Vec<Result<(String, String, Vec<String>), (String, String)>> = arenas_ref
                 .par_iter()
                 .map(|(title, pkg)| {
                     let _ = prog_tx.send(title.clone());

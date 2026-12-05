@@ -353,6 +353,8 @@ pub(crate) struct AppPersistentState {
     pub active_graphics_preset: Option<String>,
     #[serde(default)]
     pub last_slot_idx: usize,
+    #[serde(default)]
+    pub installed_workshop_extras: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -505,6 +507,9 @@ pub(crate) struct StudioStateDelta {
     pub(crate) custom_audio_add: Vec<ActiveCustomAudioEntry>,
     pub(crate) custom_audio_remove: Vec<(String, Vec<u32>)>,
     pub(crate) text_edits: Option<ActiveTextEditsRef>,
+    pub(crate) clear_text_edits: bool,
+    pub(crate) workshop_extras_add: Vec<String>,
+    pub(crate) workshop_extras_cleared: bool,
     pub(crate) graphics_synced: bool,
     pub(crate) input_synced: bool,
     pub(crate) force_refresh_swaps: bool,
@@ -652,6 +657,7 @@ pub(crate) enum WorkerEvent {
         rec: Option<ActiveSwapRecord>,
         missing_deps: Vec<String>,
         workshop_map_id: Option<String>,
+        installed_extras: Vec<String>,
     },
     UpdateCheckDone {
         manual: bool,

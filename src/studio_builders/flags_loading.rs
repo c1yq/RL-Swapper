@@ -61,18 +61,9 @@ pub fn inject_custom_antenna_flag(
     let (donor_pkg_name, donor_asset_path) =
         donor_pkg_opt.ok_or("No CountryFlag_*_SF.upk donor package found in CookedPCConsole")?;
     let donor_live = cooked_dir.join(&donor_pkg_name);
-    let donor_bak = bak_path_for(&donor_live);
-    let donor_vault = vault_backup_path(&donor_live);
-    let donor_src = if donor_vault.is_file() {
-        donor_vault
-    } else if donor_bak.is_file() {
-        donor_bak
-    } else {
-        donor_live
-    };
+    let donor_src = pristine_source_path_or_live(&donor_live);
 
-    let target_bak = bak_path_for(&target_path);
-    let target_pristine = if target_bak.is_file() { target_bak } else { target_path.clone() };
+    let target_pristine = pristine_source_path_for_swap(&target_path)?;
     let target_raw = fs::read(&target_pristine).map_err(|e| e.to_string())?;
     let target_pfx = parse_upk_prefix(&target_raw)?;
     let (_, target_key, _) = decrypt_upk_header(&target_pristine, &target_raw, &target_pfx)?;
@@ -138,8 +129,7 @@ pub fn inject_custom_antenna_flag(
         target_guid,
     )?;
     verify_written_upk(&final_bytes, &target_path, Some(&target_antenna.asset_path))?;
-    ensure_pristine_before_swap(&target_path)?;
-    fs::write(&target_path, final_bytes).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &final_bytes)?;
     clear_rl_texture_cache();
 
     Ok(format!(
@@ -260,8 +250,7 @@ pub(super) fn patch_single_loading_pkg(
     if !target_path.is_file() {
         return Err(format!("{} not found", pkg_name));
     }
-    let bak = bak_path_for(&target_path);
-    let pristine = if bak.is_file() { bak } else { target_path.clone() };
+    let pristine = pristine_source_path_for_swap(&target_path)?;
     let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
 
     let mut mod_bytes = upk.file_bytes.clone();
@@ -313,8 +302,7 @@ pub(super) fn patch_single_loading_pkg(
         )?
     };
     verify_written_upk(&built, &target_path, None)?;
-    ensure_pristine_before_swap(&target_path)?;
-    fs::write(&target_path, built).map_err(|e| e.to_string())
+    commit_swapped_bytes(&target_path, &built).map(|_| ())
 }
 
 /// Injects a 16:9 `screen_img` into `GFx_LoadingScreen_SF.upk`, a single `*_MapImage_SF.upk`, or all map images.
@@ -414,17 +402,8 @@ pub fn is_splash_swapped(cooked_dir: &Path) -> bool {
     splash_bmp_path(cooked_dir).map_or(false, |p| splash_bak_path(&p).is_file())
 }
 
-fn clear_file_readonly(p: &Path) {
-    if let Ok(meta) = fs::metadata(p) {
-        let mut perm = meta.permissions();
-        if perm.readonly() {
-            perm.set_readonly(false);
-            let _ = fs::set_permissions(p, perm);
-        }
-    }
-}
-
-/// Backs up vanilla `Splash.bmp` to `Splash.bmp.bak` (plus Pristine Vault) and writes a `512x512` 24-bit RGB BMP.
+/// Backs up vanilla `Splash.bmp` to `Splash.bmp.bak` and Pristine Vault (atomic + manifest-tracked),
+/// then writes a `512x512` 24-bit RGB BMP.
 pub fn inject_custom_splash_bmp(cooked_dir: &Path, img: &RgbaImage) -> Result<String, String> {
     ensure_rl_closed_for_write(cooked_dir)?;
     let splash = splash_bmp_path(cooked_dir)
@@ -432,11 +411,6 @@ pub fn inject_custom_splash_bmp(cooked_dir: &Path, img: &RgbaImage) -> Result<St
     let parent = splash.parent().ok_or("Invalid Splash.bmp parent folder")?;
     if !parent.is_dir() && !splash.is_file() {
         return Err(format!("Splash directory not found: {}", parent.display()));
-    }
-    let bak = splash_bak_path(&splash);
-    if splash.is_file() && !bak.is_file() {
-        fs::copy(&splash, &bak).map_err(|e| format!("Failed backing up Splash.bmp: {e}"))?;
-        clear_file_readonly(&bak);
     }
 
     let resized = imageops::resize(img, 512, 512, FilterType::Lanczos3);
@@ -452,28 +426,28 @@ pub fn inject_custom_splash_bmp(cooked_dir: &Path, img: &RgbaImage) -> Result<St
     image::DynamicImage::ImageRgb8(rgb)
         .write_to(&mut Cursor::new(&mut bmp_bytes), ImageFormat::Bmp)
         .map_err(|e| format!("Failed encoding Splash BMP: {e}"))?;
+
     if splash.is_file() {
-        clear_file_readonly(&splash);
+        commit_swapped_bytes(&splash, &bmp_bytes)?;
+    } else {
+        atomic_write_bytes(&splash, &bmp_bytes)?;
     }
-    fs::write(&splash, bmp_bytes).map_err(|e| format!("Failed writing {}: {e}", splash.display()))?;
     Ok(format!("Applied Custom 512x512 Startup Splash ({})", splash.display()))
 }
 
-/// Restores `Splash.bmp` from `Splash.bmp.bak`.
+/// Restores `Splash.bmp` from `Splash.bmp.bak` or Pristine Vault (clearing Read-Only and verifying `.bak` removal).
 pub fn restore_custom_splash_bmp(cooked_dir: &Path) -> Result<String, String> {
     ensure_rl_closed_for_write(cooked_dir)?;
     let splash = splash_bmp_path(cooked_dir)
         .ok_or("Could not resolve Splash.bmp path.")?;
     let bak = splash_bak_path(&splash);
-    if !bak.is_file() {
-        return Err("No vanilla Splash.bmp.bak backup found.".into());
+    let vault = vault_backup_path(&splash);
+    if !bak.is_file() && !vault.is_file() {
+        return Err("No vanilla Splash.bmp backup found in Splash folder or Pristine Vault.".into());
     }
-    if splash.is_file() {
-        clear_file_readonly(&splash);
+    if !restore_single_package(&splash) {
+        return Err("Failed restoring Splash.bmp (file may be locked by another process).".into());
     }
-    fs::copy(&bak, &splash).map_err(|e| format!("Failed restoring Splash.bmp: {e}"))?;
-    clear_file_readonly(&bak);
-    let _ = fs::remove_file(&bak);
     Ok("Restored vanilla Startup Splash (Splash.bmp)".into())
 }
 

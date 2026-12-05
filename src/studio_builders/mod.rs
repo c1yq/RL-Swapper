@@ -14,12 +14,13 @@ use crate::mesh_3d::{
 };
 use crate::templates::draw_text_5x7;
 use crate::upk_engine::{
-    bak_path_for, build_surgically_rewired_upk_with_guid, clear_rl_texture_cache,
-    decrypt_upk_header, ensure_pristine_before_swap, ensure_rl_closed_for_write,
+    atomic_write_bytes, bak_path_for, build_surgically_rewired_upk_with_guid,
+    clear_rl_texture_cache, commit_swapped_bytes, decrypt_upk_header, ensure_rl_closed_for_write,
     extract_package_guid, extract_target_fnames_from_upk, find_export_properties,
-    parse_property_stream_with_extra, parse_upk_prefix, read_f32_le, read_i32_le,
-    rebuild_upk_full_to_vec, rebuild_upk_selective_chunks_to_vec,
-    rebuild_upk_with_mod_resized_added_and_names_to_vec, restore_single_package,
+    parse_property_stream_with_extra, parse_upk_prefix, pristine_source_path_for_swap,
+    pristine_source_path_or_live, read_f32_le, read_i32_le, rebuild_upk_full_to_vec,
+    rebuild_upk_selective_chunks_to_vec, rebuild_upk_with_mod_resized_added_and_names_to_vec,
+    record_manifest_modded, restore_single_package, sha256_bytes, sha256_file_meta,
     unpack_upk_from_disk, vault_backup_path, verify_written_upk, write_f32_le, write_i32_le,
     AddedExportSpec, AddedImportSpec, CatalogItem, UnpackedUpk,
 };

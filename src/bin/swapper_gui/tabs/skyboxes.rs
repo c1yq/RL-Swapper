@@ -269,6 +269,13 @@ impl RLSwapperGui {
                 let bright = self.sky_brightness;
                 let hide = self.sky_hide_clouds;
                 let match_light = self.sky_match_lighting;
+                let sky_owned_comp = sky_lighting_companion_pkg(&pkg).and_then(|comp| {
+                    self.state
+                        .active_swaps
+                        .get(&comp.to_ascii_lowercase())
+                        .filter(|r| r.kind == "SKY")
+                        .map(|r| r.target_pkg.clone())
+                });
                 self.spawn_op_with_repaint(move |tx| {
                     match inject_custom_sky_into_arena_with_options(&cdir, &pkg, &img, bright, hide, match_light) {
                         Ok((msg, mod_pkgs)) => {
@@ -297,9 +304,10 @@ impl RLSwapperGui {
                                 .collect();
                             let mut cleared_pkgs = Vec::new();
                             if !match_light {
-                                if let Some(comp) = sky_lighting_companion_pkg(&pkg) {
-                                    if !bak_path_for(&cdir.join(comp)).is_file() {
-                                        cleared_pkgs.push(comp.to_string());
+                                if let Some(comp_pkg) = sky_owned_comp {
+                                    let comp_p = cdir.join(&comp_pkg);
+                                    if restore_single_package(&comp_p) {
+                                        cleared_pkgs.push(comp_pkg);
                                     }
                                 }
                             }
@@ -345,6 +353,13 @@ impl RLSwapperGui {
                 let bright = self.sky_brightness;
                 let hide = self.sky_hide_clouds;
                 let match_light = self.sky_match_lighting;
+                let sky_owned_comps: HashMap<String, String> = self
+                    .state
+                    .active_swaps
+                    .iter()
+                    .filter(|(_, r)| r.kind == "SKY" && r.slot == "Arena Lighting")
+                    .map(|(k, r)| (k.clone(), r.target_pkg.clone()))
+                    .collect();
                 self.spawn_op_with_repaint(move |tx| {
                     match inject_custom_sky_batch_with_options(&cdir, &arenas, &img, bright, hide, match_light, |_, _, _| {}) {
                         Ok((succ, companions, skips)) => {
@@ -386,10 +401,13 @@ impl RLSwapperGui {
                             if !match_light {
                                 for (_, apkg) in &succ {
                                     if let Some(comp) = sky_lighting_companion_pkg(apkg) {
-                                        if !bak_path_for(&cdir.join(comp)).is_file()
-                                            && !cleared_pkgs.iter().any(|p: &String| p.eq_ignore_ascii_case(comp))
-                                        {
-                                            cleared_pkgs.push(comp.to_string());
+                                        if let Some(comp_orig) = sky_owned_comps.get(&comp.to_ascii_lowercase()) {
+                                            if !cleared_pkgs.iter().any(|p: &String| p.eq_ignore_ascii_case(comp_orig)) {
+                                                let comp_p = cdir.join(comp_orig);
+                                                if restore_single_package(&comp_p) {
+                                                    cleared_pkgs.push(comp_orig.clone());
+                                                }
+                                            }
                                         }
                                     }
                                 }

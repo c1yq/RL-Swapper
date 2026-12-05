@@ -1052,9 +1052,7 @@ pub fn swap_item_packages_with_options(
         if !target_path.exists() {
             return Err(format!("Target package not found: {}", target_path.display()));
         }
-        ensure_pristine_before_swap(&target_path)?;
-        let bak = bak_path_for(&target_path);
-        let pristine = if bak.exists() { bak } else { target_path.clone() };
+        let pristine = pristine_source_path_for_swap(&target_path)?;
         let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
         let mut mod_bytes = upk.file_bytes.clone();
         let mut added_names = Vec::new();
@@ -1069,7 +1067,7 @@ pub fn swap_item_packages_with_options(
             &upk.key,
         )?;
         verify_written_upk(&built, &target_path, Some(&target_item.asset_path))?;
-        fs::write(&target_path, &built).map_err(|e| e.to_string())?;
+        commit_swapped_bytes(&target_path, &built)?;
         clear_rl_texture_cache();
         return Ok(format!(
             "Stripped owned paint on {} ({} settings patched)",
@@ -1099,24 +1097,12 @@ pub fn swap_item_packages_with_options(
     if !donor_raw_path.exists() {
         return Err(format!("Donor package not found: {}", donor_raw_path.display()));
     }
-    ensure_pristine_before_swap(&target_path)?;
-    let target_pristine = {
-        let b = bak_path_for(&target_path);
-        if b.exists() { b } else { target_path.clone() }
-    };
+    let target_pristine = pristine_source_path_for_swap(&target_path)?;
     let target_raw = fs::read(&target_pristine).map_err(|e| e.to_string())?;
     let target_pfx = parse_upk_prefix(&target_raw)?;
     let (_, target_key, _) = decrypt_upk_header(&target_pristine, &target_raw, &target_pfx)?;
 
-    let donor_bak = bak_path_for(&donor_raw_path);
-    let donor_vault = vault_backup_path(&donor_raw_path);
-    let donor_path_buf = if donor_bak.exists() {
-        donor_bak
-    } else if donor_vault.exists() {
-        donor_vault
-    } else {
-        donor_raw_path.clone()
-    };
+    let donor_path_buf = pristine_source_path_or_live(&donor_raw_path);
     let (donor_upk, donor_orig_raw) = unpack_upk_from_disk(&donor_path_buf)?;
     let mut mod_bytes = donor_upk.file_bytes.clone();
     let mut added_names = Vec::new();
@@ -1151,7 +1137,7 @@ pub fn swap_item_packages_with_options(
         target_guid,
     )?;
     verify_written_upk(&final_bytes, &target_path, Some(&target_item.asset_path))?;
-    fs::write(&target_path, &final_bytes).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &final_bytes)?;
     clear_rl_texture_cache();
     Ok(format!(
         "Swapped {} [No Paint · {} stripped] -> {} ({})",
@@ -1181,24 +1167,12 @@ pub fn swap_item_packages_with_paint_options(
         return Err(format!("Donor package not found: {}", donor_raw_path.display()));
     }
 
-    ensure_pristine_before_swap(&target_path)?;
-    let target_pristine = {
-        let b = bak_path_for(&target_path);
-        if b.exists() { b } else { target_path.clone() }
-    };
+    let target_pristine = pristine_source_path_for_swap(&target_path)?;
     let target_raw = fs::read(&target_pristine).map_err(|e| e.to_string())?;
     let target_pfx = parse_upk_prefix(&target_raw)?;
     let (_, target_key, _) = decrypt_upk_header(&target_pristine, &target_raw, &target_pfx)?;
 
-    let donor_bak = bak_path_for(&donor_raw_path);
-    let donor_vault = vault_backup_path(&donor_raw_path);
-    let donor_path_buf = if donor_bak.exists() {
-        donor_bak
-    } else if donor_vault.exists() {
-        donor_vault
-    } else {
-        donor_raw_path.clone()
-    };
+    let donor_path_buf = pristine_source_path_or_live(&donor_raw_path);
     let donor_path = donor_path_buf.as_path();
 
     let mut color_edits = 0usize;
@@ -1310,7 +1284,7 @@ pub fn swap_item_packages_with_paint_options(
     )?;
 
     verify_written_upk(&final_bytes, &target_path, Some(&target_item.asset_path))?;
-    fs::write(&target_path, &final_bytes).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &final_bytes)?;
     clear_rl_texture_cache();
 
     let color_note = paint_opts
@@ -1503,18 +1477,32 @@ pub struct CookedHealthReport {
     pub total_bak_files: usize,
     pub missing_vault_backups: Vec<String>,
     pub damaged_avatar_borders: Vec<String>,
+    pub contaminated_backups: Vec<(String, String)>,
+    pub stale_vanilla_baks: Vec<String>,
     pub cache_file_count: usize,
     pub underpass_swapped: bool,
     pub bak_filenames: Vec<String>,
 }
 
-/// Scans `cooked_dir`, `%LOCALAPPDATA%\RLSwapper\pristine_backups`, and the RL texture cache to report integrity.
+#[derive(Debug, Clone, Default)]
+pub struct HealthRepairSummary {
+    pub synced_vault: usize,
+    pub repaired_borders: usize,
+    pub healed_contaminated_baks: usize,
+    pub unrecoverable_contaminated: Vec<String>,
+    pub cleaned_stale_baks: usize,
+    pub cleaned_temp_files: usize,
+}
+
+/// Scans `cooked_dir`, scoped `Pristine Vault`, and the RL texture cache to report integrity & contamination.
 pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
     let mut rep = CookedHealthReport {
         cooked_exists: cooked_dir.is_dir(),
         total_bak_files: 0,
         missing_vault_backups: Vec::new(),
         damaged_avatar_borders: Vec::new(),
+        contaminated_backups: Vec::new(),
+        stale_vanilla_baks: Vec::new(),
         cache_file_count: 0,
         underpass_swapped: false,
         bak_filenames: Vec::new(),
@@ -1522,6 +1510,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
 
     let mut border_candidates: Vec<(String, String, PathBuf)> = Vec::new();
     let mut bak_low_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut bak_check_items: Vec<(String, PathBuf, PathBuf)> = Vec::new();
 
     if let Ok(entries) = fs::read_dir(cooked_dir) {
         for entry in entries.flatten() {
@@ -1536,10 +1525,12 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
                 }
                 bak_low_set.insert(base_low);
                 rep.bak_filenames.push(base_pkg.clone());
-                let vpath = vault_backup_path(Path::new(&base_pkg));
+                let live_p = cooked_dir.join(&base_pkg);
+                let vpath = vault_backup_path(&live_p);
                 if !vpath.exists() {
-                    rep.missing_vault_backups.push(base_pkg);
+                    rep.missing_vault_backups.push(base_pkg.clone());
                 }
+                bak_check_items.push((base_pkg, entry.path(), live_p));
             } else if (low.starts_with("avatarborder_") || low == "paca6f52bcd3aad77dd19_sf.upk")
                 && !low.ends_with("_t_sf.upk")
                 && low.ends_with("_sf.upk")
@@ -1549,8 +1540,58 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         }
     }
 
+    if let Some(tagame_dir) = cooked_dir.parent() {
+        let splash_live = tagame_dir.join("Splash").join("PCConsole").join("Splash.bmp");
+        let splash_bak = bak_path_for(&splash_live);
+        if splash_bak.is_file() {
+            rep.total_bak_files += 1;
+            rep.bak_filenames.push("Splash.bmp".to_string());
+            let vpath = vault_backup_path(&splash_live);
+            if !vpath.exists() {
+                rep.missing_vault_backups.push("Splash.bmp".to_string());
+            }
+            bak_check_items.push(("Splash.bmp".to_string(), splash_bak, splash_live));
+        }
+    }
+
+    if !bak_check_items.is_empty() {
+        let checked: Vec<(Option<(String, String)>, Option<String>)> = bak_check_items
+            .into_par_iter()
+            .map(|(base_pkg, bak_p, live_p)| {
+                let contam = detect_file_contamination(&bak_p, Some(&live_p))
+                    .map(|reason| (base_pkg.clone(), reason));
+                let stale = if contam.is_none() && live_p.is_file() {
+                    let same_size = fs::metadata(&bak_p)
+                        .ok()
+                        .zip(fs::metadata(&live_p).ok())
+                        .is_some_and(|(a, b)| a.len() == b.len() && a.len() > 0);
+                    if same_size {
+                        match (sha256_file_meta(&bak_p), sha256_file_meta(&live_p)) {
+                            (Ok((h1, _, _)), Ok((h2, _, _))) if h1 == h2 => Some(base_pkg),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                (contam, stale)
+            })
+            .collect();
+        for (c, s) in checked {
+            if let Some(item) = c {
+                rep.contaminated_backups.push(item);
+            }
+            if let Some(pkg) = s {
+                rep.stale_vanilla_baks.push(pkg);
+            }
+        }
+        rep.contaminated_backups.sort_by(|a, b| a.0.cmp(&b.0));
+        rep.stale_vanilla_baks.sort();
+    }
+
     if !border_candidates.is_empty() {
-        use rayon::prelude::*;
         let mut damaged: Vec<String> = border_candidates
             .into_par_iter()
             .filter_map(|(nm, low, path)| {
@@ -1563,14 +1604,6 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
             .collect();
         damaged.sort();
         rep.damaged_avatar_borders = damaged;
-    }
-
-    if let Some(tagame_dir) = cooked_dir.parent() {
-        let splash_bak = tagame_dir.join("Splash").join("PCConsole").join("Splash.bmp.bak");
-        if splash_bak.is_file() {
-            rep.total_bak_files += 1;
-            rep.bak_filenames.push("Splash.bmp".to_string());
-        }
     }
 
     if let Ok(userprofile) = std::env::var("USERPROFILE") {
@@ -1588,30 +1621,125 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
     rep
 }
 
-/// Repairs any orphaned/modified `AvatarBorder_*_SF.upk` files and syncs missing `.bak` files to the Pristine Vault.
-pub fn repair_cooked_health(cooked_dir: &Path) -> (usize, usize) {
-    let mut synced_vault = 0usize;
-    let mut repaired_borders = 0usize;
-    let rep = inspect_cooked_health(cooked_dir);
-    for pkg in &rep.missing_vault_backups {
-        if pkg.eq_ignore_ascii_case("Splash.bmp") {
-            continue;
+/// Comprehensive health repair: enforces RL-closed guard, self-heals contaminated `.bak` files from
+/// clean `Pristine Vault` copies, syncs validated uncontaminated `.bak` files into `Pristine Vault`,
+/// cleans stale verified-vanilla `.bak` & orphan temp files, and repairs damaged avatar borders
+/// (preferring clean `Pristine Vault` originals before lossy cutout repair).
+pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSummary, String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
+    let mut sum = HealthRepairSummary::default();
+
+    sum.cleaned_temp_files += cleanup_orphan_temp_files(cooked_dir);
+    sum.cleaned_temp_files += cleanup_orphan_temp_files(&vault_dir_for_cooked(cooked_dir));
+    if let Some(tagame_dir) = cooked_dir.parent() {
+        let splash_dir = tagame_dir.join("Splash").join("PCConsole");
+        if splash_dir.is_dir() {
+            sum.cleaned_temp_files += cleanup_orphan_temp_files(&splash_dir);
         }
-        let bak = bak_path_for(&cooked_dir.join(pkg));
-        let is_upk = pkg.to_ascii_lowercase().ends_with(".upk");
-        if bak.exists() && (!is_upk || !is_avatar_border_modified(&bak)) {
-            if fs::copy(&bak, vault_backup_path(Path::new(pkg))).is_ok() {
-                synced_vault += 1;
+    }
+
+    let rep = inspect_cooked_health(cooked_dir);
+
+    let resolve_live_path = |pkg: &str| -> PathBuf {
+        if pkg.eq_ignore_ascii_case("Splash.bmp") {
+            cooked_dir
+                .parent()
+                .map(|t| t.join("Splash").join("PCConsole").join("Splash.bmp"))
+                .unwrap_or_else(|| cooked_dir.join(pkg))
+        } else {
+            cooked_dir.join(pkg)
+        }
+    };
+
+    // 1. Heal contaminated `.bak` files from clean Pristine Vault copies (or repair avatar border `.bak`)
+    for (pkg, _reason) in &rep.contaminated_backups {
+        let live_p = resolve_live_path(pkg);
+        let bak = bak_path_for(&live_p);
+        let vpath = vault_backup_path(&live_p);
+        if vpath.is_file() && detect_file_contamination(&vpath, Some(&live_p)).is_none() {
+            if atomic_copy_file(&vpath, &bak).is_ok() {
+                if let Ok((sha, sz, mt)) = sha256_file_meta(&vpath) {
+                    record_manifest_pristine(&live_p, sha, sz, mt);
+                }
+                invalidate_avatar_border_cache(&live_p);
+                sum.healed_contaminated_baks += 1;
+                continue;
+            }
+        }
+        if is_avatar_border_modified(&bak) && repair_avatar_border_upk(&bak) {
+            if !vpath.is_file() || detect_file_contamination(&vpath, Some(&live_p)).is_some() {
+                let _ = atomic_copy_file(&bak, &vpath);
+            }
+            if let Ok((sha, sz, mt)) = sha256_file_meta(&bak) {
+                record_manifest_pristine(&live_p, sha, sz, mt);
+            }
+            sum.healed_contaminated_baks += 1;
+        } else {
+            sum.unrecoverable_contaminated.push(pkg.clone());
+        }
+    }
+
+    // 2. Sync validated, uncontaminated `.bak` files (including Splash.bmp) into Pristine Vault
+    for pkg in &rep.missing_vault_backups {
+        let live_p = resolve_live_path(pkg);
+        let bak = bak_path_for(&live_p);
+        let vpath = vault_backup_path(&live_p);
+        if bak.is_file()
+            && validate_backup_file_integrity(&bak)
+            && detect_file_contamination(&bak, Some(&live_p)).is_none()
+        {
+            if atomic_copy_file(&bak, &vpath).is_ok() {
+                if let Ok((sha, sz, mt)) = sha256_file_meta(&bak) {
+                    record_manifest_pristine(&live_p, sha, sz, mt);
+                }
+                sum.synced_vault += 1;
             }
         }
     }
-    for nm in &rep.damaged_avatar_borders {
-        if repair_avatar_border_upk(&cooked_dir.join(nm)) {
-            repaired_borders += 1;
+
+    // 3. Remove stale `.bak` files where live game file is already byte-identical to clean `.bak`
+    for pkg in &rep.stale_vanilla_baks {
+        let live_p = resolve_live_path(pkg);
+        let bak = bak_path_for(&live_p);
+        let vpath = vault_backup_path(&live_p);
+        if bak.is_file() && detect_file_contamination(&bak, Some(&live_p)).is_none() {
+            if !vpath.is_file() && validate_backup_file_integrity(&bak) {
+                let _ = atomic_copy_file(&bak, &vpath);
+            }
+            if remove_file_checked(&bak).is_ok() {
+                clear_manifest_modded(&live_p);
+                sum.cleaned_stale_baks += 1;
+            }
         }
     }
+
+    // 4. Repair orphaned/damaged AvatarBorder_*_SF.upk files (clean Pristine Vault first, then cutout repair)
+    for nm in &rep.damaged_avatar_borders {
+        let live_p = cooked_dir.join(nm);
+        let vpath = vault_backup_path(&live_p);
+        if vpath.is_file()
+            && detect_file_contamination(&vpath, Some(&live_p)).is_none()
+            && atomic_copy_file(&vpath, &live_p).is_ok()
+        {
+            invalidate_avatar_border_cache(&live_p);
+            clear_manifest_modded(&live_p);
+            sum.repaired_borders += 1;
+        } else if repair_avatar_border_upk(&live_p) {
+            clear_manifest_modded(&live_p);
+            sum.repaired_borders += 1;
+        }
+    }
+
     clear_rl_texture_cache();
-    (synced_vault, repaired_borders)
+    Ok(sum)
+}
+
+/// Repairs any orphaned/modified `AvatarBorder_*_SF.upk` files and syncs missing `.bak` files to the Pristine Vault.
+pub fn repair_cooked_health(cooked_dir: &Path) -> (usize, usize) {
+    match repair_cooked_health_detailed(cooked_dir) {
+        Ok(sum) => (sum.synced_vault + sum.healed_contaminated_baks, sum.repaired_borders),
+        Err(_) => (0, 0),
+    }
 }
 
 /// Clears Rocket League's local cooked cache so swapped items & maps appear immediately.

@@ -359,12 +359,15 @@ pub(super) fn read_tex2d_native_dims(upk: &UnpackedUpk, exp_idx: usize) -> (u32,
 /// `GFX_SpectatorHud_SF.upk` by rewriting each `BoostMeter_*` Scaleform UI texture's single
 /// inline mip **in-place** at its exact native dimensions. Also restores any legacy scoreboard
 /// edits (`GFX_HudMatchInfo_SF.upk`, `Startup.upk`, or `GameInfo_*_SF.upk` scorebug exports)
-/// back to clean vanilla.
-pub fn build_custom_hud(cooked_dir: &Path, cfg: &HudStudioConfig) -> Result<(String, Vec<String>), String> {
+/// back to clean vanilla, returning `(status_message, modified_pkgs, legacy_cleared_pkgs)`.
+pub fn build_custom_hud_with_legacy(
+    cooked_dir: &Path,
+    cfg: &HudStudioConfig,
+) -> Result<(String, Vec<String>, Vec<String>), String> {
     ensure_rl_closed_for_write(cooked_dir)?;
 
     // Clean up any leftover scoreboard modifications from earlier versions so the scoreboard stays vanilla.
-    let _ = restore_legacy_scoreboard_packages(cooked_dir);
+    let legacy_cleared = restore_legacy_scoreboard_packages(cooked_dir);
 
     let mut modified_pkgs = Vec::new();
     let mut total_sprites = 0usize;
@@ -374,8 +377,7 @@ pub fn build_custom_hud(cooked_dir: &Path, cfg: &HudStudioConfig) -> Result<(Str
         if !pkg_path.is_file() {
             continue;
         }
-        let bak = bak_path_for(&pkg_path);
-        let pristine = if bak.is_file() { bak.clone() } else { pkg_path.clone() };
+        let pristine = pristine_source_path_for_swap(&pkg_path)?;
         let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
         let mut mod_bytes = upk.file_bytes.clone();
         let mut replacements = Vec::new();
@@ -431,8 +433,7 @@ pub fn build_custom_hud(cooked_dir: &Path, cfg: &HudStudioConfig) -> Result<(Str
                 )?
             };
             verify_written_upk(&built, &pkg_path, None)?;
-            ensure_pristine_before_swap(&pkg_path)?;
-            fs::write(&pkg_path, built).map_err(|e| e.to_string())?;
+            commit_swapped_bytes(&pkg_path, &built)?;
             modified_pkgs.push(pkg_name.to_string());
             total_sprites += pkg_hits;
         }
@@ -450,7 +451,13 @@ pub fn build_custom_hud(cooked_dir: &Path, cfg: &HudStudioConfig) -> Result<(Str
             modified_pkgs.len()
         ),
         modified_pkgs,
+        legacy_cleared,
     ))
+}
+
+pub fn build_custom_hud(cooked_dir: &Path, cfg: &HudStudioConfig) -> Result<(String, Vec<String>), String> {
+    let (msg, modified, _) = build_custom_hud_with_legacy(cooked_dir, cfg)?;
+    Ok((msg, modified))
 }
 
 fn is_legacy_scorebug_tex(obj_low: &str) -> bool {
@@ -547,7 +554,23 @@ fn restore_legacy_scoreboard_packages(cooked_dir: &Path) -> Vec<String> {
             }
             let built = rebuild_upk_selective_chunks_to_vec(&orig_raw, &upk, &mod_bytes, &upk.key).ok()?;
             verify_written_upk(&built, pkg_path, None).ok()?;
-            fs::write(pkg_path, built).ok()?;
+            // If restoring scorebug exports made the package byte-identical to vanilla `.bak`, restore fully & remove `.bak`
+            let built_sha = sha256_bytes(&built);
+            if sha256_file_meta(&bak).is_ok_and(|(bak_sha, _, _)| bak_sha == built_sha) {
+                if restore_single_package(pkg_path) {
+                    return Some(fname);
+                }
+            }
+            atomic_write_bytes(pkg_path, &built).ok()?;
+            if let Ok(meta) = fs::metadata(pkg_path) {
+                let mt = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                record_manifest_modded(pkg_path, built_sha, meta.len(), mt);
+            }
             Some(fname)
         })
         .collect();
@@ -555,17 +578,27 @@ fn restore_legacy_scoreboard_packages(cooked_dir: &Path) -> Vec<String> {
     cleared
 }
 
-pub fn reset_custom_hud(cooked_dir: &Path) -> Vec<String> {
-    if ensure_rl_closed_for_write(cooked_dir).is_err() {
-        return Vec::new();
-    }
+/// Restores all custom HUD & legacy scoreboard packages, returning `(cleared_pkgs, failed_pkgs)`.
+pub fn reset_custom_hud_detailed(cooked_dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
     let mut cleared = Vec::new();
+    let mut failed = Vec::new();
     for pkg in HUD_PACKAGES {
-        if restore_single_package(&cooked_dir.join(pkg)) {
+        let p = cooked_dir.join(pkg);
+        let bak_ex = bak_path_for(&p).exists() || vault_backup_path(&p).exists();
+        if restore_single_package(&p) {
             cleared.push(pkg.to_string());
+        } else if bak_ex {
+            failed.push(pkg.to_string());
         }
     }
     cleared.extend(restore_legacy_scoreboard_packages(cooked_dir));
     clear_rl_texture_cache();
-    cleared
+    Ok((cleared, failed))
+}
+
+pub fn reset_custom_hud(cooked_dir: &Path) -> Vec<String> {
+    reset_custom_hud_detailed(cooked_dir)
+        .map(|(cleared, _)| cleared)
+        .unwrap_or_default()
 }

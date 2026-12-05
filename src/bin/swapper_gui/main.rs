@@ -8,7 +8,8 @@ pub(crate) use eframe::egui::{
 pub(crate) use image::{imageops, imageops::FilterType, ImageFormat, RgbaImage};
 pub(crate) use rl_swapper::coalesced::{
     apply_text_preset_pack, coalesced_file_stem, list_coalesced_languages,
-    load_coalesced_from_cooked, parse_coalesced_bytes, save_coalesced_to_cooked, CoalescedArchive,
+    load_coalesced_from_cooked, load_pristine_coalesced_from_cooked, save_coalesced_to_cooked,
+    CoalescedArchive,
 };
 pub(crate) use rl_swapper::replays::{
     backup_all_replays_to_hub, discover_replay_dirs, export_replay_copy, list_all_replays,
@@ -39,16 +40,17 @@ pub(crate) use rl_swapper::mesh_3d::{
     DecalPaintFinish, StickerProjectionView,
 };
 pub(crate) use rl_swapper::studio_builders::{
-    analyze_sky_lighting_palette, build_custom_hud, build_playable_stereo_wav,
-    decode_user_audio_file, export_decal_project, extract_and_decode_item_or_bnk_preview,
-    format_duration_short, generate_builtin_ball_look_for_cooked, generate_procedural_sky,
-    import_decal_project, inject_custom_antenna_flag, inject_custom_ball_all_modes,
-    inject_custom_loading_screen, inject_custom_sky_batch_with_options,
-    inject_custom_sky_into_arena_with_options, inject_custom_sound_into_bnk_wems,
-    inject_custom_sound_into_bnk_with_edits, inject_custom_splash_bmp, is_splash_swapped,
-    list_loading_screen_targets, list_sky_arenas, load_pristine_vanilla_ball_1024,
-    match_catalog_item_to_bnk, mute_bnk_bank, mute_bnk_wems, process_pcm_with_edits,
-    render_flag_preview, render_hud_live_preview, render_loading_screen_preview, reset_custom_hud,
+    analyze_sky_lighting_palette, build_custom_hud, build_custom_hud_with_legacy,
+    build_playable_stereo_wav, decode_user_audio_file, export_decal_project,
+    extract_and_decode_item_or_bnk_preview, format_duration_short,
+    generate_builtin_ball_look_for_cooked, generate_procedural_sky, import_decal_project,
+    inject_custom_antenna_flag, inject_custom_ball_all_modes, inject_custom_loading_screen,
+    inject_custom_sky_batch_with_options, inject_custom_sky_into_arena_with_options,
+    inject_custom_sound_into_bnk_wems, inject_custom_sound_into_bnk_with_edits,
+    inject_custom_splash_bmp, is_splash_swapped, list_loading_screen_targets, list_sky_arenas,
+    load_pristine_vanilla_ball_1024, match_catalog_item_to_bnk, mute_bnk_bank, mute_bnk_wems,
+    process_pcm_with_edits, render_flag_preview, render_hud_live_preview,
+    render_loading_screen_preview, reset_custom_hud_detailed,
     restore_bnk_wems_from_pristine, restore_custom_splash_bmp, resolve_upk_primary_bnk_filename,
     scan_all_bnk_summaries, scan_gameplay_sfx_catalog, sky_lighting_companion_pkg,
     splash_bmp_path, swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary,
@@ -66,14 +68,17 @@ pub(crate) use rl_swapper::templates::{
     render_2d_banner_scoreboard_preview, render_2d_car_decal_with_mask_preview,
 };
 pub(crate) use rl_swapper::upk_engine::{
-    append_swap_history_log, bak_path_for, body_hitbox_for_item, clear_rl_texture_cache,
-    detect_car_uv_label, discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir,
-    get_custom_items_dir, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
+    append_swap_history_log, bak_path_for, body_hitbox_for_item, cleanup_orphan_temp_files,
+    clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label, detect_file_contamination,
+    discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_custom_items_dir,
+    get_manifest_record, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
-    load_catalog_items, official_paints, repair_cooked_health, restart_rocket_league,
-    restore_single_package, swap_item_packages_with_options, swap_item_packages_with_paint_options,
-    vault_backup_path, CarHitbox, CatalogItem, CookedHealthReport, ItemColorProfile,
-    MultiTonePaintOptions, PaintChannelOverride, PaintColorSpec, RlPlatform,
+    load_catalog_items, official_paints, remove_file_checked, remove_manifest_record,
+    repair_cooked_health_detailed, restart_rocket_league,
+    restore_single_package, sha256_file_meta, swap_item_packages_with_options,
+    swap_item_packages_with_paint_options, vault_backup_path, vault_dir_for_cooked, CarHitbox,
+    CatalogItem, CookedHealthReport, ItemColorProfile, MultiTonePaintOptions,
+    PaintChannelOverride, PaintColorSpec, RlPlatform,
 };
 pub(crate) use rl_swapper::workshop::{
     count_cached_workshop_textures, delete_library_map,
@@ -81,8 +86,8 @@ pub(crate) use rl_swapper::workshop::{
     fetch_all_online_workshop_maps, fetch_or_cache_thumb, find_library_map_by_id_or_slug,
     get_workshop_library_dir, import_workshop_file_or_zip,
     install_workshop_textures_folder, is_workshop_textures_item, list_library_maps,
-    load_workshop_map_into_underpass, scan_upk_external_dependencies,
-    OnlineWorkshopItem, WorkshopMapEntry, WORKSHOP_SAFE_SLOT,
+    load_workshop_map_into_underpass_with_extras,
+    scan_upk_external_dependencies, OnlineWorkshopItem, WorkshopMapEntry, WORKSHOP_SAFE_SLOT,
 };
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use std::collections::{HashMap, HashSet, VecDeque};
@@ -1365,13 +1370,18 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
-                WorkerEvent::WorkshopLoadDone { success, message, rec, missing_deps, workshop_map_id } => {
+                WorkerEvent::WorkshopLoadDone { success, message, rec, missing_deps, workshop_map_id, installed_extras } => {
                     self.is_busy = false;
                     self.status_is_error = !success;
                     self.status_text = message;
                     self.workshop_missing_deps = missing_deps;
                     if success {
                         self.state.active_studio.workshop_map_id = workshop_map_id;
+                        for ex in installed_extras {
+                            if !self.state.installed_workshop_extras.iter().any(|x| x.eq_ignore_ascii_case(&ex)) {
+                                self.state.installed_workshop_extras.push(ex);
+                            }
+                        }
                     }
                     if let Some(r) = rec {
                         self.record_swap(r);
@@ -1598,6 +1608,9 @@ impl eframe::App for RLSwapperGui {
                                         format!("Custom: {}", next_ca.display_name)
                                     };
                                     rec.target_desc = next_ca.target_desc.clone();
+                                } else {
+                                    rec.donor_desc = "Custom Audio (Partial)".into();
+                                    rec.target_desc = rm_bnk.clone();
                                 }
                             }
                             changed = true;
@@ -1628,6 +1641,24 @@ impl eframe::App for RLSwapperGui {
                             }
                             self.state.active_studio.custom_audio.push(ca);
                             changed = true;
+                        }
+                        if sd.clear_text_edits {
+                            self.state.active_studio.text_edits = None;
+                            self.coalesced_archive = None;
+                            self.coalesced_load_attempted = false;
+                            self.coalesced_dirty = false;
+                            self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
+                            changed = true;
+                        }
+                        if sd.workshop_extras_cleared {
+                            self.state.installed_workshop_extras.clear();
+                            changed = true;
+                        }
+                        for ex in sd.workshop_extras_add {
+                            if !self.state.installed_workshop_extras.iter().any(|x| x.eq_ignore_ascii_case(&ex)) {
+                                self.state.installed_workshop_extras.push(ex);
+                                changed = true;
+                            }
                         }
                         if let Some(te) = sd.text_edits {
                             if self.coalesced_selected_file.eq_ignore_ascii_case(&te.target_bin) {
@@ -3535,6 +3566,87 @@ mod tests {
         assert!(pre_patch_snapshot_path().is_file(), "Snapshot file must persist to disk");
 
         // Restore pre-existing AppData snapshot state so real user environment stays untouched
+        clear_pre_patch_snapshot();
+        if let Some(bytes) = prev_snap {
+            let _ = fs::write(pre_patch_snapshot_path(), bytes);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn patch_guard_preserves_untouched_modded_files_and_clears_readonly_updated_files() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_snap = fs::read(pre_patch_snapshot_path()).ok();
+
+        let root = std::env::temp_dir().join("rl_gui_test_delta_patch_guard");
+        let _ = fs::remove_dir_all(&root);
+        let cooked = root.join("TAGame").join("CookedPCConsole");
+        let bin_dir = root.join("Binaries").join("Win64");
+        fs::create_dir_all(&cooked).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        let rl_exe = bin_dir.join("RocketLeague.exe");
+        fs::write(&rl_exe, vec![0x4Du8; 2048]).unwrap();
+
+        // File A: swapped & UNTOUCHED by delta patch -> must keep .bak, Pristine Vault, and active swap!
+        let file_a = cooked.join("Park_P.upk");
+        fs::write(&file_a, b"PARK_VANILLA_ORIGINAL").unwrap();
+        rl_swapper::upk_engine::commit_swapped_bytes(&file_a, b"PARK_CUSTOM_SKYBOX").unwrap();
+
+        // File B: swapped, then .bak marked read-only AND RL overwrites live with new post-patch vanilla!
+        let file_b = cooked.join("Body_Octane_SF.upk");
+        fs::write(&file_b, b"OCTANE_OLD_VANILLA").unwrap();
+        rl_swapper::upk_engine::commit_swapped_bytes(&file_b, b"OCTANE_MODDED_FENNEC").unwrap();
+        let bak_b = bak_path_for(&file_b);
+        let mut perm_b = fs::metadata(&bak_b).unwrap().permissions();
+        perm_b.set_readonly(true);
+        fs::set_permissions(&bak_b, perm_b).unwrap();
+        fs::write(&file_b, b"OCTANE_NEW_POST_PATCH_OFFICIAL").unwrap();
+
+        // File C: swapped, then RL verifies live back to exact original vanilla bytes -> delete .bak, keep vault!
+        let file_c = cooked.join("Boost_Standard_SF.upk");
+        fs::write(&file_c, b"BOOST_VANILLA_ORIGINAL").unwrap();
+        rl_swapper::upk_engine::commit_swapped_bytes(&file_c, b"BOOST_ALPHA_MOD").unwrap();
+        fs::write(&file_c, b"BOOST_VANILLA_ORIGINAL").unwrap();
+
+        let mut app = make_test_gui(&cooked);
+        app.state.rl_exe_size = 1024; // triggers patch guard
+        for (k, pkg, kind) in [
+            ("park_p.upk", "Park_P.upk", "SKY"),
+            ("body_octane_sf.upk", "Body_Octane_SF.upk", "ITEM"),
+            ("boost_standard_sf.upk", "Boost_Standard_SF.upk", "ITEM"),
+        ] {
+            app.state.active_swaps.insert(
+                k.into(),
+                ActiveSwapRecord {
+                    target_pkg: pkg.into(),
+                    donor_desc: "Donor".into(),
+                    target_desc: pkg.into(),
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+            );
+        }
+
+        app.sync_rl_exe_patch_guard();
+
+        // File A untouched -> preserved!
+        assert!(bak_path_for(&file_a).is_file(), "Untouched modded file .bak MUST be preserved");
+        assert!(vault_backup_path(&file_a).is_file(), "Untouched modded file Vault MUST be preserved");
+        assert!(app.state.active_swaps.contains_key("park_p.upk"), "Untouched active swap MUST remain tracked");
+
+        // File B genuinely updated by RL -> stale read-only .bak and stale vault MUST be cleared!
+        assert!(!bak_b.exists(), "Updated file's read-only .bak MUST be deleted");
+        assert!(!vault_backup_path(&file_b).exists(), "Updated file's stale Vault MUST be deleted");
+        assert!(!app.state.active_swaps.contains_key("body_octane_sf.upk"));
+
+        // File C verified back to identical vanilla -> .bak deleted, clean vault preserved!
+        assert!(!bak_path_for(&file_c).exists(), "Reset-to-vanilla .bak MUST be deleted");
+        assert!(vault_backup_path(&file_c).is_file(), "Identical vanilla Vault copy should be preserved");
+        assert!(!app.state.active_swaps.contains_key("boost_standard_sf.upk"));
+
+        // Pre-patch snapshot saved because B & C were overwritten
+        assert!(app.pre_patch_snapshot.is_some());
+
         clear_pre_patch_snapshot();
         if let Some(bytes) = prev_snap {
             let _ = fs::write(pre_patch_snapshot_path(), bytes);

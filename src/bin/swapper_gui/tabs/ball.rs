@@ -106,6 +106,19 @@ impl RLSwapperGui {
                             to_restore.push((pkg.into(), lbl.into()));
                         }
                     }
+                    // Also pick up any other swapped GameInfo_*_SF.upk mode packages (Hoops, Dropshot, Snow Day, etc.)
+                    if let Ok(entries) = fs::read_dir(&self.cooked_dir) {
+                        for e in entries.flatten() {
+                            let nm = e.file_name().to_string_lossy().to_string();
+                            let low = nm.to_ascii_lowercase();
+                            if low.starts_with("gameinfo_") && low.ends_with("_sf.upk.bak") {
+                                let base = nm[..nm.len() - 4].to_string();
+                                if !to_restore.iter().any(|(p, _)| p.eq_ignore_ascii_case(&base)) {
+                                    to_restore.push((base.clone(), base));
+                                }
+                            }
+                        }
+                    }
                     let total_cnt = to_restore.len();
                     let mut first_err: Option<String> = None;
                     for (pkg, lbl) in to_restore {

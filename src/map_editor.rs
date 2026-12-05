@@ -3,9 +3,10 @@
 
 use crate::icon_system::extract_texture_from_upk;
 use crate::upk_engine::{
-    aes_ctr_crypt, aes_ecb_decrypt, aes_ecb_encrypt, bak_path_for, clear_rl_texture_cache,
-    decrypt_upk_header, ensure_pristine_before_swap, get_appdata_dir, parse_chunk_table,
-    parse_upk_prefix, restore_single_package,
+    aes_ctr_crypt, aes_ecb_decrypt, aes_ecb_encrypt, clear_rl_texture_cache, commit_swapped_bytes,
+    decrypt_upk_header, get_appdata_dir, parse_chunk_table, parse_upk_prefix,
+    pristine_source_path_for_swap, pristine_source_path_or_live, restore_single_package,
+    verify_written_upk,
 };
 use image::{imageops::FilterType, DynamicImage, Rgba, RgbaImage};
 use rayon::prelude::*;
@@ -244,8 +245,7 @@ pub fn swap_standard_map(
     }
 
     let donor_disk = cooked_dir.join(donor_upk_name);
-    let donor_bak = bak_path_for(&donor_disk);
-    let donor_src = if donor_bak.is_file() { donor_bak } else { donor_disk };
+    let donor_src = pristine_source_path_or_live(&donor_disk);
     if !donor_src.is_file() {
         return Err(format!("Donor map not found: {}", donor_src.display()));
     }
@@ -275,18 +275,18 @@ pub fn swap_standard_map(
                 let _ = restore_single_package(&t_path);
                 return 1;
             }
-            if ensure_pristine_before_swap(&t_path).is_err() {
+            let Ok(key_src) = pristine_source_path_for_swap(&t_path) else {
                 return 0;
-            }
-            let t_bak = bak_path_for(&t_path);
-            let key_src = if t_bak.is_file() { &t_bak } else { &t_path };
-            let Ok(t_raw) = fs::read(key_src) else { return 0 };
+            };
+            let Ok(t_raw) = fs::read(&key_src) else { return 0 };
             let Ok(t_pfx) = parse_upk_prefix(&t_raw) else { return 0 };
-            let Ok((_, t_key, _)) = decrypt_upk_header(key_src, &t_raw, &t_pfx) else {
+            let Ok((_, t_key, _)) = decrypt_upk_header(&key_src, &t_raw, &t_pfx) else {
                 return 0;
             };
             if let Ok(rekeyed) = rekey_encrypted_upk_buffer(&donor_raw, &donor_key, &t_key) {
-                if fs::write(&t_path, &rekeyed).is_ok() {
+                if verify_written_upk(&rekeyed, &t_path, None).is_ok()
+                    && commit_swapped_bytes(&t_path, &rekeyed).is_ok()
+                {
                     return 1;
                 }
             }

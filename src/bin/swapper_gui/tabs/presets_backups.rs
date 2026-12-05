@@ -226,15 +226,61 @@ impl RLSwapperGui {
                         self.is_busy = true;
                         self.status_is_error = false;
                         self.status_text = "Verifying backups and scanning damaged borders...".into();
-                        self.spawn_op_with_repaint(move |tx| {
-                            let (synced, healed) = repair_cooked_health(&cdir);
-                            let _ = tx.send(WorkerEvent::OperationDone {
-                                success: true,
-                                message: format!("Verified {} backups · fixed {} borders", synced, healed),
-                                swapped_pkgs: vec![],
-                                cleared_pkgs: vec![],
-                                studio_delta: None,
-                            });
+                        self.spawn_op_with_repaint(move |tx| match repair_cooked_health_detailed(&cdir) {
+                            Ok(sum) => {
+                                let mut parts = Vec::new();
+                                if sum.healed_contaminated_baks > 0 {
+                                    parts.push(format!("healed {} contaminated backup(s)", sum.healed_contaminated_baks));
+                                }
+                                if sum.synced_vault > 0 {
+                                    parts.push(format!("synced {} to Vault", sum.synced_vault));
+                                }
+                                if sum.cleaned_stale_baks > 0 {
+                                    parts.push(format!("cleaned {} stale .bak", sum.cleaned_stale_baks));
+                                }
+                                if sum.repaired_borders > 0 {
+                                    parts.push(format!("fixed {} border(s)", sum.repaired_borders));
+                                }
+                                if sum.cleaned_temp_files > 0 {
+                                    parts.push(format!("removed {} temp file(s)", sum.cleaned_temp_files));
+                                }
+                                let (ok, message) = if !sum.unrecoverable_contaminated.is_empty() {
+                                    let base = if parts.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("{} · ", parts.join(" · "))
+                                    };
+                                    (
+                                        false,
+                                        format!(
+                                            "{}{} backup(s) are already modified with no clean Vault copy (e.g. {}) — run Verify Game Files in Epic/Steam",
+                                            base,
+                                            sum.unrecoverable_contaminated.len(),
+                                            sum.unrecoverable_contaminated[0]
+                                        ),
+                                    )
+                                } else if parts.is_empty() {
+                                    (true, "All backups & Pristine Vault verified clean".into())
+                                } else {
+                                    (true, format!("Health check: {}", parts.join(" · ")))
+                                };
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: ok,
+                                    message,
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: vec![],
+                                    studio_delta: None,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: false,
+                                    message: e,
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: vec![],
+                                    studio_delta: None,
+                                });
+                            }
                         });
                     }
                 }
@@ -266,7 +312,49 @@ impl RLSwapperGui {
                         ui.add_space(20.0);
                         meta_col(ui, "Damaged Borders", &rep.damaged_avatar_borders.len().to_string(), LEMON);
                     }
+                    if !rep.contaminated_backups.is_empty() {
+                        ui.add_space(20.0);
+                        meta_col(ui, "Modified Backups", &rep.contaminated_backups.len().to_string(), CORAL);
+                    }
+                    if !rep.stale_vanilla_baks.is_empty() {
+                        ui.add_space(20.0);
+                        meta_col(ui, "Stale Backups", &rep.stale_vanilla_baks.len().to_string(), LEMON);
+                    }
                 });
+                if !rep.contaminated_backups.is_empty() {
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, CORAL))
+                        .rounding(Rounding::ZERO)
+                        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                        .show(ui, |ui| {
+                            let sample: Vec<&str> = rep
+                                .contaminated_backups
+                                .iter()
+                                .take(3)
+                                .map(|(p, _)| p.as_str())
+                                .collect();
+                            let more = rep.contaminated_backups.len().saturating_sub(sample.len());
+                            let list_str = if more > 0 {
+                                format!("{} (+{} more)", sample.join(", "), more)
+                            } else {
+                                sample.join(", ")
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "WARNING: {} .bak file(s) contain already-modified data: {}. Click 'Fix Issues' to heal from Pristine Vault (or run Verify Game Files in Epic/Steam if no clean Vault copy exists).",
+                                        rep.contaminated_backups.len(),
+                                        list_str
+                                    ))
+                                    .font(FontId::monospace(10.2))
+                                    .color(CORAL),
+                                )
+                                .wrap(),
+                            );
+                        });
+                }
                 ui.add_space(10.0);
             }
 

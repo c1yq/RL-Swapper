@@ -169,8 +169,7 @@ pub(super) fn patch_single_ball_mode_pkg(
     if !pkg_path.is_file() {
         return Ok(false);
     }
-    let bak = bak_path_for(pkg_path);
-    let pristine = if bak.is_file() { bak } else { pkg_path.to_path_buf() };
+    let pristine = pristine_source_path_for_swap(pkg_path)?;
     let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
     let mut replacements = Vec::new();
     let mut added_names = Vec::new();
@@ -226,8 +225,7 @@ pub(super) fn patch_single_ball_mode_pkg(
         &upk.key,
     )?;
     verify_written_upk(&built, pkg_path, None)?;
-    ensure_pristine_before_swap(pkg_path)?;
-    fs::write(pkg_path, built).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(pkg_path, &built)?;
     Ok(true)
 }
 

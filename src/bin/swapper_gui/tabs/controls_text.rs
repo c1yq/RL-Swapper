@@ -368,14 +368,11 @@ impl RLSwapperGui {
                         let cdir = PathBuf::from(&self.cooked_dir);
                         let fname = cur_file.clone();
                         self.spawn_op_with_repaint(move |tx| {
-                            // Compare against vanilla backup (if present) so we record exact changed text overrides for .rlpack export
+                            // Compare against pristine backup (`.bak` -> Pristine Vault -> live) so we record exact overrides
+                            let target_p = cdir.join(&fname);
+                            let had_bak = bak_path_for(&target_p).is_file() || vault_backup_path(&target_p).is_file();
                             let overrides = {
-                                let bak = bak_path_for(&cdir.join(&fname));
-                                let base_res = if bak.is_file() {
-                                    fs::read(&bak).map_err(|e| e.to_string()).and_then(|b| parse_coalesced_bytes(&b))
-                                } else {
-                                    load_coalesced_from_cooked(&cdir, &fname)
-                                };
+                                let base_res = load_pristine_coalesced_from_cooked(&cdir, &fname);
                                 let mut diffs = Vec::new();
                                 if let Ok(base_arc) = base_res {
                                     for f in &arc_cl.files {
@@ -405,6 +402,39 @@ impl RLSwapperGui {
                                 }
                                 diffs
                             };
+                            // If all text overrides were reverted back to vanilla, restore original Coalesced cleanly
+                            if overrides.is_empty() && had_bak {
+                                if let Err(e) = ensure_rl_closed_for_write(&cdir) {
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: false,
+                                        message: e,
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                } else if restore_single_package(&target_p) {
+                                    let sd = StudioStateDelta {
+                                        clear_text_edits: true,
+                                        ..Default::default()
+                                    };
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: true,
+                                        message: format!("Restored {} to original vanilla text (no edits remaining)", fname),
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![fname],
+                                        studio_delta: Some(sd),
+                                    });
+                                } else {
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: false,
+                                        message: format!("Failed restoring {} — close Rocket League and retry", fname),
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                }
+                                return;
+                            }
                             match save_coalesced_to_cooked(&cdir, &fname, &arc_cl) {
                                 Ok(msg) => {
                                     let rec = ActiveSwapRecord {
@@ -421,6 +451,8 @@ impl RLSwapperGui {
                                             target_bin: fname,
                                             overrides,
                                         });
+                                    } else {
+                                        sd.clear_text_edits = true;
                                     }
                                     let _ = tx.send(WorkerEvent::OperationDone {
                                         success: true,

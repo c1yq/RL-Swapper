@@ -21,8 +21,8 @@ impl RLSwapperGui {
                     self.is_busy = true;
                     let cdir = PathBuf::from(&self.cooked_dir);
                     let cfg_cl = self.hud_cfg.clone();
-                    self.spawn_op_with_repaint(move |tx| match build_custom_hud(&cdir, &cfg_cl) {
-                        Ok((msg, pkgs)) => {
+                    self.spawn_op_with_repaint(move |tx| match build_custom_hud_with_legacy(&cdir, &cfg_cl) {
+                        Ok((msg, pkgs, legacy_cleared)) => {
                             let recs: Vec<ActiveSwapRecord> = pkgs
                                 .into_iter()
                                 .map(|hp| {
@@ -54,10 +54,7 @@ impl RLSwapperGui {
                                 success: true,
                                 message: msg,
                                 swapped_pkgs: recs,
-                                cleared_pkgs: vec![
-                                    "GFX_HudMatchInfo_SF.upk".into(),
-                                    "Startup.upk".into(),
-                                ],
+                                cleared_pkgs: legacy_cleared,
                                 studio_delta: Some(sd),
                             });
                         }
@@ -81,18 +78,39 @@ impl RLSwapperGui {
                         self.is_busy = true;
                         self.status_is_error = false;
                         self.status_text = "Restoring vanilla HUD packages...".into();
-                        self.spawn_op_with_repaint(move |tx| {
-                            let cleared = reset_custom_hud(&cdir);
-                            let _ = tx.send(WorkerEvent::OperationDone {
-                                success: true,
-                                message: format!("Restored {} vanilla HUD package(s)", cleared.len()),
-                                swapped_pkgs: vec![],
-                                cleared_pkgs: cleared,
-                                studio_delta: Some(StudioStateDelta {
-                                    force_refresh_swaps: true,
-                                    ..Default::default()
-                                }),
-                            });
+                        self.spawn_op_with_repaint(move |tx| match reset_custom_hud_detailed(&cdir) {
+                            Ok((cleared, failed)) => {
+                                let ok = failed.is_empty();
+                                let msg = if ok {
+                                    format!("Restored {} vanilla HUD package(s)", cleared.len())
+                                } else {
+                                    format!(
+                                        "Restored {} HUD package(s), failed {} locked file(s) (e.g. {})",
+                                        cleared.len(),
+                                        failed.len(),
+                                        failed[0]
+                                    )
+                                };
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: ok,
+                                    message: msg,
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: cleared,
+                                    studio_delta: Some(StudioStateDelta {
+                                        force_refresh_swaps: true,
+                                        ..Default::default()
+                                    }),
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: false,
+                                    message: e,
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: vec![],
+                                    studio_delta: None,
+                                });
+                            }
                         });
                     }
                 }

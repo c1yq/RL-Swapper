@@ -35,15 +35,7 @@ pub fn inject_alphaconsole_ball_with_options(
         return Err(format!("GameInfo_Soccar_SF.upk not found in {}", cooked_dir.display()));
     }
 
-    let bak_p = bak_path_for(&target_path);
-    let vpath = vault_backup_path(&target_path);
-    let pristine = if bak_p.is_file() {
-        bak_p
-    } else if vpath.is_file() {
-        vpath
-    } else {
-        target_path.clone()
-    };
+    let pristine = pristine_source_path_for_swap(&target_path)?;
     let (upk, orig_raw) = unpack_upk_from_disk(&pristine)?;
 
     let find_ball_tex = |suffix: &str| -> Option<usize> {
@@ -109,8 +101,7 @@ pub fn inject_alphaconsole_ball_with_options(
         &upk.key,
     )?;
     verify_written_upk(&built, &target_path, None)?;
-    ensure_pristine_before_swap(&target_path)?;
-    fs::write(&target_path, built).map_err(|e| e.to_string())?;
+    commit_swapped_bytes(&target_path, &built)?;
     if !skip_cache_clear {
         clear_rl_texture_cache();
     }
