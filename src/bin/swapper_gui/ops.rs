@@ -316,39 +316,37 @@ pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> (usize, u
     let mut refreshed = 0usize;
 
     for (_base_name, bak_path, live_path) in bak_entries {
-        let vpath = vault_backup_path(&live_path);
-        let live_still_modded = if live_path.is_file() {
-            let rec = get_manifest_record(&live_path);
-            let matches_mod_manifest = rec.as_ref().and_then(|r| r.modded_sha256.as_ref()).is_some_and(|msha| {
-                let sz_ok = rec
-                    .as_ref()
-                    .and_then(|r| r.modded_size)
-                    .and_then(|ms| fs::metadata(&live_path).ok().map(|m| m.len() == ms))
-                    .unwrap_or(true);
-                sz_ok
-                    && sha256_file_meta(&live_path).is_ok_and(|(h, _, _)| {
-                        h == *msha
-                            && rec.as_ref().and_then(|r| r.pristine_sha256.as_deref()) != Some(h.as_str())
-                    })
-            });
-            matches_mod_manifest || detect_file_contamination(&live_path, Some(&live_path)).is_some()
-        } else {
-            false
+        if !live_path.is_file() {
+            preserved += 1;
+            continue;
+        }
+        let Ok((live_sha, _, _)) = sha256_file_meta(&live_path) else {
+            preserved += 1;
+            continue;
         };
+        let vpath = vault_backup_path(&live_path);
+        let rec = get_manifest_record(&live_path);
+        let matches_mod_manifest = rec.as_ref().and_then(|r| r.modded_sha256.as_ref()).is_some_and(|msha| {
+            let sz_ok = rec
+                .as_ref()
+                .and_then(|r| r.modded_size)
+                .and_then(|ms| fs::metadata(&live_path).ok().map(|m| m.len() == ms))
+                .unwrap_or(true);
+            sz_ok
+                && live_sha == *msha
+                && rec.as_ref().and_then(|r| r.pristine_sha256.as_deref()) != Some(live_sha.as_str())
+        });
+        let live_still_modded =
+            matches_mod_manifest || detect_file_contamination(&live_path, Some(&live_path)).is_some();
 
         if live_still_modded {
             preserved += 1;
             continue;
         }
 
-        let matches_pristine = if live_path.is_file() {
-            match (sha256_file_meta(&live_path).ok(), sha256_file_meta(&bak_path).ok()) {
-                (Some((lh, _, _)), Some((bh, _, _))) if lh == bh => true,
-                _ => false,
-            }
-        } else {
-            false
-        };
+        let matches_pristine = sha256_file_meta(&bak_path)
+            .ok()
+            .is_some_and(|(bh, _, _)| live_sha == bh);
 
         let _ = remove_file_checked(&bak_path);
         if matches_pristine {
@@ -413,13 +411,9 @@ impl RLSwapperGui {
                 work(tx);
             }));
             if res.is_err() {
-                let _ = tx_fallback.send(WorkerEvent::OperationDone {
-                    success: false,
-                    message: "Background operation encountered an unexpected error (recovered safely)".into(),
-                    swapped_pkgs: vec![],
-                    cleared_pkgs: vec![],
-                    studio_delta: None,
-                });
+                let _ = tx_fallback.send(WorkerEvent::WorkerPanicked(
+                    "Background operation encountered an unexpected error (recovered safely)".into(),
+                ));
             }
             if let Some(c) = ctx {
                 c.request_repaint();
@@ -1652,6 +1646,10 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn build_preset_from_active(&self, name: &str) -> LoadoutPreset {
+        self.build_preset_from_active_ex(name, false)
+    }
+
+    fn build_preset_from_active_ex(&self, name: &str, use_direct_audio_paths: bool) -> LoadoutPreset {
         let item_swaps: Vec<ActiveSwapRecord> = self
             .state
             .active_swaps
@@ -1758,19 +1756,55 @@ impl RLSwapperGui {
                         edits: ca.edits,
                         muted: true,
                         audio_b64: String::new(),
+                        source_file: None,
                     });
                 }
                 let p = Path::new(&ca.source_file);
                 let meta = fs::metadata(p).ok()?;
-                if meta.len() > 16 * 1024 * 1024 {
-                    return None;
-                }
-                let raw = fs::read(p).ok()?;
                 let ext = p
                     .extension()
                     .and_then(|s| s.to_str())
                     .unwrap_or("wav")
                     .to_ascii_lowercase();
+                if use_direct_audio_paths {
+                    return Some(PresetCustomAudioClip {
+                        target_bnk: ca.target_bnk.clone(),
+                        target_desc: ca.target_desc.clone(),
+                        category: ca.category.clone(),
+                        ext,
+                        display_name: ca.display_name.clone(),
+                        stream_index: ca.stream_index,
+                        target_wem_ids: ca.target_wem_ids.clone(),
+                        edits: ca.edits,
+                        muted: false,
+                        audio_b64: String::new(),
+                        source_file: Some(ca.source_file.clone()),
+                    });
+                }
+                if meta.len() > 16 * 1024 * 1024 {
+                    // For large raw audio files (e.g. long .wav trimmed to a short clip),
+                    // try embedding the trimmed/processed WAV if it fits within 16 MB.
+                    let (pcm, _) = decode_user_audio_file(p).ok()?;
+                    let edited_pcm = process_pcm_with_edits(&pcm, &ca.edits);
+                    let edited_wav = build_playable_stereo_wav(&edited_pcm);
+                    if edited_wav.len() > 16 * 1024 * 1024 {
+                        return None;
+                    }
+                    return Some(PresetCustomAudioClip {
+                        target_bnk: ca.target_bnk.clone(),
+                        target_desc: ca.target_desc.clone(),
+                        category: ca.category.clone(),
+                        ext: "wav".into(),
+                        display_name: ca.display_name.clone(),
+                        stream_index: ca.stream_index,
+                        target_wem_ids: ca.target_wem_ids.clone(),
+                        edits: CustomAudioEditParams::default(),
+                        muted: false,
+                        audio_b64: base64::engine::general_purpose::STANDARD.encode(edited_wav),
+                        source_file: None,
+                    });
+                }
+                let raw = fs::read(p).ok()?;
                 Some(PresetCustomAudioClip {
                     target_bnk: ca.target_bnk.clone(),
                     target_desc: ca.target_desc.clone(),
@@ -1782,6 +1816,7 @@ impl RLSwapperGui {
                     edits: ca.edits,
                     muted: false,
                     audio_b64: base64::engine::general_purpose::STANDARD.encode(raw),
+                    source_file: None,
                 })
             })
             .collect();
@@ -1853,7 +1888,7 @@ impl RLSwapperGui {
             self.status_text = "No active swaps to re-apply".into();
             return;
         }
-        let snap = self.build_preset_from_active("Active Loadout");
+        let snap = self.build_preset_from_active_ex("Active Loadout", true);
         self.apply_preset_inner(snap, false, false, true);
     }
 
@@ -1977,6 +2012,7 @@ impl RLSwapperGui {
             let mut err_list = Vec::new();
             let mut studio_delta = StudioStateDelta {
                 clean_reset: clean_first,
+                sync_studio_widgets: !refresh_updated_backups,
                 workshop_extras_cleared: clean_first && extras_removed_ok,
                 ..Default::default()
             };
@@ -2440,53 +2476,77 @@ impl RLSwapperGui {
                     }
                     continue;
                 }
-                if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(ca.audio_b64.trim()) {
+                let resolved_dst: Option<PathBuf> = if let Some(ref direct) = ca.source_file {
+                    let dp = PathBuf::from(direct);
+                    if dp.is_file() {
+                        Some(dp)
+                    } else {
+                        err_list.push(format!("Custom audio source file missing: {}", dp.display()));
+                        None
+                    }
+                } else if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(ca.audio_b64.trim()) {
                     let lib_dir = get_custom_items_dir("Audio");
                     let ext = if ca.ext.trim().is_empty() { "wav" } else { ca.ext.trim() };
-                    let dst_nm = format!("{}_{}.{}", sanitize_folder_label(&ca.display_name), ci + 1, ext);
-                    let dst_path = lib_dir.join(&dst_nm);
-                    if fs::write(&dst_path, &raw).is_ok() {
-                        let res = if !ca.target_wem_ids.is_empty() {
-                            inject_custom_sound_into_bnk_wems(
-                                &cdir,
-                                &ca.target_bnk,
-                                &dst_path,
-                                &ca.target_wem_ids,
-                                Some(&ca.edits),
-                            )
-                        } else {
-                            inject_custom_sound_into_bnk_with_edits(
-                                &cdir,
-                                &ca.target_bnk,
-                                &dst_path,
-                                ca.stream_index,
-                                Some(&ca.edits),
-                            )
-                        };
-                        match res {
-                            Ok(_) => {
-                                applied_recs.push(ActiveSwapRecord {
-                                    target_pkg: ca.target_bnk.clone(),
-                                    donor_desc: format!("Custom: {}", ca.display_name),
-                                    target_desc: ca.target_desc.clone(),
-                                    kind: "AUDIO".into(),
-                                    slot: ca.category.clone(),
-                                    ..Default::default()
-                                });
-                                studio_delta.custom_audio_add.push(ActiveCustomAudioEntry {
-                                    target_bnk: ca.target_bnk.clone(),
-                                    target_desc: ca.target_desc.clone(),
-                                    category: ca.category.clone(),
-                                    source_file: dst_path.to_string_lossy().to_string(),
-                                    display_name: ca.display_name.clone(),
-                                    stream_index: ca.stream_index,
-                                    target_wem_ids: ca.target_wem_ids.clone(),
-                                    edits: ca.edits,
-                                    muted: false,
-                                });
-                            }
-                            Err(e) => err_list.push(e),
+                    let base_nm = format!("{}.{}", sanitize_folder_label(&ca.display_name), ext);
+                    let base_path = lib_dir.join(&base_nm);
+                    let dst_path = if fs::read(&base_path).ok().as_deref() == Some(raw.as_slice()) {
+                        base_path
+                    } else if !base_path.exists() {
+                        base_path
+                    } else {
+                        let numbered = lib_dir.join(format!("{}_{}.{}", sanitize_folder_label(&ca.display_name), ci + 1, ext));
+                        numbered
+                    };
+                    let write_ok = if fs::read(&dst_path).ok().as_deref() == Some(raw.as_slice()) {
+                        true
+                    } else {
+                        fs::write(&dst_path, &raw).is_ok()
+                    };
+                    if write_ok { Some(dst_path) } else { None }
+                } else {
+                    None
+                };
+                if let Some(dst_path) = resolved_dst {
+                    let res = if !ca.target_wem_ids.is_empty() {
+                        inject_custom_sound_into_bnk_wems(
+                            &cdir,
+                            &ca.target_bnk,
+                            &dst_path,
+                            &ca.target_wem_ids,
+                            Some(&ca.edits),
+                        )
+                    } else {
+                        inject_custom_sound_into_bnk_with_edits(
+                            &cdir,
+                            &ca.target_bnk,
+                            &dst_path,
+                            ca.stream_index,
+                            Some(&ca.edits),
+                        )
+                    };
+                    match res {
+                        Ok(_) => {
+                            applied_recs.push(ActiveSwapRecord {
+                                target_pkg: ca.target_bnk.clone(),
+                                donor_desc: format!("Custom: {}", ca.display_name),
+                                target_desc: ca.target_desc.clone(),
+                                kind: "AUDIO".into(),
+                                slot: ca.category.clone(),
+                                ..Default::default()
+                            });
+                            studio_delta.custom_audio_add.push(ActiveCustomAudioEntry {
+                                target_bnk: ca.target_bnk.clone(),
+                                target_desc: ca.target_desc.clone(),
+                                category: ca.category.clone(),
+                                source_file: dst_path.to_string_lossy().to_string(),
+                                display_name: ca.display_name.clone(),
+                                stream_index: ca.stream_index,
+                                target_wem_ids: ca.target_wem_ids.clone(),
+                                edits: ca.edits,
+                                muted: false,
+                            });
                         }
+                        Err(e) => err_list.push(e),
                     }
                 }
             }
@@ -2590,7 +2650,10 @@ impl RLSwapperGui {
             Ok(pr) => {
                 let name = pr.name.clone();
                 let _ = save_preset_to_folder(&pr);
-                self.presets.retain(|existing| !existing.name.eq_ignore_ascii_case(&pr.name));
+                self.presets.retain(|existing| {
+                    !existing.name.eq_ignore_ascii_case(&pr.name)
+                        && preset_folder_key(&existing.name) != preset_folder_key(&pr.name)
+                });
                 self.presets.push(pr);
                 self.save_presets();
                 self.active_tab = ActiveTab::Presets;

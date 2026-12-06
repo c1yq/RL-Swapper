@@ -70,7 +70,10 @@ impl InputPresetId {
                 tap_time: 0.30,
                 double_tap_time: 0.20,
             },
-            Self::VanillaDefault => InputIniSettings::default(),
+            Self::VanillaDefault => InputIniSettings {
+                preset_label: self.name().into(),
+                ..InputIniSettings::default()
+            },
         }
     }
 }

@@ -459,6 +459,8 @@ pub(crate) struct PresetCustomAudioClip {
     #[serde(default)]
     pub muted: bool,
     pub audio_b64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -519,6 +521,7 @@ pub(crate) struct StudioStateDelta {
     pub(crate) input_synced: bool,
     pub(crate) force_refresh_swaps: bool,
     pub(crate) clean_reset: bool,
+    pub(crate) sync_studio_widgets: bool,
     pub(crate) active_preset_name: Option<String>,
     pub(crate) pfp_preview_dirty: bool,
 }
@@ -680,6 +683,7 @@ pub(crate) enum WorkerEvent {
     },
     UpdateDownloadDone(Result<PathBuf, String>),
     RlRestartDone(Result<String, String>),
+    WorkerPanicked(String),
     OperationDone {
         success: bool,
         message: String,
@@ -932,6 +936,10 @@ pub(crate) fn import_rlpack_or_json_file(src: &Path) -> Result<LoadoutPreset, St
 
 pub(crate) fn preset_folder_for_name(name: &str) -> PathBuf {
     get_presets_dir().join(sanitize_folder_label(name))
+}
+
+pub(crate) fn preset_folder_key(name: &str) -> String {
+    sanitize_folder_label(name).to_ascii_lowercase()
 }
 
 pub(crate) fn write_b64_png_to_path(b64: &str, dst: &Path) {

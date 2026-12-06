@@ -11,9 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn rl_config_dir() -> Option<PathBuf> {
-    let user = std::env::var("USERPROFILE").ok()?;
-    let p = PathBuf::from(user)
-        .join("Documents")
+    let docs = dirs::document_dir()
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Documents")))?;
+    let p = docs
         .join("My Games")
         .join("Rocket League")
         .join("TAGame")

@@ -138,6 +138,8 @@ fn friendly_replay_map(raw: &str) -> String {
     } else if low.starts_with("uf_day") {
         "Futura Garden"
     } else if low.starts_with("mall_day") {
+        "Boostfield Mall"
+    } else if low.starts_with("street") {
         "Sovereign Heights"
     } else if low.starts_with("farm_night") {
         "Farmstead (Night)"
@@ -739,5 +741,11 @@ mod tests {
         assert_eq!(calc_rl_replay_crc32(b"TAGame.Replay_Soccar_TA"), ref_bitwise(b"TAGame.Replay_Soccar_TA"));
         let big: Vec<u8> = (0..4096).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
         assert_eq!(calc_rl_replay_crc32(&big), ref_bitwise(&big));
+    }
+
+    #[test]
+    fn friendly_replay_map_maps_mall_and_street_accurately() {
+        assert_eq!(friendly_replay_map("Mall_Day_P"), "Boostfield Mall");
+        assert_eq!(friendly_replay_map("Street_P"), "Sovereign Heights");
     }
 }

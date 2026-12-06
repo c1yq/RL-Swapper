@@ -421,23 +421,14 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
         if s.is_empty() { "workshop_map".to_string() } else { s }
     };
 
-    // Remove any legacy timestamped duplicate folders for this same map title before writing canonical folder
-    if let Ok(entries) = fs::read_dir(&lib_root) {
-        for e in entries.flatten() {
-            let meta_p = e.path().join("workshop.json");
-            if let Ok(txt) = fs::read_to_string(&meta_p) {
-                if let Ok(existing) = serde_json::from_str::<WorkshopMapEntry>(&txt) {
-                    if sanitize_slug(&existing.name) == base_slug && existing.id != base_slug {
-                        let _ = fs::remove_dir_all(e.path());
-                    }
-                }
-            }
-        }
-    }
-
-    let id = base_slug;
+    let id = base_slug.clone();
     let dest_dir = lib_root.join(&id);
-    fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+    let stage_nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stage_dir = lib_root.join(format!(".staging_{}_{}_{}", id, std::process::id(), stage_nonce));
+    fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
 
     let mut map_file_rel: Option<String> = None;
     let mut best_map_size = 0u64;
@@ -446,94 +437,100 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
     let mut extra_files_rel: Vec<String> = Vec::new();
     let mut description = String::from("Imported Workshop Map (.UDK / .UPK)");
 
-    if ext == "zip" {
-        let f = File::open(src_path).map_err(|e| e.to_string())?;
-        let mut archive = ZipArchive::new(f).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
-        for i in 0..archive.len() {
-            let mut zf = archive.by_index(i).map_err(|e| e.to_string())?;
-            if !zf.is_file() {
-                continue;
-            }
-            let zname = zf.name().to_string();
-            let base_nm = Path::new(&zname)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            if base_nm.is_empty() || base_nm.starts_with('.') {
-                continue;
-            }
-            let f_ext = Path::new(&base_nm)
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-
-            if f_ext == "udk" || f_ext == "upk" || f_ext == "tfc" {
-                let out_file = dest_dir.join(&base_nm);
-                let sz = {
-                    let mut out = File::create(&out_file).map_err(|e| e.to_string())?;
-                    io::copy(&mut zf, &mut out).map_err(|e| e.to_string())?
-                };
-
-                let is_primary =
-                    f_ext == "udk" || (f_ext == "upk" && base_nm.to_lowercase().ends_with("_p.upk"));
-                if is_primary && (!best_is_primary || sz >= best_map_size) {
-                    if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
-                        extra_files_rel.push(prev);
-                    }
-                    best_map_size = sz;
-                    best_is_primary = true;
-                } else if f_ext == "upk" && !best_is_primary && (map_file_rel.is_none() || sz > best_map_size) {
-                    if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
-                        extra_files_rel.push(prev);
-                    }
-                    best_map_size = sz;
-                } else {
-                    extra_files_rel.push(base_nm.clone());
+    let populate_res: Result<(), String> = (|| {
+        if ext == "zip" {
+            let f = File::open(src_path).map_err(|e| e.to_string())?;
+            let mut archive = ZipArchive::new(f).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+            for i in 0..archive.len() {
+                let mut zf = archive.by_index(i).map_err(|e| e.to_string())?;
+                if !zf.is_file() {
+                    continue;
                 }
-            } else if matches!(f_ext.as_str(), "png" | "jpg" | "jpeg" | "webp") && thumb_file_rel.is_none() {
-                let out_img = dest_dir.join(&base_nm);
-                if let Ok(mut out) = File::create(&out_img) {
-                    if io::copy(&mut zf, &mut out).is_ok() {
-                        thumb_file_rel = Some(base_nm);
-                    }
+                let zname = zf.name().to_string();
+                let base_nm = Path::new(&zname)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                if base_nm.is_empty() || base_nm.starts_with('.') {
+                    continue;
                 }
-            } else if f_ext == "json" && base_nm.to_lowercase().ends_with(".json") {
-                let mut s = String::new();
-                if zf.take(1024 * 1024).read_to_string(&mut s).is_ok() {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
-                        if let Some(d) = v.get("desc").or_else(|| v.get("description")).and_then(|x| x.as_str()) {
-                            description = d.to_string();
+                let f_ext = Path::new(&base_nm)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+
+                if f_ext == "udk" || f_ext == "upk" || f_ext == "tfc" {
+                    let out_file = stage_dir.join(&base_nm);
+                    let sz = {
+                        let mut out = File::create(&out_file).map_err(|e| e.to_string())?;
+                        io::copy(&mut zf, &mut out).map_err(|e| e.to_string())?
+                    };
+
+                    let is_primary =
+                        f_ext == "udk" || (f_ext == "upk" && base_nm.to_lowercase().ends_with("_p.upk"));
+                    if is_primary && (!best_is_primary || sz >= best_map_size) {
+                        if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
+                            extra_files_rel.push(prev);
+                        }
+                        best_map_size = sz;
+                        best_is_primary = true;
+                    } else if f_ext == "upk" && !best_is_primary && (map_file_rel.is_none() || sz > best_map_size) {
+                        if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
+                            extra_files_rel.push(prev);
+                        }
+                        best_map_size = sz;
+                    } else {
+                        extra_files_rel.push(base_nm.clone());
+                    }
+                } else if matches!(f_ext.as_str(), "png" | "jpg" | "jpeg" | "webp") && thumb_file_rel.is_none() {
+                    let out_img = stage_dir.join(&base_nm);
+                    if let Ok(mut out) = File::create(&out_img) {
+                        if io::copy(&mut zf, &mut out).is_ok() {
+                            thumb_file_rel = Some(base_nm);
+                        }
+                    }
+                } else if f_ext == "json" && base_nm.to_lowercase().ends_with(".json") {
+                    let mut s = String::new();
+                    if zf.take(1024 * 1024).read_to_string(&mut s).is_ok() {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            if let Some(d) = v.get("desc").or_else(|| v.get("description")).and_then(|x| x.as_str()) {
+                                description = d.to_string();
+                            }
                         }
                     }
                 }
             }
+        } else if ext == "udk" || ext == "upk" {
+            let base_nm = src_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let mut hdr = [0u8; 64];
+            let hdr_ok = File::open(src_path)
+                .and_then(|mut f| f.read_exact(&mut hdr))
+                .is_ok()
+                && read_u32_le(&hdr, 0) == PACKAGE_FILE_TAG;
+            if !hdr_ok {
+                return Err("File does not have a valid UE3 UPK/UDK header magic.".into());
+            }
+            fs::copy(src_path, stage_dir.join(&base_nm)).map_err(|e| e.to_string())?;
+            map_file_rel = Some(base_nm);
+        } else {
+            return Err("Unsupported format. Select a .UDK, .UPK, or .ZIP Workshop archive.".into());
         }
-    } else if ext == "udk" || ext == "upk" {
-        let base_nm = src_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        let mut hdr = [0u8; 64];
-        let hdr_ok = File::open(src_path)
-            .and_then(|mut f| f.read_exact(&mut hdr))
-            .is_ok()
-            && read_u32_le(&hdr, 0) == PACKAGE_FILE_TAG;
-        if !hdr_ok {
-            let _ = fs::remove_dir_all(&dest_dir);
-            return Err("File does not have a valid UE3 UPK/UDK header magic.".into());
-        }
-        fs::copy(src_path, dest_dir.join(&base_nm)).map_err(|e| e.to_string())?;
-        map_file_rel = Some(base_nm);
-    } else {
-        let _ = fs::remove_dir_all(&dest_dir);
-        return Err("Unsupported format. Select a .UDK, .UPK, or .ZIP Workshop archive.".into());
+        Ok(())
+    })();
+
+    if let Err(e) = populate_res {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(e);
     }
 
     let Some(map_rel) = map_file_rel else {
-        let _ = fs::remove_dir_all(&dest_dir);
+        let _ = fs::remove_dir_all(&stage_dir);
         return Err("No .UDK or .UPK map package found inside archive.".into());
     };
 
@@ -546,11 +543,52 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
         extra_files_rel,
         source_url: source_url.map(|s| s.to_string()),
     };
-    fs::write(
-        dest_dir.join("workshop.json"),
+    if let Err(e) = fs::write(
+        stage_dir.join("workshop.json"),
         serde_json::to_string_pretty(&entry).unwrap(),
-    )
-    .map_err(|e| e.to_string())?;
+    ) {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(e.to_string());
+    }
+
+    // Swap staged folder into canonical `dest_dir` safely (with rollback if rename fails)
+    let old_backup_dir = lib_root.join(format!(".old_{}_{}_{}", id, std::process::id(), stage_nonce));
+    let had_existing = dest_dir.exists();
+    if had_existing {
+        if let Err(e) = fs::rename(&dest_dir, &old_backup_dir) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            return Err(format!("Could not replace existing map folder: {e}"));
+        }
+    }
+    if let Err(e) = fs::rename(&stage_dir, &dest_dir) {
+        if had_existing {
+            let _ = fs::rename(&old_backup_dir, &dest_dir);
+        }
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(format!("Could not finalize imported map folder: {e}"));
+    }
+    if had_existing {
+        let _ = fs::remove_dir_all(&old_backup_dir);
+    }
+
+    // Clean up any legacy timestamped duplicate folders for this same map title only after commit succeeded
+    if let Ok(entries) = fs::read_dir(&lib_root) {
+        for e in entries.flatten() {
+            let ep = e.path();
+            if ep == dest_dir {
+                continue;
+            }
+            let meta_p = ep.join("workshop.json");
+            if let Ok(txt) = fs::read_to_string(&meta_p) {
+                if let Ok(existing) = serde_json::from_str::<WorkshopMapEntry>(&txt) {
+                    if sanitize_slug(&existing.name) == base_slug && existing.id != base_slug {
+                        let _ = fs::remove_dir_all(&ep);
+                    }
+                }
+            }
+        }
+    }
+
     Ok(entry)
 }
 
@@ -1613,6 +1651,38 @@ mod tests {
         let entry = import_workshop_file_or_zip(&zip_path, None, None).unwrap();
         assert_eq!(entry.map_file_rel, "SmallRingsMap.udk");
         assert!(entry.extra_files_rel.iter().any(|x| x == "BigTextures.upk"));
+
+        std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn failed_import_preserves_existing_valid_workshop_map() {
+        let _g = crate::upk_engine::TEST_HUB_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join("rl_test_workshop_preserve_existing");
+        let hub = tmp.join("hub");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&hub).unwrap();
+        std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &hub);
+
+        let valid_upk = tmp.join("Rings_Map.udk");
+        let mut valid_bytes = vec![0u8; 128];
+        valid_bytes[0..4].copy_from_slice(&PACKAGE_FILE_TAG.to_le_bytes());
+        fs::write(&valid_upk, &valid_bytes).unwrap();
+        let entry = import_workshop_file_or_zip(&valid_upk, Some("My Rings"), None).unwrap();
+        let installed_map = get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel);
+        assert!(installed_map.is_file());
+
+        // Now try importing a corrupt .udk under the exact same title
+        let bad_upk = tmp.join("Corrupt.udk");
+        fs::write(&bad_upk, vec![0xDEu8; 128]).unwrap();
+        assert!(import_workshop_file_or_zip(&bad_upk, Some("My Rings"), None).is_err());
+
+        // Original valid map MUST still exist untouched
+        assert!(installed_map.is_file(), "failed re-import must not delete existing valid map");
+        assert!(get_workshop_library_dir().join(&entry.id).join("workshop.json").is_file());
 
         std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
         let _ = fs::remove_dir_all(&tmp);

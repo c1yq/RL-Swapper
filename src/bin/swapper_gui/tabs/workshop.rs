@@ -520,7 +520,7 @@ impl RLSwapperGui {
                 );
             }
             if let Some(di) = dbl_pick_lib {
-                if !self.is_busy {
+                if !self.is_busy && !self.rl_restarting {
                     if let Some(entry) = self.workshop_library.get(di).cloned() {
                         load_sel = Some(entry);
                     }

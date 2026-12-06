@@ -25,7 +25,8 @@ impl RLSwapperGui {
                     match apply_input_ini_settings(&self.inp_cfg, self.inp_lock_readonly) {
                         Ok(msg) => {
                             let label = self.inp_cfg.preset_label.clone();
-                            if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                            if let Some((mut cfg, ro, bak)) = read_current_input_settings() {
+                                cfg.preset_label = label.clone();
                                 self.inp_cfg = cfg;
                                 self.inp_ini_readonly_now = ro;
                                 self.inp_has_backup = bak;
@@ -381,40 +382,61 @@ impl RLSwapperGui {
                             // Compare against pristine backup (`.bak` -> Pristine Vault -> live) so we record exact overrides
                             let target_p = cdir.join(&fname);
                             let had_bak = bak_path_for(&target_p).is_file() || vault_backup_path(&target_p).is_file();
-                            let overrides = {
-                                let base_res = load_pristine_coalesced_from_cooked(&cdir, &fname);
-                                let mut diffs = Vec::new();
-                                if let Ok(base_arc) = base_res {
-                                    for f in &arc_cl.files {
-                                        let stem = coalesced_file_stem(&f.filename.text);
-                                        if let Some(bf) = base_arc.files.iter().find(|bf| bf.filename.text.eq_ignore_ascii_case(&f.filename.text)) {
-                                            for s in &f.sections {
-                                                if let Some(bs) = bf.sections.iter().find(|bs| bs.name.text.eq_ignore_ascii_case(&s.name.text)) {
-                                                    for (ei, kv) in s.entries.iter().enumerate() {
-                                                        let base_entry = bs
-                                                            .entries
-                                                            .get(ei)
-                                                            .filter(|bkv| bkv.key.text == kv.key.text)
-                                                            .or_else(|| bs.entries.iter().find(|bkv| bkv.key.text == kv.key.text));
-                                                        let changed = base_entry
-                                                            .map_or(false, |bkv| bkv.value.text != kv.value.text);
-                                                        if changed {
-                                                            diffs.push(TextOverrideEntry {
-                                                                file_stem: stem.to_string(),
-                                                                section: s.name.text.clone(),
-                                                                key: kv.key.text.clone(),
-                                                                value: kv.value.text.clone(),
-                                                                entry_index: Some(ei),
-                                                            });
-                                                        }
-                                                    }
+                            let base_arc = match load_pristine_coalesced_from_cooked(&cdir, &fname) {
+                                Ok(arc) => arc,
+                                Err(e) => {
+                                    let _ = tx.send(WorkerEvent::OperationDone {
+                                        success: false,
+                                        message: format!("Failed reading pristine {} for diff: {}", fname, e),
+                                        swapped_pkgs: vec![],
+                                        cleared_pkgs: vec![],
+                                        studio_delta: None,
+                                    });
+                                    return;
+                                }
+                            };
+                            let mut overrides = Vec::new();
+                            for f in &arc_cl.files {
+                                let stem = coalesced_file_stem(&f.filename.text);
+                                if let Some(bf) = base_arc.files.iter().find(|bf| bf.filename.text.eq_ignore_ascii_case(&f.filename.text)) {
+                                    for s in &f.sections {
+                                        if let Some(bs) = bf.sections.iter().find(|bs| bs.name.text.eq_ignore_ascii_case(&s.name.text)) {
+                                            for (ei, kv) in s.entries.iter().enumerate() {
+                                                let base_entry = bs
+                                                    .entries
+                                                    .get(ei)
+                                                    .filter(|bkv| bkv.key.text == kv.key.text)
+                                                    .or_else(|| bs.entries.iter().find(|bkv| bkv.key.text == kv.key.text));
+                                                let changed = base_entry
+                                                    .map_or(false, |bkv| bkv.value.text != kv.value.text);
+                                                if changed {
+                                                    overrides.push(TextOverrideEntry {
+                                                        file_stem: stem.to_string(),
+                                                        section: s.name.text.clone(),
+                                                        key: kv.key.text.clone(),
+                                                        value: kv.value.text.clone(),
+                                                        entry_index: Some(ei),
+                                                    });
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                diffs
-                            };
+                            }
+                            if overrides.is_empty() && !had_bak {
+                                let sd = StudioStateDelta {
+                                    clear_text_edits: true,
+                                    ..Default::default()
+                                };
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: true,
+                                    message: "No changes from vanilla text".into(),
+                                    swapped_pkgs: vec![],
+                                    cleared_pkgs: vec![],
+                                    studio_delta: Some(sd),
+                                });
+                                return;
+                            }
                             // If all text overrides were reverted back to vanilla, restore original Coalesced cleanly
                             if overrides.is_empty() && had_bak {
                                 if let Err(e) = ensure_rl_closed_for_write(&cdir) {

@@ -1444,6 +1444,20 @@ fn inject_custom_sky_into_arena_prepared(
                         );
                         let healed_ser = build_emissive_sky_mic_serial(&upk, &mut added_names, tex1, emissive_mat_imp);
                         replacements.push((*midx, healed_ser));
+                        let healed_mic_exp1 = (*midx + 1) as i32;
+                        for &(smc_idx, _, _) in &sky_smcs {
+                            let smc_exp = &upk.exports[smc_idx];
+                            let orig_ser =
+                                &upk.file_bytes[smc_exp.serial_offset..smc_exp.serial_offset + smc_exp.serial_size];
+                            if let Some(smc_ser) = rewrite_sky_smc_for_emissive_material(
+                                &upk,
+                                orig_ser,
+                                healed_mic_exp1,
+                                &mut added_names,
+                            ) {
+                                replacements.push((smc_idx, smc_ser));
+                            }
+                        }
                     }
                 }
             }

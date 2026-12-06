@@ -13,7 +13,10 @@ impl RLSwapperGui {
                     let preset = self.build_preset_from_active(&self.new_preset_name);
                     let _ = save_preset_to_folder(&preset);
                     self.state.active_preset_name = Some(preset.name.clone());
-                    self.presets.retain(|p| !p.name.eq_ignore_ascii_case(&preset.name));
+                    self.presets.retain(|p| {
+                        !p.name.eq_ignore_ascii_case(&preset.name)
+                            && preset_folder_key(&p.name) != preset_folder_key(&preset.name)
+                    });
                     self.presets.push(preset);
                     self.save_presets();
                     self.save_state();

@@ -45,6 +45,9 @@ impl AcAssetStore {
         let mut blobs = Vec::new();
         let mut index = HashMap::new();
         let mut jsons = Vec::new();
+        const MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+        const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+        let mut total_bytes = 0usize;
         for i in 0..archive.len() {
             let Ok(mut entry) = archive.by_index(i) else {
                 continue;
@@ -56,10 +59,15 @@ impl AcAssetStore {
             if raw_name.to_lowercase().contains("__macosx/") {
                 continue;
             }
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            if entry.read_to_end(&mut buf).is_err() {
+            let cap = (entry.size() as usize).min(4 * 1024 * 1024);
+            let mut buf = Vec::with_capacity(cap);
+            if (&mut entry).take((MAX_ENTRY_BYTES + 1) as u64).read_to_end(&mut buf).is_err() {
                 continue;
             }
+            if buf.len() > MAX_ENTRY_BYTES || total_bytes.saturating_add(buf.len()) > MAX_TOTAL_BYTES {
+                continue;
+            }
+            total_bytes += buf.len();
             if raw_name.to_lowercase().ends_with(".json") {
                 if let Ok(txt) = std::str::from_utf8(&buf) {
                     jsons.push((raw_name.clone(), txt.to_string()));
@@ -1222,7 +1230,7 @@ pub fn inject_alphaconsole_decal_with_options(
     let is_diffuse_mat = !skin_mics.is_empty() && tmpl_tex_idx.is_some() && upk.find_name_index("1_Diffuse_Skin").is_some();
     let is_legacy_mic = !is_diffuse_mat && !skin_mics.is_empty() && tmpl_tex_idx.is_some() && has_legacy_skin_slot;
 
-    if is_diffuse_mat || is_legacy_mic {
+    let decal_tex_injected = if is_diffuse_mat || is_legacy_mic {
         let tmpl_i = tmpl_tex_idx.unwrap();
         let mut mic_param_targets: Vec<(&str, i32)> = Vec::new();
         let primary_slot = if is_diffuse_mat { "1_Diffuse_Skin" } else { "Skin" };
@@ -1376,7 +1384,9 @@ pub fn inject_alphaconsole_decal_with_options(
             let _ = bind_slot("2_Diffuse_Skin_Mask", m_img, "RLSwapper_AC_Mask", true, None)?;
         }
 
+        let mut decal_tex_injected_mic = false;
         if !mic_param_targets.is_empty() {
+            decal_tex_injected_mic = true;
             for &mic_i in &skin_mics {
                 if let Some(new_mic) = upsert_mic_texture_params(&upk, mic_i, &mic_param_targets, &mut added_names) {
                     if replaced_exp_set.insert(mic_i) {
@@ -1385,7 +1395,10 @@ pub fn inject_alphaconsole_decal_with_options(
                 }
             }
         }
-    }
+        decal_tex_injected_mic
+    } else {
+        false
+    };
 
     if let Some(ref ch_img) = pack.chassis_diffuse_img.clone().or_else(|| {
         if cover_glass {
@@ -1424,10 +1437,13 @@ pub fn inject_alphaconsole_decal_with_options(
     }
 
     // Legacy single-image decals (texture-only package without MIC parameters)
-    if replacements.is_empty() && added_exports.is_empty() {
+    if !decal_tex_injected {
         if let Some(ref s_img) = pack.skin_img.as_ref().or(pack.diffuse_base_img.as_ref()) {
             let target_dim = cap_studio_tex_dim(s_img, None);
             for idx in &chosen_tex_fallback {
+                if replaced_exp_set.contains(idx) {
+                    continue;
+                }
                 let exp = &upk.exports[*idx];
                 let orig_serial = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
                 let (_, fmt, _, _, _) = parse_tex2d_header_props(&upk, orig_serial);
@@ -1435,6 +1451,7 @@ pub fn inject_alphaconsole_decal_with_options(
                 if let Ok((new_serial, _, _)) =
                     build_inline_texture2d_serial_with_names(&upk, orig_serial, s_img, dim, dim, false, &mut added_names)
                 {
+                    replaced_exp_set.insert(*idx);
                     replacements.push((*idx, new_serial));
                 }
             }

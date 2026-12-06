@@ -1213,9 +1213,12 @@ impl IconCacheManager {
             }
         }
 
-        // 3. Procedural high-DPI vector fallback
+        // 3. Procedural high-DPI vector fallback (only cache in memory when online lookup was allowed
+        //    so small-tile offline loads never block subsequent online sync)
         let proc_img = render_procedural_icon(&item.product, &item.slot, 128);
-        self.insert_mem_cache(key, proc_img.clone());
+        if allow_online {
+            self.insert_mem_cache(key, proc_img.clone());
+        }
         (proc_img, "procedural")
     }
 

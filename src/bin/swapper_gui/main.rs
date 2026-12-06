@@ -854,7 +854,9 @@ impl RLSwapperGui {
                 (PathBuf::from(d), pfx, 0usize, 0u8)
             }),
         };
-        let _ = is_snap_mode;
+        if !is_snap_mode {
+            app.trigger_update_check(false);
+        }
         app.refresh_health_report();
         app.sync_studio_from_active(false);
         app
@@ -1194,8 +1196,8 @@ impl eframe::App for RLSwapperGui {
                     }
                 }
                 WorkerEvent::AudioPkgBnkResolved { gen, pkg_key, bnk_name } => {
-                    self.audio_pkg_resolving.remove(&pkg_key);
                     if gen == self.cooked_dir_gen {
+                        self.audio_pkg_resolving.remove(&pkg_key);
                         self.audio_pkg_bnk_cache.insert(pkg_key, bnk_name);
                         self.rebuild_audio_item_bnk_map();
                     }
@@ -1276,10 +1278,10 @@ impl eframe::App for RLSwapperGui {
                     }
                 }
                 WorkerEvent::IconReady { cooked_dir_gen, cache_key, rgba } => {
-                    self.pending_icons.remove(&cache_key);
                     if cooked_dir_gen != self.cooked_dir_gen {
                         continue;
                     }
+                    self.pending_icons.remove(&cache_key);
                     let tex = ctx.load_texture(&cache_key, rgba_to_egui_image(&rgba), TextureOptions::LINEAR);
                     evict_fifo_insert(
                         &mut self.gpu_icons,
@@ -1292,6 +1294,7 @@ impl eframe::App for RLSwapperGui {
                 WorkerEvent::CategorySyncDone { slot, local, web } => {
                     self.is_busy = false;
                     self.status_is_error = false;
+                    self.cooked_dir_gen = self.cooked_dir_gen.wrapping_add(1);
                     self.gpu_icons.clear();
                     self.gpu_icon_order.clear();
                     self.pending_icons.clear();
@@ -1422,15 +1425,8 @@ impl eframe::App for RLSwapperGui {
                     match res {
                         Ok(Some(info)) => {
                             let tag = info.tag_name.clone();
-                            let skipped = self
-                                .state
-                                .skipped_update_tag
-                                .as_deref()
-                                .map_or(false, |s| s.eq_ignore_ascii_case(&tag));
                             self.update_available = Some(info);
-                            if manual || !skipped {
-                                self.show_update_modal = true;
-                            }
+                            self.show_update_modal = true;
                             self.status_is_error = false;
                             self.status_text = format!("Update available: {} (accept to install)", tag);
                         }
@@ -1475,6 +1471,20 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
+                WorkerEvent::WorkerPanicked(msg) => {
+                    self.is_busy = false;
+                    self.rl_restarting = false;
+                    self.update_checking = false;
+                    self.update_downloading = false;
+                    self.update_dl_progress = None;
+                    self.audio_bnk_scanning = false;
+                    self.gameplay_sfx_scanning = false;
+                    self.workshop_online_loading = false;
+                    self.pending_color_profiles.clear();
+                    self.audio_pkg_resolving.clear();
+                    self.status_is_error = true;
+                    self.status_text = msg;
+                }
                 WorkerEvent::OperationDone { success, message, swapped_pkgs, cleared_pkgs, studio_delta } => {
                     self.is_busy = false;
                     self.status_is_error = !success;
@@ -1486,9 +1496,22 @@ impl eframe::App for RLSwapperGui {
                     let sd_has_pfp = studio_delta.as_ref().is_some_and(|s| s.pfp.is_some());
                     let sd_has_banner = studio_delta.as_ref().is_some_and(|s| s.banner.is_some());
                     let sd_has_flag = studio_delta.as_ref().is_some_and(|s| s.flag.is_some());
-                    let sd_has_custom_audio = studio_delta.as_ref().is_some_and(|s| !s.custom_audio_add.is_empty());
+                    let sd_custom_audio_targets: HashSet<String> = studio_delta
+                        .as_ref()
+                        .map(|s| {
+                            s.custom_audio_add
+                                .iter()
+                                .map(|ca| ca.target_bnk.to_ascii_lowercase())
+                                .chain(s.custom_audio_remove.iter().map(|(b, _)| b.to_ascii_lowercase()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let sd_has_loading = studio_delta.as_ref().is_some_and(|s| s.loading.is_some());
-                    let sd_has_sky = studio_delta.as_ref().is_some_and(|s| s.sky.is_some());
+                    let sd_sky_targets: HashSet<String> = studio_delta
+                        .as_ref()
+                        .and_then(|s| s.sky.as_ref())
+                        .map(|sk| sk.target_pkgs.iter().map(|(_, p)| p.to_ascii_lowercase()).collect())
+                        .unwrap_or_default();
                     for pkg in cleared_pkgs {
                         let key = pkg.to_lowercase();
                         self.color_profile_cache.remove(&key);
@@ -1530,7 +1553,8 @@ impl eframe::App for RLSwapperGui {
                         {
                             self.state.active_studio.flag = None;
                         }
-                        if !sd_has_custom_audio {
+                        let tk_low = rec.target_pkg.to_ascii_lowercase();
+                        if !sd_custom_audio_targets.contains(&tk_low) {
                             self.state.active_studio.custom_audio.retain(|ca| !ca.target_bnk.eq_ignore_ascii_case(&rec.target_pkg));
                         }
                         if !sd_has_loading
@@ -1538,7 +1562,7 @@ impl eframe::App for RLSwapperGui {
                         {
                             self.state.active_studio.loading = None;
                         }
-                        if !sd_has_sky {
+                        if !sd_sky_targets.contains(&tk_low) {
                             if let Some(ref mut sky) = self.state.active_studio.sky {
                                 sky.target_pkgs.retain(|(_, p)| !p.eq_ignore_ascii_case(&rec.target_pkg));
                                 if sky.target_pkgs.is_empty() {
@@ -1568,15 +1592,7 @@ impl eframe::App for RLSwapperGui {
                         if sd.force_refresh_swaps {
                             changed = true;
                         }
-                        let had_studio = sd.decal.is_some()
-                            || sd.pfp.is_some()
-                            || sd.banner.is_some()
-                            || sd.ball.is_some()
-                            || sd.hud.is_some()
-                            || sd.flag.is_some()
-                            || sd.loading.is_some()
-                            || sd.splash_file.is_some()
-                            || sd.sky.is_some();
+                        let should_sync_studio = sd.sync_studio_widgets;
                         if let Some(d) = sd.decal {
                             self.state.active_studio.decal = Some(d);
                             changed = true;
@@ -1773,7 +1789,7 @@ impl eframe::App for RLSwapperGui {
                         if sd.pfp_preview_dirty {
                             self.pfp_preview_dirty = true;
                         }
-                        if had_studio {
+                        if should_sync_studio {
                             self.sync_studio_from_active(false);
                         }
                     }
@@ -1797,8 +1813,10 @@ impl eframe::App for RLSwapperGui {
                 } else if self.audio_trim_modal.is_some() {
                     self.stop_audio_preview();
                     self.audio_trim_modal = None;
-                } else if self.show_update_modal && !self.update_downloading {
-                    self.show_update_modal = false;
+                } else if self.show_update_modal {
+                    if !self.update_downloading {
+                        self.show_update_modal = false;
+                    }
                 } else if self.show_reset_modal {
                     self.show_reset_modal = false;
                 }
@@ -1930,7 +1948,7 @@ impl eframe::App for RLSwapperGui {
                         .state
                         .active_graphics_preset
                         .as_deref()
-                        .or(self.gfx_inferred_preset.as_deref())
+                        .or_else(|| if self.gfx_has_backup { self.gfx_inferred_preset.as_deref() } else { None })
                         .map(|lbl| {
                             let short = if lbl.contains("DARK TEXTURES") {
                                 "DARK"
@@ -3566,6 +3584,17 @@ mod tests {
         assert!(!vault_backup_path(&file_b).exists(), "Updated file's stale Vault MUST be removed before re-apply");
         assert!(!bak_path_for(&file_c).exists(), "Verified-vanilla .bak MUST be removed before re-apply");
         assert!(vault_backup_path(&file_c).is_file(), "Identical vanilla Vault copy should be preserved");
+
+        // Case D: Live file temporarily missing -> .bak and Vault MUST be preserved
+        let file_d = cooked.join("Body_Dominus_SF.upk");
+        fs::write(&file_d, b"DOMINUS_VANILLA").unwrap();
+        rl_swapper::upk_engine::commit_swapped_bytes(&file_d, b"DOMINUS_MODDED").unwrap();
+        fs::remove_file(&file_d).unwrap();
+        let (pres_d, refr_d) = ops::reconcile_stale_backups_before_reapply(&cooked);
+        assert_eq!(pres_d, 2); // file_a + file_d
+        assert_eq!(refr_d, 0);
+        assert!(bak_path_for(&file_d).is_file(), "Missing live file .bak MUST be preserved");
+        assert!(vault_backup_path(&file_d).is_file(), "Missing live file Vault MUST be preserved");
 
         let _ = fs::remove_dir_all(&root);
     }

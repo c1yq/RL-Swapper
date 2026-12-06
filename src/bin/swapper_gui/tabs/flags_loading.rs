@@ -411,9 +411,15 @@ impl RLSwapperGui {
                             .add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp"])
                             .pick_file()
                         {
-                            if let Ok(im) = image::open(&p) {
-                                let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                self.open_image_cropper(ctx, CropTarget::Splash, Some(p), im.to_rgba8(), fname);
+                            match image::open(&p) {
+                                Ok(im) => {
+                                    let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                    self.open_image_cropper(ctx, CropTarget::Splash, Some(p), im.to_rgba8(), fname);
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_text = format!("Failed to open splash image: {e}");
+                                }
                             }
                         }
                     }

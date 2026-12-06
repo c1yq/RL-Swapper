@@ -202,7 +202,6 @@ impl RLSwapperGui {
 
         let mut open = self.show_update_modal && !scrim_clicked;
         let mut do_install = false;
-        let mut do_skip = false;
         let mut do_open_gh = false;
         let mut do_later = false;
 
@@ -301,9 +300,6 @@ impl RLSwapperGui {
 
                 ui.add_space(8.0);
                 ui.horizontal(|hui| {
-                    if hui.add_enabled(!self.update_downloading, pill_button("SKIP", TEXT_MUTED)).clicked() {
-                        do_skip = true;
-                    }
                     if hui.add(pill_button("GITHUB", TEXT_SECONDARY)).clicked() {
                         do_open_gh = true;
                     }
@@ -333,11 +329,6 @@ impl RLSwapperGui {
         self.show_update_modal = (open && !do_later) || self.update_downloading;
         if do_open_gh {
             let _ = open_url_safely(&info.html_url);
-        }
-        if do_skip {
-            self.state.skipped_update_tag = Some(info.tag_name);
-            self.save_state();
-            self.show_update_modal = false;
         }
         if do_install {
             self.trigger_update_download(ctx);

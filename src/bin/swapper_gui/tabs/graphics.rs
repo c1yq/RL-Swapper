@@ -19,10 +19,16 @@ impl RLSwapperGui {
                 if white_cta_button(rui, !self.is_busy, "APPLY GRAPHICS", 136.0) {
                     match apply_graphics_ini_settings(&self.gfx_cfg, self.gfx_lock_readonly) {
                         Ok(msg) => {
-                            let applied_tag = if self.gfx_cfg.preset_label.contains("(Custom)") {
-                                format!("{}*", self.gfx_selected_preset.short_badge())
-                            } else {
+                            let sel_name = self.gfx_selected_preset.name();
+                            let lbl_trim = self.gfx_cfg.preset_label.trim();
+                            let applied_tag = if lbl_trim == sel_name {
                                 self.gfx_selected_preset.short_badge().to_string()
+                            } else if lbl_trim.starts_with(sel_name) && lbl_trim.contains("(Custom)") {
+                                format!("{}*", self.gfx_selected_preset.short_badge())
+                            } else if !lbl_trim.is_empty() && lbl_trim != "Current TASystemSettings.ini" {
+                                lbl_trim.chars().take(18).collect::<String>()
+                            } else {
+                                format!("{}*", self.gfx_selected_preset.short_badge())
                             };
                             self.state.active_graphics_preset = Some(applied_tag.clone());
                             if let Some((c, ro, bak)) = read_current_graphics_settings() {

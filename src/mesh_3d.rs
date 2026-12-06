@@ -246,11 +246,23 @@ impl CarMesh3D {
         let data_start = (12 + json_len + 3) & !3;
         let v_cnt = hdr.vertex_count as usize;
         let i_cnt = hdr.index_count as usize;
+        let pos_bytes = hdr.pos_bytes as usize;
+        let norm_bytes = hdr.norm_bytes as usize;
+        let uv_bytes = hdr.uv_bytes as usize;
+        let idx_bytes = hdr.idx_bytes as usize;
+        if v_cnt.checked_mul(12) != Some(pos_bytes)
+            || v_cnt.checked_mul(12) != Some(norm_bytes)
+            || v_cnt.checked_mul(8) != Some(uv_bytes)
+            || i_cnt.checked_mul(4) != Some(idx_bytes)
+        {
+            return Err("Corrupted RL3D mesh buffer sizes do not match vertex/index counts".into());
+        }
         let needed = data_start
-            .saturating_add(hdr.pos_bytes as usize)
-            .saturating_add(hdr.norm_bytes as usize)
-            .saturating_add(hdr.uv_bytes as usize)
-            .saturating_add(hdr.idx_bytes as usize);
+            .checked_add(pos_bytes)
+            .and_then(|n| n.checked_add(norm_bytes))
+            .and_then(|n| n.checked_add(uv_bytes))
+            .and_then(|n| n.checked_add(idx_bytes))
+            .ok_or_else(|| "RL3D mesh buffer size overflow".to_string())?;
         if needed > raw.len() {
             return Err("Truncated RL3D mesh binary buffers".into());
         }
@@ -1419,5 +1431,31 @@ mod tests {
             128,
         );
         assert_eq!(img.dimensions(), (128, 128));
+    }
+
+    #[test]
+    fn decode_binary_rejects_mismatched_vertex_count_and_buffer_sizes() {
+        let fake_hdr = serde_json::json!({
+            "version": 1,
+            "body_name": "Corrupt",
+            "vertex_count": 999999u32,
+            "index_count": 3u32,
+            "pos_bytes": 12u32,
+            "norm_bytes": 12u32,
+            "uv_bytes": 8u32,
+            "idx_bytes": 12u32,
+            "sections": []
+        });
+        let hdr_bytes = serde_json::to_vec(&fake_hdr).unwrap();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"RL3D");
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&(hdr_bytes.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&hdr_bytes);
+        while raw.len() % 4 != 0 {
+            raw.push(0);
+        }
+        raw.extend_from_slice(&[0u8; 44]);
+        assert!(CarMesh3D::decode_binary(&raw).is_err());
     }
 }

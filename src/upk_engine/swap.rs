@@ -856,7 +856,7 @@ pub fn build_surgically_rewired_upk_with_guid(
         output.resize(output.len() + (new_gap_target_len - existing_gap.len()), 0);
     }
 
-    output.extend_from_slice(&donor_data[old_gap_end..]);
+    output.extend_from_slice(&donor_data[clamped_gap_end..]);
 
     // Re-encrypt CTR chunks if needed
     if pfx.ctr_nonce.is_some() && output_key != donor_key && c_off_final + 4 <= new_hdr.len() {
@@ -1646,13 +1646,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         rep.damaged_avatar_borders = damaged;
     }
 
-    if let Ok(userprofile) = std::env::var("USERPROFILE") {
-        let cache_dir = PathBuf::from(userprofile)
-            .join("Documents")
-            .join("My Games")
-            .join("Rocket League")
-            .join("TAGame")
-            .join("Cache");
+    if let Some(cache_dir) = rl_tagame_cache_dir() {
         if let Ok(entries) = fs::read_dir(&cache_dir) {
             rep.cache_file_count = entries.flatten().filter(|e| e.path().is_file()).count();
         }
@@ -1801,15 +1795,20 @@ pub fn repair_cooked_health(cooked_dir: &Path) -> (usize, usize) {
     }
 }
 
-/// Clears Rocket League's local cooked cache so swapped items & maps appear immediately.
-pub fn clear_rl_texture_cache() {
-    if let Ok(userprofile) = std::env::var("USERPROFILE") {
-        let cache_dir = PathBuf::from(userprofile)
-            .join("Documents")
-            .join("My Games")
+fn rl_tagame_cache_dir() -> Option<PathBuf> {
+    let docs = dirs::document_dir()
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Documents")))?;
+    Some(
+        docs.join("My Games")
             .join("Rocket League")
             .join("TAGame")
-            .join("Cache");
+            .join("Cache"),
+    )
+}
+
+/// Clears Rocket League's local cooked cache so swapped items & maps appear immediately.
+pub fn clear_rl_texture_cache() {
+    if let Some(cache_dir) = rl_tagame_cache_dir() {
         if cache_dir.is_dir() {
             if let Ok(entries) = fs::read_dir(&cache_dir) {
                 for entry in entries.flatten() {
