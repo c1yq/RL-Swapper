@@ -3704,10 +3704,13 @@ mod tests {
 
     #[test]
     fn reapply_backup_reconciliation_refreshes_updated_files_and_keeps_untouched_modded_backups() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join("rl_gui_test_reapply_reconcile");
         let _ = fs::remove_dir_all(&root);
+        let hub = root.join("Hub");
         let cooked = root.join("TAGame").join("CookedPCConsole");
         fs::create_dir_all(&cooked).unwrap();
+        std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &hub);
 
         // File A: swapped & UNTOUCHED -> keep .bak & Pristine Vault!
         let file_a = cooked.join("Park_P.upk");
@@ -3752,6 +3755,7 @@ mod tests {
         assert!(bak_path_for(&file_d).is_file(), "Missing live file .bak MUST be preserved");
         assert!(vault_backup_path(&file_d).is_file(), "Missing live file Vault MUST be preserved");
 
+        std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
         let _ = fs::remove_dir_all(&root);
     }
 

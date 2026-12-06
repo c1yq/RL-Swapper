@@ -1,6 +1,6 @@
 [package]
 name = "rl_swapper"
-version = "5.2.0"
+version = "5.3.0"
 edition = "2021"
 authors = ["c1ya"]
 description = "Blazingly fast portable Rocket League Cosmetic Swapper, 3D Studio & Workshop Loader"
