@@ -219,7 +219,7 @@ impl RLSwapperGui {
                                         let mut failed = 0usize;
                                         for p in &to_reset {
                                             let tp = cdir.join(p);
-                                            let bak_ex = bak_path_for(&tp).exists() || vault_backup_path(&tp).exists();
+                                            let bak_ex = package_needs_restore(&tp);
                                             if restore_single_package(&tp) || !bak_ex {
                                                 cleared.push(p.clone());
                                             } else {

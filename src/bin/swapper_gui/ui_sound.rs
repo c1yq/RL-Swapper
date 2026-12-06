@@ -1,44 +1,39 @@
-//! Synthesized ASMR / tactile mechanical switch UI sound engine (zero external audio files,
-//! zero extra crate dependencies, polyphonic low-latency WinMM `waveOut` playback that never
-//! interrupts `AudioPreviewPlayer`'s `PlaySoundW` stream).
+//! Uniform, zero-miss OLED terminal click sound engine.
+//!
+//! Uses a single continuous 48 kHz 16-bit stereo WinMM `waveOut` event-driven ring buffer
+//! (256 frames ≈ 5.3 ms per block) so Windows WASAPI never puts the endpoint to sleep and
+//! every button click triggers the exact same crisp terminal click with <6 ms latency and
+//! zero interference with `AudioPreviewPlayer`'s `PlaySoundW` stream.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(all(target_os = "windows", not(test)))]
-use std::sync::atomic::AtomicUsize;
-#[cfg(all(target_os = "windows", not(test)))]
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::atomic::AtomicU32;
 #[cfg(all(target_os = "windows", not(test)))]
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UiSoundKind {
-    /// Warm, creamy lubed-PBT mechanical switch "thock" for regular buttons.
-    SoftClick,
-    /// Deeper, velvety resonant thock + subtle glass-wood overtone for primary CTA buttons.
-    PrimaryCta,
-    /// Crisp, airy wooden pebble tap for sidebar tabs & segmented filters.
-    NavTap,
-    /// Tactile upward micro-click for switches toggled ON.
-    ToggleOn,
-    /// Warm downward micro-thock for switches toggled OFF.
-    ToggleOff,
-    /// Ultra-subtle whisper tick for list row selection.
-    MicroTick,
-}
-
 static UI_SOUNDS_ENABLED: AtomicBool = AtomicBool::new(true);
+static SOUND_PLAYED_THIS_FRAME: AtomicBool = AtomicBool::new(false);
 #[cfg(all(target_os = "windows", not(test)))]
-static VARIATION_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static PENDING_CLICKS: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn set_ui_sounds_enabled(enabled: bool) {
     UI_SOUNDS_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
-/// Non-blocking (<100 ns) UI click sound trigger. Safe to call from any egui widget callback.
-pub(crate) fn play_ui_sound(kind: UiSoundKind) {
+/// Resets the per-frame deduplication guard at the start of each `egui` frame so a single
+/// mouse click never triggers twice even when both a widget helper and global fallback observe it.
+pub(crate) fn begin_ui_sound_frame() {
+    SOUND_PLAYED_THIS_FRAME.store(false, Ordering::Relaxed);
+}
+
+pub(crate) fn sound_played_this_frame() -> bool {
+    SOUND_PLAYED_THIS_FRAME.load(Ordering::Relaxed)
+}
+
+/// Triggers the uniform terminal click sound (non-blocking, <100 ns, deduplicated per frame).
+pub(crate) fn play_ui_click() {
     #[cfg(test)]
     {
-        let _ = kind;
         return;
     }
     #[cfg(not(test))]
@@ -49,130 +44,77 @@ pub(crate) fn play_ui_sound(kind: UiSoundKind) {
         if std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some() {
             return;
         }
+        if SOUND_PLAYED_THIS_FRAME.swap(true, Ordering::Relaxed) {
+            return;
+        }
         #[cfg(target_os = "windows")]
         {
-            if let Some(tx) = get_audio_tx() {
-                let _ = tx.try_send(kind);
+            winmm_stream::ensure_started();
+            // Cap burst backlog to 4 overlapping clicks
+            if PENDING_CLICKS.load(Ordering::Relaxed) < 4 {
+                PENDING_CLICKS.fetch_add(1, Ordering::Release);
             }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = kind;
         }
     }
 }
 
-/// Synthesizes a short, organic 48 kHz 16-bit stereo ASMR tactile switch waveform.
-/// `variant` (0..6) introduces subtle ±3.5% pitch & transient micro-variation so consecutive
-/// clicks feel like real lubed PBT mechanical switches rather than repetitive beeps.
-pub(crate) fn synthesize_ui_sound_pcm(kind: UiSoundKind, variant: usize) -> Vec<i16> {
+/// Synthesizes the single crisp, uniform 48 kHz stereo OLED terminal click waveform (~16 ms):
+/// tight digital-mechanical transient + clean damped terminal tick resonance, zero randomness.
+pub(crate) fn synthesize_terminal_click_pcm() -> Vec<i16> {
     const SR: f32 = 48_000.0;
     const TWO_PI: f32 = std::f32::consts::TAU;
+    const DUR_MS: f32 = 16.5;
 
-    // Gentle organic pitch detune across 6 variations (-3.2% .. +3.2%)
-    let detune_steps = [0.968_f32, 1.018, 0.986, 1.032, 0.976, 1.009];
-    let pitch = detune_steps[variant % detune_steps.len()];
-    let vel_steps = [0.95_f32, 1.02, 0.98, 1.04, 0.96, 1.00];
-    let vel = vel_steps[(variant * 3 + 1) % vel_steps.len()];
-
-    let (dur_ms, body_f0, body_f1, body_tau, click_f, click_tau, click_mix, gain, chime_f, chime_mix) =
-        match kind {
-            // Creamy PBT mechanical keycap thock: woody low-mid body + short crisp housing pop
-            UiSoundKind::SoftClick => (28.0_f32, 235.0, 108.0, 0.0085, 2350.0, 0.0014, 0.24, 0.34, 0.0, 0.0),
-            // Primary CTA: deeper resonant marble thock + subtle velvet wooden overtone
-            UiSoundKind::PrimaryCta => (40.0, 195.0, 92.0, 0.0115, 2600.0, 0.0016, 0.26, 0.42, 620.0, 0.14),
-            // Nav / segmented tab: crisp airy wooden pebble tap
-            UiSoundKind::NavTap => (20.0, 325.0, 175.0, 0.0058, 2900.0, 0.0011, 0.22, 0.26, 0.0, 0.0),
-            // Switch ON: tactile upward snap-thock
-            UiSoundKind::ToggleOn => (24.0, 310.0, 470.0, 0.0068, 3100.0, 0.0012, 0.25, 0.30, 880.0, 0.08),
-            // Switch OFF: warm downward thock
-            UiSoundKind::ToggleOff => (24.0, 300.0, 165.0, 0.0068, 2100.0, 0.0012, 0.20, 0.28, 0.0, 0.0),
-            // List row select: whisper-soft tactile tick
-            UiSoundKind::MicroTick => (13.0, 390.0, 230.0, 0.0036, 3300.0, 0.0008, 0.18, 0.17, 0.0, 0.0),
-        };
-
-    let n_frames = ((dur_ms * 0.001 * SR).round() as usize).max(64);
+    let n_frames = ((DUR_MS * 0.001 * SR).round() as usize).max(64);
     let mut pcm = Vec::with_capacity(n_frames * 2);
 
-    // Deterministic per-variant noise LCG + simple 1-pole bandpass state for crisp woody transient
-    let mut rng: u32 = 0x9E37_79B9u32.wrapping_mul((variant as u32).wrapping_add(17));
-    let mut lp_state = 0.0_f32;
-    let mut hp_prev_in = 0.0_f32;
-    let mut hp_prev_out = 0.0_f32;
-
-    let mut phase_body = 0.0_f32;
-    let mut phase_harm = 0.0_f32;
-    let mut phase_click = 0.0_f32;
-    let mut phase_chime = 0.0_f32;
-
-    // Tiny stereo micro-delay buffer (5 samples ≈ 0.10 ms) for subtle ASMR spatial width
-    let mut delay_line = [0.0_f32; 6];
-    let mut dl_idx = 0usize;
+    let mut phase_tick = 0.0_f32;
+    let mut phase_hi = 0.0_f32;
+    let mut phase_sub = 0.0_f32;
 
     for i in 0..n_frames {
         let t = i as f32 / SR;
-        // Smooth 0.35 ms attack + clean tail fade-out so waveform never pops at endpoints
-        let atk = (t / 0.00035).min(1.0);
-        let tail_frac = (n_frames - 1 - i) as f32 / (n_frames as f32 * 0.15).max(1.0);
-        let tail = tail_frac.clamp(0.0, 1.0);
+        // Ultra-fast 0.18 ms attack + smooth tail fade-out so waveform never pops
+        let atk = (t / 0.00018).min(1.0);
+        let tail = ((n_frames - 1 - i) as f32 / (n_frames as f32 * 0.22).max(1.0)).clamp(0.0, 1.0);
 
-        // Exponential frequency glide from f0 -> f1 for authentic physical switch cavity pitch drop
-        let glide = (-t / (body_tau * 0.65)).exp();
-        let freq_body = (body_f1 + (body_f0 - body_f1) * glide) * pitch;
-        phase_body += TWO_PI * freq_body / SR;
-        phase_harm += TWO_PI * (freq_body * 2.02) / SR;
-        let env_body = (-t / body_tau).exp();
-        let sig_body = (phase_body.sin() + 0.22 * phase_harm.sin()) * env_body;
+        // Crisp terminal click primary tone: tight pitch drop 1180 Hz -> 540 Hz (tau = 3.2 ms)
+        let f_tick = 540.0 + 640.0 * (-t / 0.0018).exp();
+        phase_tick += TWO_PI * f_tick / SR;
+        let env_tick = (-t / 0.0034).exp();
+        let sig_tick = phase_tick.sin() * env_tick * 0.62;
 
-        // Short tactile switch-leaf / keycap contact pop (band-limited noise + damped resonant mode)
-        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-        let white = ((rng >> 9) as f32 / 4_194_304.0) - 1.0;
-        // High-pass > ~900 Hz then low-pass < ~5.5 kHz so transient sounds woody/creamy, never harsh
-        let hp = 0.88 * (hp_prev_out + white - hp_prev_in);
-        hp_prev_in = white;
-        hp_prev_out = hp;
-        lp_state += 0.42 * (hp - lp_state);
+        // Sharp tactile terminal key-edge transient at 2650 Hz (tau = 0.85 ms)
+        phase_hi += TWO_PI * 2650.0 / SR;
+        let env_hi = (-t / 0.00085).exp();
+        let sig_hi = phase_hi.sin() * env_hi * 0.34;
 
-        phase_click += TWO_PI * (click_f * pitch) / SR;
-        let env_click = (-t / click_tau).exp();
-        let sig_click = (0.55 * lp_state + 0.45 * phase_click.sin()) * env_click * click_mix;
+        // Subtle grounded low-mid punch at 260 Hz (tau = 4.2 ms) so it sounds solid, never tinny
+        phase_sub += TWO_PI * 260.0 / SR;
+        let env_sub = (-t / 0.0042).exp();
+        let sig_sub = phase_sub.sin() * env_sub * 0.28;
 
-        // Optional velvet woody overtone for PrimaryCta / ToggleOn
-        let sig_chime = if chime_mix > 0.0 && chime_f > 0.0 {
-            phase_chime += TWO_PI * (chime_f * pitch) / SR;
-            let env_ch = (-t / (body_tau * 1.15)).exp();
-            phase_chime.sin() * env_ch * chime_mix
-        } else {
-            0.0
-        };
-
-        // Gentle soft-clip warmth (`tanh`)
-        let mono = ((sig_body + sig_click + sig_chime) * gain * vel * atk * tail * 1.15).tanh();
-
-        let delayed = delay_line[dl_idx];
-        delay_line[dl_idx] = mono;
-        dl_idx = (dl_idx + 1) % delay_line.len();
-
-        let left = (mono * 0.94 + delayed * 0.06).clamp(-0.98, 0.98);
-        let right = (mono * 0.88 + delayed * 0.12).clamp(-0.98, 0.98);
-
-        pcm.push((left * 32767.0).round() as i16);
-        pcm.push((right * 32767.0).round() as i16);
+        let sample = ((sig_tick + sig_hi + sig_sub) * 0.38 * atk * tail).clamp(-0.95, 0.95);
+        let s16 = (sample * 32767.0).round() as i16;
+        pcm.push(s16);
+        pcm.push(s16);
     }
 
     pcm
 }
 
 #[cfg(all(target_os = "windows", not(test)))]
-mod winmm_backend {
+mod winmm_stream {
     use super::*;
     use std::ffi::c_void;
 
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const WAVE_FORMAT_PCM: u16 = 1;
+    const CALLBACK_EVENT: u32 = 0x0005_0000;
     const WHDR_DONE: u32 = 0x0000_0001;
-    const WHDR_PREPARED: u32 = 0x0000_0002;
-    const NUM_VOICES: usize = 3;
+    const BLOCK_FRAMES: usize = 256; // 5.33 ms at 48 kHz
+    const NUM_BLOCKS: usize = 4;
+    const MAX_VOICES: usize = 6;
 
     #[repr(C)]
     struct WaveFormatEx {
@@ -210,134 +152,173 @@ mod winmm_backend {
         fn waveOutPrepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
         fn waveOutUnprepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
         fn waveOutWrite(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
-        fn waveOutReset(hwo: *mut c_void) -> u32;
+        fn waveOutClose(hwo: *mut c_void) -> u32;
     }
 
-    struct VoiceSlot {
-        handle: *mut c_void,
-        hdr: Box<WaveHdr>,
-        buf: Vec<i16>,
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateEventW(
+            lp_event_attributes: *mut c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
     }
 
-    impl VoiceSlot {
-        fn open() -> Option<Self> {
-            let fmt = WaveFormatEx {
-                w_format_tag: WAVE_FORMAT_PCM,
-                n_channels: 2,
-                n_samples_per_sec: 48_000,
-                n_avg_bytes_per_sec: 48_000 * 4,
-                n_block_align: 4,
-                w_bits_per_sample: 16,
-                cb_size: 0,
-            };
-            let mut handle: *mut c_void = std::ptr::null_mut();
-            let rc = unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &fmt, 0, 0, 0) };
-            if rc != 0 || handle.is_null() {
-                return None;
+    static STARTED: OnceLock<()> = OnceLock::new();
+
+    pub(super) fn ensure_started() {
+        STARTED.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("rl-swapper-terminal-sfx".into())
+                .spawn(audio_thread_main);
+        });
+    }
+
+    fn audio_thread_main() {
+        let click_pcm = synthesize_terminal_click_pcm();
+        let click_frames = click_pcm.len() / 2;
+
+        let event = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null()) };
+        if event.is_null() {
+            return;
+        }
+
+        let fmt = WaveFormatEx {
+            w_format_tag: WAVE_FORMAT_PCM,
+            n_channels: 2,
+            n_samples_per_sec: 48_000,
+            n_avg_bytes_per_sec: 48_000 * 4,
+            n_block_align: 4,
+            w_bits_per_sample: 16,
+            cb_size: 0,
+        };
+        let mut hwo: *mut c_void = std::ptr::null_mut();
+        let rc = unsafe {
+            waveOutOpen(
+                &mut hwo,
+                WAVE_MAPPER,
+                &fmt,
+                event as usize,
+                0,
+                CALLBACK_EVENT,
+            )
+        };
+        if rc != 0 || hwo.is_null() {
+            unsafe {
+                let _ = CloseHandle(event);
             }
-            Some(Self {
-                handle,
-                hdr: Box::new(WaveHdr {
-                    lp_data: std::ptr::null_mut(),
-                    dw_buffer_length: 0,
+            return;
+        }
+
+        let hdr_sz = std::mem::size_of::<WaveHdr>() as u32;
+        let mut bufs: Vec<Box<[i16]>> = (0..NUM_BLOCKS)
+            .map(|_| vec![0i16; BLOCK_FRAMES * 2].into_boxed_slice())
+            .collect();
+        let mut hdrs: Vec<Box<WaveHdr>> = bufs
+            .iter_mut()
+            .map(|b| {
+                Box::new(WaveHdr {
+                    lp_data: b.as_mut_ptr() as *mut u8,
+                    dw_buffer_length: (b.len() * std::mem::size_of::<i16>()) as u32,
                     dw_bytes_recorded: 0,
                     dw_user: 0,
-                    dw_flags: WHDR_DONE,
+                    dw_flags: 0,
                     dw_loops: 0,
                     lp_next: std::ptr::null_mut(),
                     reserved: 0,
-                }),
-                buf: Vec::new(),
+                })
             })
-        }
+            .collect();
 
-        fn play(&mut self, samples: &[i16]) {
-            unsafe {
-                let hdr_ptr: *mut WaveHdr = &mut *self.hdr;
-                let hdr_sz = std::mem::size_of::<WaveHdr>() as u32;
-                if (self.hdr.dw_flags & WHDR_PREPARED) != 0 {
-                    if (self.hdr.dw_flags & WHDR_DONE) == 0 {
-                        let _ = waveOutReset(self.handle);
+        // Prepare every header BEFORE writing any block so a partial prepare failure
+        // cleanly unprepares & closes WinMM without leaving live pointers in the driver.
+        unsafe {
+            let mut prepared = 0usize;
+            for h in &mut hdrs {
+                let ptr: *mut WaveHdr = &mut **h;
+                if waveOutPrepareHeader(hwo, ptr, hdr_sz) != 0 {
+                    for prev in hdrs.iter_mut().take(prepared) {
+                        let pptr: *mut WaveHdr = &mut **prev;
+                        let _ = waveOutUnprepareHeader(hwo, pptr, hdr_sz);
                     }
-                    let _ = waveOutUnprepareHeader(self.handle, hdr_ptr, hdr_sz);
+                    let _ = waveOutClose(hwo);
+                    let _ = CloseHandle(event);
+                    return;
                 }
-                self.buf.clear();
-                self.buf.extend_from_slice(samples);
-                self.hdr.lp_data = self.buf.as_mut_ptr() as *mut u8;
-                self.hdr.dw_buffer_length = (self.buf.len() * std::mem::size_of::<i16>()) as u32;
-                self.hdr.dw_flags = 0;
-                self.hdr.dw_loops = 0;
-                if waveOutPrepareHeader(self.handle, hdr_ptr, hdr_sz) == 0 {
-                    let _ = waveOutWrite(self.handle, hdr_ptr, hdr_sz);
+                prepared += 1;
+            }
+            for h in &mut hdrs {
+                let ptr: *mut WaveHdr = &mut **h;
+                let _ = waveOutWrite(hwo, ptr, hdr_sz);
+            }
+        }
+
+        // Active voice playback cursors (frame index into `click_pcm`)
+        let mut voices: [Option<usize>; MAX_VOICES] = [None; MAX_VOICES];
+
+        loop {
+            unsafe {
+                let _ = WaitForSingleObject(event, 100);
+            }
+
+            // Drain any pending click triggers into free voice slots
+            let mut trig = PENDING_CLICKS.swap(0, Ordering::AcqRel);
+            while trig > 0 {
+                trig -= 1;
+                if let Some(slot) = voices.iter_mut().find(|v| v.is_none()) {
+                    *slot = Some(0);
+                } else {
+                    // All voices active -> steal the oldest (largest cursor)
+                    if let Some((idx, _)) = voices
+                        .iter()
+                        .enumerate()
+                        .max_by_key(|(_, v)| v.unwrap_or(0))
+                    {
+                        voices[idx] = Some(0);
+                    }
+                }
+            }
+
+            let enabled = UI_SOUNDS_ENABLED.load(Ordering::Relaxed);
+            for i in 0..NUM_BLOCKS {
+                let is_done = unsafe { (std::ptr::read_volatile(&hdrs[i].dw_flags) & WHDR_DONE) != 0 };
+                if !is_done {
+                    continue;
+                }
+                let out = &mut bufs[i];
+                let any_active = enabled && voices.iter().any(|v| v.is_some());
+                if !any_active {
+                    out.fill(0);
+                    if !enabled {
+                        voices = [None; MAX_VOICES];
+                    }
+                } else {
+                    for f in 0..BLOCK_FRAMES {
+                        let mut acc_l = 0i32;
+                        let mut acc_r = 0i32;
+                        for v in &mut voices {
+                            if let Some(pos) = *v {
+                                if pos < click_frames {
+                                    acc_l += click_pcm[pos * 2] as i32;
+                                    acc_r += click_pcm[pos * 2 + 1] as i32;
+                                    *v = Some(pos + 1);
+                                } else {
+                                    *v = None;
+                                }
+                            }
+                        }
+                        out[f * 2] = acc_l.clamp(-32767, 32767) as i16;
+                        out[f * 2 + 1] = acc_r.clamp(-32767, 32767) as i16;
+                    }
+                }
+                unsafe {
+                    let ptr: *mut WaveHdr = &mut *hdrs[i];
+                    let _ = waveOutWrite(hwo, ptr, hdr_sz);
                 }
             }
         }
-    }
-
-    struct SoundBank {
-        soft_click: [Vec<i16>; 6],
-        primary_cta: [Vec<i16>; 6],
-        nav_tap: [Vec<i16>; 6],
-        toggle_on: [Vec<i16>; 6],
-        toggle_off: [Vec<i16>; 6],
-        micro_tick: [Vec<i16>; 6],
-    }
-
-    impl SoundBank {
-        fn build() -> Self {
-            Self {
-                soft_click: std::array::from_fn(|v| synthesize_ui_sound_pcm(UiSoundKind::SoftClick, v)),
-                primary_cta: std::array::from_fn(|v| synthesize_ui_sound_pcm(UiSoundKind::PrimaryCta, v)),
-                nav_tap: std::array::from_fn(|v| synthesize_ui_sound_pcm(UiSoundKind::NavTap, v)),
-                toggle_on: std::array::from_fn(|v| synthesize_ui_sound_pcm(UiSoundKind::ToggleOn, v)),
-                toggle_off: std::array::from_fn(|v| synthesize_ui_sound_pcm(UiSoundKind::ToggleOff, v)),
-                micro_tick: std::array::from_fn(|v| synthesize_ui_sound_pcm(UiSoundKind::MicroTick, v)),
-            }
-        }
-
-        fn get(&self, kind: UiSoundKind, variant: usize) -> &[i16] {
-            let idx = variant % 6;
-            match kind {
-                UiSoundKind::SoftClick => &self.soft_click[idx],
-                UiSoundKind::PrimaryCta => &self.primary_cta[idx],
-                UiSoundKind::NavTap => &self.nav_tap[idx],
-                UiSoundKind::ToggleOn => &self.toggle_on[idx],
-                UiSoundKind::ToggleOff => &self.toggle_off[idx],
-                UiSoundKind::MicroTick => &self.micro_tick[idx],
-            }
-        }
-    }
-
-    static AUDIO_TX: OnceLock<Option<SyncSender<UiSoundKind>>> = OnceLock::new();
-
-    pub(super) fn get_audio_tx() -> Option<&'static SyncSender<UiSoundKind>> {
-        AUDIO_TX
-            .get_or_init(|| {
-                let (tx, rx) = mpsc::sync_channel::<UiSoundKind>(12);
-                std::thread::Builder::new()
-                    .name("rl-swapper-ui-sfx".into())
-                    .spawn(move || {
-                        let bank = SoundBank::build();
-                        let mut voices: Vec<VoiceSlot> =
-                            (0..NUM_VOICES).filter_map(|_| VoiceSlot::open()).collect();
-                        if voices.is_empty() {
-                            return;
-                        }
-                        let mut next_voice = 0usize;
-                        while let Ok(kind) = rx.recv() {
-                            let var = VARIATION_COUNTER.fetch_add(1, Ordering::Relaxed);
-                            let pcm = bank.get(kind, var);
-                            let v_idx = next_voice % voices.len();
-                            next_voice = next_voice.wrapping_add(1);
-                            voices[v_idx].play(pcm);
-                        }
-                    })
-                    .ok()?;
-                Some(tx)
-            })
-            .as_ref()
     }
 }
-
-#[cfg(all(target_os = "windows", not(test)))]
-use winmm_backend::get_audio_tx;

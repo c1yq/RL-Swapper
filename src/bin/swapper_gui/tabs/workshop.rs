@@ -151,8 +151,18 @@ impl RLSwapperGui {
                     aui.horizontal_wrapped(|ui| {
                         if ui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Install Textures from Folder", TEXT_SECONDARY)).clicked() {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                match install_workshop_textures_folder(&folder, Path::new(&self.cooked_dir)) {
-                                    Ok((copied, _)) => {
+                                match install_workshop_textures_folder_tracked(&folder, Path::new(&self.cooked_dir)) {
+                                    Ok((copied, _, newly_copied_files)) => {
+                                        let mut tracked_any = false;
+                                        for f in newly_copied_files {
+                                            if !self.state.installed_workshop_extras.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
+                                                self.state.installed_workshop_extras.push(f);
+                                                tracked_any = true;
+                                            }
+                                        }
+                                        if tracked_any {
+                                            self.save_state();
+                                        }
                                         self.workshop_cached_tex_count = count_cached_workshop_textures();
                                         self.status_is_error = false;
                                         self.status_text = format!("Installed {} texture files", copied);

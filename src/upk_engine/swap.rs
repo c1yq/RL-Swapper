@@ -249,6 +249,7 @@ pub(super) fn rewire_header_surgical(
     export_off: usize,
     depends_off: usize,
     name_count: usize,
+    import_count: usize,
     export_count: usize,
     compressed_chunks_offset: usize,
     donor_asset_path: &str,
@@ -256,7 +257,7 @@ pub(super) fn rewire_header_surgical(
     target_chain: &[(String, i32)],
     target_sf_fname: &(String, i32),
     chunk_stride: usize,
-) -> Result<(Vec<u8>, isize, usize, usize, usize, usize, usize), String> {
+) -> Result<(Vec<u8>, isize, usize, usize, usize, usize, usize, usize), String> {
     if target_chain.is_empty() {
         return Err("Target AssetPath cannot be empty".into());
     }
@@ -280,15 +281,18 @@ pub(super) fn rewire_header_surgical(
     let nt_tail = &header[nt_end..import_off];
     let mut extra_nt = Vec::new();
 
-    let imp_blob = &header[import_off..export_off];
-    let imp_count = imp_blob.len() / 28;
-    let mut imp_obj_names = Vec::with_capacity(imp_count);
+    let orig_imp_count = import_count.min((export_off.saturating_sub(import_off)) / 28);
+    let imp_bytes_len = orig_imp_count * 28;
+    let mut imp_blob = header[import_off..import_off + imp_bytes_len].to_vec();
+    let imp_tail = &header[import_off + imp_bytes_len..export_off];
+    let mut new_imp_count = orig_imp_count;
+    let mut imp_obj_names = Vec::with_capacity(orig_imp_count);
     let mut pkg_import_cls_idx: Option<i32> = None;
-    for i in 0..imp_count {
+    for i in 0..orig_imp_count {
         let off = i * 28;
-        let cn_n = read_i32_le(imp_blob, off + 8) as usize;
-        let on_n = read_i32_le(imp_blob, off + 20) as usize;
-        let on_i = read_i32_le(imp_blob, off + 24);
+        let cn_n = read_i32_le(&imp_blob, off + 8) as usize;
+        let on_n = read_i32_le(&imp_blob, off + 20) as usize;
+        let on_i = read_i32_le(&imp_blob, off + 24);
         let on_base = names_list.get(on_n).map(|s| s.as_str()).unwrap_or("");
         let cn_base = names_list.get(cn_n).map(|s| s.as_str()).unwrap_or("");
         let on_fmt = if on_i > 0 {
@@ -494,6 +498,91 @@ pub(super) fn rewire_header_surgical(
         }
     }
 
+    // Preserve external Startup.upk / cross-package FObjectImports whose outer_index pointed to a
+    // donor root Package export before it was renamed in-place (e.g. Fennec's boost cone mesh
+    // `IMP: body_grain.Body_Grain_BoostConeMesh_SM` when swapping Octane -> Fennec). Without this,
+    // renaming `EXP[Package body_grain]` to `Body_Octane` would silently mutate that import into
+    // non-existent `Body_Octane.Body_Grain_BoostConeMesh_SM`, breaking boost cone visuals in-game.
+    fn reparent_imports_under_renamed_root(
+        renamed_root_idx1: i32,
+        old_root_nm_i: usize,
+        old_root_inst_i: i32,
+        exps: &[RewireExp],
+        names_list: &mut Vec<String>,
+        extra_nt: &mut Vec<u8>,
+        default_name_flags: u64,
+        imp_blob: &mut Vec<u8>,
+        new_imp_count: &mut usize,
+    ) {
+        let scan_count = *new_imp_count;
+        for imp_i in 0..scan_count {
+            let cur_out = read_i32_le(imp_blob, imp_i * 28 + 16);
+            if cur_out <= 0 {
+                continue;
+            }
+            let mut chain: Vec<(usize, i32)> = Vec::new();
+            let mut cur = cur_out;
+            let mut hits_root = false;
+            for _ in 0..16 {
+                if cur == renamed_root_idx1 {
+                    chain.push((old_root_nm_i, old_root_inst_i));
+                    hits_root = true;
+                    break;
+                }
+                if cur <= 0 || (cur as usize) > exps.len() {
+                    break;
+                }
+                let e = &exps[(cur - 1) as usize];
+                chain.push((e.nm_i, e.inst_i));
+                cur = e.out_i;
+            }
+            if !hits_root {
+                continue;
+            }
+            chain.reverse();
+            let (core_nm_i, _) = ensure_fname(names_list, extra_nt, default_name_flags, "Core", 0);
+            let (pkg_nm_i, _) = ensure_fname(names_list, extra_nt, default_name_flags, "Package", 0);
+            let mut parent_imp_idx: i32 = 0;
+            for (seg_nm_i, seg_inst_i) in chain {
+                let seg_name_low = names_list.get(seg_nm_i).map(|s| s.to_lowercase()).unwrap_or_default();
+                let existing = (0..*new_imp_count).find_map(|k| {
+                    let off = k * 28;
+                    let c_pkg = read_i32_le(imp_blob, off) as usize;
+                    let c_nm = read_i32_le(imp_blob, off + 8) as usize;
+                    let k_out = read_i32_le(imp_blob, off + 16);
+                    let o_nm = read_i32_le(imp_blob, off + 20) as usize;
+                    let o_inst = read_i32_le(imp_blob, off + 24);
+                    if k_out == parent_imp_idx
+                        && o_inst == seg_inst_i
+                        && names_list.get(o_nm).map(|s| s.to_lowercase()) == Some(seg_name_low.clone())
+                        && names_list.get(c_nm).is_some_and(|s| s.eq_ignore_ascii_case("package"))
+                        && names_list.get(c_pkg).is_some_and(|s| s.eq_ignore_ascii_case("core"))
+                    {
+                        Some(-((k + 1) as i32))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(found_imp) = existing {
+                    parent_imp_idx = found_imp;
+                } else {
+                    let mut rec = [0u8; 28];
+                    write_i32_le(&mut rec, 0, core_nm_i as i32);
+                    write_i32_le(&mut rec, 4, 0);
+                    write_i32_le(&mut rec, 8, pkg_nm_i as i32);
+                    write_i32_le(&mut rec, 12, 0);
+                    write_i32_le(&mut rec, 16, parent_imp_idx);
+                    write_i32_le(&mut rec, 20, seg_nm_i as i32);
+                    write_i32_le(&mut rec, 24, seg_inst_i);
+                    imp_blob.extend_from_slice(&rec);
+                    *new_imp_count += 1;
+                    parent_imp_idx = -(*new_imp_count as i32);
+                }
+            }
+            write_i32_le(imp_blob, imp_i * 28 + 16, parent_imp_idx);
+        }
+    }
+
     // Build/reuse Core.Package outer chain
     let mut cur_outer = 0i32;
     for (seg_idx, (seg_base, seg_inst)) in target_chain[..target_chain.len() - 1].iter().enumerate() {
@@ -516,11 +605,28 @@ pub(super) fn rewire_header_surgical(
             && !seg_base.eq_ignore_ascii_case("engine")
         {
             let rpos = donor_root_pos.unwrap();
+            let old_root_idx1 = exps[rpos].idx1;
+            let old_root_nm_i = exps[rpos].nm_i;
+            let old_root_inst_i = exps[rpos].inst_i;
             let (seg_nm_i, seg_inst_i) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, seg_base, *seg_inst);
+            let name_changed = old_root_nm_i != seg_nm_i || old_root_inst_i != seg_inst_i;
             exps[rpos].nm_i = seg_nm_i;
             exps[rpos].inst_i = seg_inst_i;
             write_i32_le(&mut exps[rpos].raw, 12, seg_nm_i as i32);
             write_i32_le(&mut exps[rpos].raw, 16, seg_inst_i);
+            if name_changed {
+                reparent_imports_under_renamed_root(
+                    old_root_idx1,
+                    old_root_nm_i,
+                    old_root_inst_i,
+                    &exps,
+                    &mut names_list,
+                    &mut extra_nt,
+                    default_name_flags,
+                    &mut imp_blob,
+                    &mut new_imp_count,
+                );
+            }
             cur_outer = exps[rpos].idx1;
         } else {
             let (seg_nm_i, seg_inst_i) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, seg_base, *seg_inst);
@@ -601,11 +707,28 @@ pub(super) fn rewire_header_surgical(
                 && exps[i].out_i == 0
                 && fmt_exp_name(&names_list, exps[i].nm_i, exps[i].inst_i).to_lowercase() == dstem_low
             {
+                let old_sf_idx1 = exps[i].idx1;
+                let old_sf_nm_i = exps[i].nm_i;
+                let old_sf_inst_i = exps[i].inst_i;
                 let (sf_nm_i, sf_inst_i) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, sf_base, *sf_inst);
+                let name_changed = old_sf_nm_i != sf_nm_i || old_sf_inst_i != sf_inst_i;
                 exps[i].nm_i = sf_nm_i;
                 exps[i].inst_i = sf_inst_i;
                 write_i32_le(&mut exps[i].raw, 12, sf_nm_i as i32);
                 write_i32_le(&mut exps[i].raw, 16, sf_inst_i);
+                if name_changed {
+                    reparent_imports_under_renamed_root(
+                        old_sf_idx1,
+                        old_sf_nm_i,
+                        old_sf_inst_i,
+                        &exps,
+                        &mut names_list,
+                        &mut extra_nt,
+                        default_name_flags,
+                        &mut imp_blob,
+                        &mut new_imp_count,
+                    );
+                }
                 break;
             }
         }
@@ -613,7 +736,7 @@ pub(super) fn rewire_header_surgical(
 
     let new_nt_len = nt_end + extra_nt.len() + nt_tail.len();
     let new_import_rel = new_nt_len;
-    let new_export_rel = new_import_rel + imp_blob.len();
+    let new_export_rel = new_import_rel + imp_blob.len() + imp_tail.len();
     let exp_bytes_len: usize = exps.iter().map(|e| e.raw.len()).sum::<usize>() + exp_tail.len();
     let new_depends_rel = new_export_rel + exp_bytes_len;
     let header_delta = new_depends_rel as isize - depends_off as isize;
@@ -651,7 +774,8 @@ pub(super) fn rewire_header_surgical(
     new_hdr.extend_from_slice(&header[..nt_end]);
     new_hdr.extend_from_slice(&extra_nt);
     new_hdr.extend_from_slice(nt_tail);
-    new_hdr.extend_from_slice(imp_blob);
+    new_hdr.extend_from_slice(&imp_blob);
+    new_hdr.extend_from_slice(imp_tail);
     for e in &exps {
         new_hdr.extend_from_slice(&e.raw);
     }
@@ -662,6 +786,7 @@ pub(super) fn rewire_header_surgical(
         new_hdr,
         header_delta,
         names_list.len(),
+        new_imp_count,
         exps.len(),
         new_import_rel,
         new_export_rel,
@@ -723,6 +848,7 @@ pub fn build_surgically_rewired_upk_with_guid(
         mut new_hdr,
         header_delta,
         new_name_count,
+        new_import_count,
         new_export_count,
         new_import_rel,
         new_export_rel,
@@ -733,6 +859,7 @@ pub fn build_surgically_rewired_upk_with_guid(
         export_rel,
         depends_rel,
         pfx.name_count,
+        pfx.import_count,
         pfx.export_count,
         pfx.compressed_chunks_offset,
         donor_asset_path,
@@ -783,12 +910,14 @@ pub fn build_surgically_rewired_upk_with_guid(
     if header_delta != 0
         || extra_file_shift != 0
         || new_name_count != pfx.name_count
+        || new_import_count != pfx.import_count
         || new_export_count != pfx.export_count
     {
         if extra_file_shift != 0 {
             write_i32_le(&mut prefix, pfx.total_header_size_off, (pfx.total_header_size as isize + extra_file_shift) as i32);
         }
         write_i32_le(&mut prefix, pfx.name_count_off, new_name_count as i32);
+        write_i32_le(&mut prefix, pfx.import_count_off, new_import_count as i32);
         write_i32_le(&mut prefix, pfx.export_count_off, new_export_count as i32);
         write_i32_le(&mut prefix, pfx.import_offset_off, (name_off + new_import_rel) as i32);
         write_i32_le(&mut prefix, pfx.export_offset_off, (name_off + new_export_rel) as i32);
@@ -2314,6 +2443,187 @@ mod health_tests {
     fn mercedes_amg_gt_r_is_not_classified_as_merc_hitbox() {
         assert_ne!(body_hitbox_for_item("Mercedes-AMG GT R", "Body_AMG_SF.upk"), CarHitbox::Merc);
         assert_eq!(body_hitbox_for_item("Merc", "Body_Merc_SF.upk"), CarHitbox::Merc);
+    }
+
+    #[test]
+    fn package_needs_restore_is_false_after_clean_restore_with_permanent_vault() {
+        let root = std::env::temp_dir().join("rl_test_pkg_needs_restore");
+        let _ = fs::remove_dir_all(&root);
+        let cooked = root.join("TAGame").join("CookedPCConsole");
+        fs::create_dir_all(&cooked).unwrap();
+
+        let target = cooked.join("Beach_P.upk");
+        fs::write(&target, b"VANILLA_BEACH_P_BYTES").unwrap();
+        assert!(!package_needs_restore(&target));
+
+        commit_swapped_bytes(&target, b"MODDED_BEACH_P_BYTES").unwrap();
+        assert!(package_needs_restore(&target));
+        assert!(restore_single_package(&target));
+        // Pristine Vault stays permanently on disk, but the file is clean vanilla -> must NOT need restore!
+        assert!(vault_backup_path(&target).is_file());
+        assert!(!bak_path_for(&target).exists());
+        assert!(!package_needs_restore(&target));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rewire_header_surgical_preserves_boost_cone_import_outer_chain() {
+        // Synthetic UPK header matching Fennec (`body_grain_SF.upk`):
+        // - EXP[1]: Core.Package `body_grain` (outer=0)
+        // - EXP[2]: ProductAsset_Body_TA `Body_Grain` (outer=+1)
+        // - IMP[-1]: Core.Class `Package`
+        // - IMP[-2]: Core.Class `ProductAsset_Body_TA`
+        // - IMP[-3]: Engine.StaticMesh `Body_Grain_BoostConeMesh_SM` (outer=+1 -> EXP[1] `body_grain`!)
+        let mut hdr = Vec::new();
+        let names = [
+            "Core",
+            "Class",
+            "Package",
+            "Engine",
+            "StaticMesh",
+            "ProductAsset_Body_TA",
+            "body_grain",
+            "Body_Grain",
+            "Body_Grain_BoostConeMesh_SM",
+        ];
+        for n in &names {
+            hdr.extend_from_slice(&serialize_name_entry(n, 0x0007_0010_0000_0000));
+        }
+        let import_off = hdr.len();
+        let push_imp = |buf: &mut Vec<u8>, cp: i32, cn: i32, out: i32, on: i32| {
+            let mut r = [0u8; 28];
+            write_i32_le(&mut r, 0, cp);
+            write_i32_le(&mut r, 8, cn);
+            write_i32_le(&mut r, 16, out);
+            write_i32_le(&mut r, 20, on);
+            buf.extend_from_slice(&r);
+        };
+        push_imp(&mut hdr, 0, 1, 0, 2); // IMP[-1]: Core.Class Package
+        push_imp(&mut hdr, 0, 1, 0, 5); // IMP[-2]: Core.Class ProductAsset_Body_TA
+        push_imp(&mut hdr, 3, 4, 1, 8); // IMP[-3]: Engine.StaticMesh Body_Grain_BoostConeMesh_SM (outer=+1 -> EXP[1]!)
+
+        let export_off = hdr.len();
+        let mut exp1 = vec![0u8; 72];
+        write_i32_le(&mut exp1, 0, -1); // Core.Package
+        write_i32_le(&mut exp1, 8, 0);  // outer=0
+        write_i32_le(&mut exp1, 12, 6); // body_grain
+        write_i32_le(&mut exp1, 32, 12);
+        write_i64_le(&mut exp1, 36, 4096);
+        hdr.extend_from_slice(&exp1);
+
+        let mut exp2 = vec![0u8; 72];
+        write_i32_le(&mut exp2, 0, -2); // ProductAsset_Body_TA
+        write_i32_le(&mut exp2, 8, 1);  // outer=+1
+        write_i32_le(&mut exp2, 12, 7); // Body_Grain
+        write_i32_le(&mut exp2, 32, 128);
+        write_i64_le(&mut exp2, 36, 4108);
+        hdr.extend_from_slice(&exp2);
+
+        let depends_off = hdr.len();
+        hdr.extend_from_slice(&[0u8; 8]); // empty DependsTable (2 exports)
+        let chunks_off = hdr.len();
+        hdr.extend_from_slice(&0i32.to_le_bytes()); // 0 chunks
+
+        let target_chain = vec![("Body_Octane".to_string(), 0), ("Body_Octane".to_string(), 0)];
+        let target_sf = ("Body_Octane_SF".to_string(), 0);
+        let (new_hdr, _delta, new_nc, new_ic, _new_ec, new_ioff, new_eoff, _new_doff) = rewire_header_surgical(
+            &hdr,
+            import_off,
+            export_off,
+            depends_off,
+            names.len(),
+            3,
+            2,
+            chunks_off,
+            "body_grain.Body_Grain",
+            "body_grain_SF",
+            &target_chain,
+            &target_sf,
+            36,
+        )
+        .expect("rewire must succeed");
+
+        assert_eq!(new_ic, 4, "Must append preserved Core.Package 'body_grain' import at IMP[-4]");
+        assert_eq!(new_eoff - new_ioff, 4 * 28);
+        // Walk new NameTable
+        let mut new_names = Vec::new();
+        let mut p = 0usize;
+        for _ in 0..new_nc {
+            let (s, np) = read_fstring_at(&new_hdr, p).unwrap();
+            new_names.push(s);
+            p = np + 8;
+        }
+        // IMP[-3] (index 2) must now point to IMP[-4] (outer == -4), NOT EXP[+1] (now Body_Octane)!
+        let imp3_outer = read_i32_le(&new_hdr, new_ioff + 2 * 28 + 16);
+        assert_eq!(imp3_outer, -4, "Boost cone import must reparent to preserved Core.Package import");
+        // IMP[-4] (index 3) must be Core.Package 'body_grain' with outer == 0
+        let imp4_cp = read_i32_le(&new_hdr, new_ioff + 3 * 28) as usize;
+        let imp4_cn = read_i32_le(&new_hdr, new_ioff + 3 * 28 + 8) as usize;
+        let imp4_out = read_i32_le(&new_hdr, new_ioff + 3 * 28 + 16);
+        let imp4_on = read_i32_le(&new_hdr, new_ioff + 3 * 28 + 20) as usize;
+        assert_eq!(new_names[imp4_cp], "Core");
+        assert_eq!(new_names[imp4_cn], "Package");
+        assert_eq!(imp4_out, 0);
+        assert_eq!(new_names[imp4_on], "body_grain");
+
+        // Live read-only check on real Fennec -> Octane if Rocket League is installed locally
+        if let Some(inst) = discover_rl_installations().into_iter().next() {
+            let cooked = inst.cooked_dir;
+            let fennec_p = pristine_source_path_or_live(&cooked.join("body_grain_SF.upk"));
+            let octane_p = pristine_source_path_or_live(&cooked.join("Body_Octane_SF.upk"));
+            if fennec_p.is_file() && octane_p.is_file() {
+                if let (Ok(f_raw), Some(f_key), Some(o_key)) = (
+                    fs::read(&fennec_p),
+                    lookup_package_key(&cooked.join("body_grain_SF.upk")),
+                    lookup_package_key(&cooked.join("Body_Octane_SF.upk")),
+                ) {
+                    let (t_chain, t_sf) = extract_target_fnames_from_upk(
+                        &octane_p,
+                        &o_key,
+                        "Body_Octane.Body_Octane",
+                        "Body_Octane_SF",
+                    );
+                    let built = build_surgically_rewired_upk(
+                        &f_raw,
+                        &f_key,
+                        &o_key,
+                        "body_grain.Body_Grain",
+                        "body_grain_SF",
+                        &t_chain,
+                        &t_sf,
+                    )
+                    .expect("live Fennec -> Octane rewire must succeed");
+                    verify_written_upk(&built, &cooked.join("Body_Octane_SF.upk"), Some("Body_Octane.Body_Octane"))
+                        .expect("rewired Body_Octane_SF.upk must pass self-check");
+                    let (unpacked, _) = unpack_upk_from_raw(built, &cooked.join("Body_Octane_SF.upk")).unwrap();
+                    let imp_name = |idx: i32| -> &str {
+                        unpacked
+                            .names
+                            .get(idx.max(0) as usize)
+                            .map(|n| n.name.as_str())
+                            .unwrap_or("")
+                    };
+                    let boost_imp = unpacked
+                        .imports
+                        .iter()
+                        .find(|im| imp_name(im.object_name).eq_ignore_ascii_case("Body_Grain_BoostConeMesh_SM"))
+                        .expect("Fennec boost cone import must remain present");
+                    assert!(
+                        boost_imp.outer_index < 0,
+                        "Boost cone outer_index must be negative Core.Package import, got {}",
+                        boost_imp.outer_index
+                    );
+                    let outer_imp = &unpacked.imports[(boost_imp.outer_index.unsigned_abs() - 1) as usize];
+                    let outer_nm = imp_name(outer_imp.object_name);
+                    assert!(
+                        outer_nm.eq_ignore_ascii_case("body_grain"),
+                        "Boost cone outer must stay 'body_grain' (not Body_Octane), got '{}'",
+                        outer_nm
+                    );
+                }
+            }
+        }
     }
 }
 

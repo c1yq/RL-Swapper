@@ -73,7 +73,7 @@ pub(crate) use rl_swapper::upk_engine::{
     discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_custom_items_dir,
     get_manifest_record, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
-    load_catalog_items, official_paints, remove_file_checked, remove_manifest_record,
+    load_catalog_items, official_paints, package_needs_restore, remove_file_checked, remove_manifest_record,
     repair_cooked_health_detailed, restart_rocket_league,
     restore_single_package, sha256_file_meta, swap_item_packages_with_options,
     swap_item_packages_with_paint_options, vault_backup_path, vault_dir_for_cooked, CarHitbox,
@@ -85,7 +85,7 @@ pub(crate) use rl_swapper::workshop::{
     download_and_install_workshop_textures_with_progress, download_online_workshop_map_with_progress,
     fetch_all_online_workshop_maps, fetch_or_cache_thumb, find_library_map_by_id_or_slug,
     get_workshop_library_dir, import_workshop_file_or_zip,
-    install_workshop_textures_folder, is_workshop_textures_item, list_library_maps,
+    install_workshop_textures_folder_tracked, is_workshop_textures_item, list_library_maps,
     load_workshop_map_into_underpass_with_extras,
     scan_upk_external_dependencies, OnlineWorkshopItem, WorkshopMapEntry, WORKSHOP_SAFE_SLOT,
 };
@@ -111,7 +111,7 @@ mod ui_sound;
 pub(crate) use intro::AsciiBirdIntro;
 pub(crate) use state::*;
 pub(crate) use theme::*;
-pub(crate) use ui_sound::{play_ui_sound, set_ui_sounds_enabled, UiSoundKind};
+pub(crate) use ui_sound::{begin_ui_sound_frame, play_ui_click, set_ui_sounds_enabled, sound_played_this_frame};
 
 pub(crate) struct RLSwapperGui {
     pub(crate) cooked_dir: String,
@@ -163,6 +163,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) gpu_icon_order: VecDeque<String>,
     pub(crate) pending_icons: HashSet<String>,
     pub(crate) is_busy: bool,
+    pub(crate) op_progress: Option<(usize, usize, String)>,
     pub(crate) status_text: String,
     pub(crate) status_is_error: bool,
 
@@ -613,6 +614,7 @@ impl RLSwapperGui {
             gpu_icon_order: VecDeque::new(),
             pending_icons: HashSet::new(),
             is_busy: false,
+            op_progress: None,
             status_text: "Ready".into(),
             status_is_error: false,
             decal_car_label: "Octane",
@@ -1124,6 +1126,7 @@ fn destroy_win32_hicons(handles: &mut Vec<isize>) {
 
 impl eframe::App for RLSwapperGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        begin_ui_sound_frame();
         if self.egui_ctx.is_none() {
             self.egui_ctx = Some(ctx.clone());
         }
@@ -1288,6 +1291,7 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::CategorySyncDone { slot, local, web } => {
                     self.is_busy = false;
+                    self.op_progress = None;
                     self.status_is_error = false;
                     self.cooked_dir_gen = self.cooked_dir_gen.wrapping_add(1);
                     self.gpu_icons.clear();
@@ -1334,6 +1338,7 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::WorkshopDownloadDone(res) => {
                     self.is_busy = false;
+                    self.op_progress = None;
                     self.workshop_dl_progress = None;
                     match res {
                         Ok((entry, deps)) => {
@@ -1355,10 +1360,21 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::WorkshopTexturesDone(res) => {
                     self.is_busy = false;
+                    self.op_progress = None;
                     self.workshop_dl_progress = None;
                     match res {
-                        Ok((copied, _skipped, cached_total)) => {
+                        Ok((copied, _skipped, cached_total, newly_copied_files)) => {
                             self.workshop_cached_tex_count = cached_total;
+                            let mut tracked_any = false;
+                            for f in newly_copied_files {
+                                if !self.state.installed_workshop_extras.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
+                                    self.state.installed_workshop_extras.push(f);
+                                    tracked_any = true;
+                                }
+                            }
+                            if tracked_any {
+                                self.save_state();
+                            }
                             if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
                                 self.workshop_missing_deps = scan_upk_external_dependencies(
                                     &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
@@ -1383,6 +1399,7 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::WorkshopLoadDone { success, message, rec, missing_deps, workshop_map_id, installed_extras } => {
                     self.is_busy = false;
+                    self.op_progress = None;
                     self.status_is_error = !success;
                     self.status_text = message;
                     self.workshop_missing_deps = missing_deps;
@@ -1468,6 +1485,7 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::WorkerPanicked(msg) => {
                     self.is_busy = false;
+                    self.op_progress = None;
                     self.rl_restarting = false;
                     self.update_checking = false;
                     self.update_downloading = false;
@@ -1480,8 +1498,12 @@ impl eframe::App for RLSwapperGui {
                     self.status_is_error = true;
                     self.status_text = msg;
                 }
+                WorkerEvent::OperationProgress { done, total, label } => {
+                    self.op_progress = Some((done, total, label));
+                }
                 WorkerEvent::OperationDone { success, message, swapped_pkgs, cleared_pkgs, studio_delta } => {
                     self.is_busy = false;
+                    self.op_progress = None;
                     self.status_is_error = !success;
                     self.status_text = message;
                     let mut changed = false;
@@ -2024,7 +2046,7 @@ impl eframe::App for RLSwapperGui {
                             .on_hover_text(format!("Game folder:\n{}", self.cooked_dir))
                             .clicked()
                         {
-                            play_ui_sound(UiSoundKind::SoftClick);
+                            play_ui_click();
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 self.apply_cooked_dir(folder);
                             }
@@ -2052,7 +2074,7 @@ impl eframe::App for RLSwapperGui {
                             self.state.ui_sounds_enabled = !self.state.ui_sounds_enabled;
                             set_ui_sounds_enabled(self.state.ui_sounds_enabled);
                             if self.state.ui_sounds_enabled {
-                                play_ui_sound(UiSoundKind::ToggleOn);
+                                play_ui_click();
                             }
                             self.save_state();
                         }
@@ -2076,7 +2098,7 @@ impl eframe::App for RLSwapperGui {
                             .on_hover_text(undo_tip)
                             .clicked()
                         {
-                            play_ui_sound(UiSoundKind::SoftClick);
+                            play_ui_click();
                             self.undo_last_swap();
                         }
                         let reset_lbl = if swap_cnt > 0 {
@@ -2117,7 +2139,7 @@ impl eframe::App for RLSwapperGui {
                         .min_size(Vec2::new(fw, 28.0));
                         let lresp = fui.add_enabled(!self.is_busy && !self.rl_restarting, btn).on_hover_text(tip);
                         if lresp.clicked() {
-                            play_ui_sound(UiSoundKind::PrimaryCta);
+                            play_ui_click();
                             let was_running = self.rl_running;
                             self.rl_restarting = true;
                             self.rl_running = true;
@@ -2155,9 +2177,10 @@ impl eframe::App for RLSwapperGui {
                 });
             });
 
-        // Slim Terminal Status Bar
+        // Slim Terminal Status Bar (expands smoothly with OLED progress bar while busy)
+        let status_h = if self.is_busy { 42.0 } else { 24.0 };
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(24.0)
+            .exact_height(status_h)
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
@@ -2170,6 +2193,71 @@ impl eframe::App for RLSwapperGui {
                     [egui::pos2(sr.left(), sr.top()), egui::pos2(sr.right(), sr.top())],
                     Stroke::new(1.0_f32, BORDER_SUBTLE),
                 );
+                if self.is_busy {
+                    let bar_w = ui.available_width();
+                    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 12.0), Sense::hover());
+                    let track_rect = egui::Rect::from_min_size(
+                        egui::pos2(bar_rect.left(), bar_rect.center().y - 3.0),
+                        Vec2::new((bar_w - 108.0).max(80.0), 6.0),
+                    );
+                    let p = ui.painter();
+                    p.rect_filled(track_rect, Rounding::ZERO, BG_CARD);
+                    p.rect_stroke(track_rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+
+                    let det_frac_and_tag: Option<(f32, String)> = if let Some((done, total, _)) = &self.op_progress {
+                        if *total > 0 {
+                            let f = ((*done).min(*total) as f32 / *total as f32).clamp(0.0, 1.0);
+                            let pct = (f * 100.0).round() as u32;
+                            Some((f, format!("{}/{}  {:>3}%", (*done).min(*total), total, pct)))
+                        } else {
+                            None
+                        }
+                    } else if let Some(ref dl) = self.workshop_dl_progress {
+                        if let Some(tot) = dl.total.filter(|&t| t > 0) {
+                            let f = (dl.downloaded.min(tot) as f32 / tot as f32).clamp(0.0, 1.0);
+                            let pct = (f * 100.0).round() as u32;
+                            Some((f, format!("{:>3}%", pct)))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let tag_text = if let Some((frac, tag)) = det_frac_and_tag {
+                        let fill_w = (track_rect.width() * frac).clamp(0.0, track_rect.width());
+                        if fill_w > 0.5 {
+                            p.rect_filled(
+                                egui::Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_rect.height())),
+                                Rounding::ZERO,
+                                MINT,
+                            );
+                        }
+                        tag
+                    } else {
+                        // Smooth indeterminate OLED scanner sweep
+                        let t = (ctx.input(|i| i.time) * 0.85) as f32;
+                        let cyc = t - t.floor();
+                        let pos = if cyc < 0.5 { cyc * 2.0 } else { (1.0 - cyc) * 2.0 };
+                        let seg_w = (track_rect.width() * 0.22).clamp(24.0, 140.0);
+                        let x0 = track_rect.left() + pos * (track_rect.width() - seg_w).max(0.0);
+                        p.rect_filled(
+                            egui::Rect::from_min_size(egui::pos2(x0, track_rect.top()), Vec2::new(seg_w, track_rect.height())),
+                            Rounding::ZERO,
+                            MINT,
+                        );
+                        ctx.request_repaint_after(Duration::from_millis(33));
+                        "WORKING...".to_string()
+                    };
+                    p.text(
+                        egui::pos2(bar_rect.right(), bar_rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        tag_text,
+                        FontId::monospace(9.8),
+                        MINT,
+                    );
+                    ui.add_space(2.0);
+                }
                 ui.horizontal(|ui| {
                     let dot_col = if self.is_busy {
                         WHITE_CTA_BG
@@ -2180,9 +2268,18 @@ impl eframe::App for RLSwapperGui {
                     };
                     paint_dot(ui, dot_col, 2.5);
                     let col = if self.status_is_error { CORAL } else { TEXT_SECONDARY };
+                    let active_status_msg: &str = if self.is_busy {
+                        self.op_progress
+                            .as_ref()
+                            .filter(|(_, _, lbl)| !lbl.is_empty())
+                            .map(|(_, _, lbl)| lbl.as_str())
+                            .unwrap_or(self.status_text.as_str())
+                    } else {
+                        self.status_text.as_str()
+                    };
                     let w = (ui.available_width() - 290.0).max(80.0);
                     ui.allocate_ui(Vec2::new(w, 16.0), |lui| {
-                        lui.add(egui::Label::new(RichText::new(&self.status_text).font(FontId::monospace(10.5)).color(col)).truncate());
+                        lui.add(egui::Label::new(RichText::new(active_status_msg).font(FontId::monospace(10.5)).color(col)).truncate());
                     });
                     let mut req_manual_upd = false;
                     let mut req_open_upd = false;
@@ -2329,6 +2426,31 @@ impl eframe::App for RLSwapperGui {
                         height: 128,
                     }))));
                 }
+            }
+        }
+
+        // Frame-end uniform terminal click fallback for any egui::Button, ComboBox,
+        // selectable_label, checkbox, or clickable widget that didn't already trigger play_ui_click().
+        if self.intro.is_none()
+            && !sound_played_this_frame()
+            && ctx.input(|i| i.pointer.primary_clicked())
+        {
+            let clicked_interactive = ctx.output(|o| {
+                o.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        egui::output::OutputEvent::Clicked(w)
+                            if !matches!(
+                                w.typ,
+                                egui::WidgetType::TextEdit
+                                    | egui::WidgetType::Slider
+                                    | egui::WidgetType::DragValue
+                            )
+                    )
+                }) || o.cursor_icon == egui::CursorIcon::PointingHand
+            });
+            if clicked_interactive {
+                play_ui_click();
             }
         }
 
@@ -2818,6 +2940,7 @@ mod tests {
             gpu_icon_order: VecDeque::new(),
             pending_icons: HashSet::new(),
             is_busy: false,
+            op_progress: None,
             status_text: String::new(),
             status_is_error: false,
             decal_car_label: "Octane",
@@ -3664,22 +3787,13 @@ mod tests {
     }
 
     #[test]
-    fn ui_asmr_sound_synthesis_generates_clean_stereo_pcm_without_clipping() {
-        for kind in [
-            UiSoundKind::SoftClick,
-            UiSoundKind::PrimaryCta,
-            UiSoundKind::NavTap,
-            UiSoundKind::ToggleOn,
-            UiSoundKind::ToggleOff,
-            UiSoundKind::MicroTick,
-        ] {
-            let pcm = ui_sound::synthesize_ui_sound_pcm(kind, 2);
-            assert!(pcm.len() >= 128 && pcm.len() % 2 == 0);
-            let peak = pcm.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
-            assert!(peak > 1500 && peak < 32500, "{kind:?} peak {peak} out of expected ASMR range");
-            // Tail must fade smoothly to zero (no pop)
-            assert!(pcm[pcm.len() - 1].unsigned_abs() < 120);
-            assert!(pcm[pcm.len() - 2].unsigned_abs() < 120);
-        }
+    fn ui_terminal_click_synthesis_generates_clean_stereo_pcm_without_clipping() {
+        let pcm = ui_sound::synthesize_terminal_click_pcm();
+        assert!(pcm.len() >= 256 && pcm.len() % 2 == 0);
+        let peak = pcm.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 2500 && peak < 32000, "terminal click peak {peak} out of expected range");
+        // Tail must fade smoothly to zero (no pop)
+        assert!(pcm[pcm.len() - 1].unsigned_abs() < 80);
+        assert!(pcm[pcm.len() - 2].unsigned_abs() < 80);
     }
 }

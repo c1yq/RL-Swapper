@@ -585,10 +585,10 @@ pub fn reset_custom_hud_detailed(cooked_dir: &Path) -> Result<(Vec<String>, Vec<
     let mut failed = Vec::new();
     for pkg in HUD_PACKAGES {
         let p = cooked_dir.join(pkg);
-        let bak_ex = bak_path_for(&p).exists() || vault_backup_path(&p).exists();
+        let needs_restore = crate::upk_engine::package_needs_restore(&p);
         if restore_single_package(&p) {
             cleared.push(pkg.to_string());
-        } else if bak_ex {
+        } else if needs_restore {
             failed.push(pkg.to_string());
         }
     }

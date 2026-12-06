@@ -368,9 +368,11 @@ impl RLSwapperGui {
         } else if trigger_batch {
             if let Some(img) = self.sky_custom_img.clone() {
                 let arenas = self.sky_arenas.clone();
+                let total_arenas = arenas.len();
                 self.is_busy = true;
+                self.op_progress = Some((0, total_arenas, format!("Starting '{}' across {} arenas...", self.sky_label, total_arenas)));
                 self.status_is_error = false;
-                self.status_text = format!("Applying '{}' across {} arenas...", self.sky_label, arenas.len());
+                self.status_text = format!("Applying '{}' across {} arenas...", self.sky_label, total_arenas);
                 let cdir = PathBuf::from(&self.cooked_dir);
                 let lbl = self.sky_label.clone();
                 let bright = self.sky_brightness;
@@ -384,8 +386,17 @@ impl RLSwapperGui {
                     .filter(|(_, r)| r.kind == "SKY" && r.slot == "Arena Lighting")
                     .map(|(k, r)| (k.clone(), r.target_pkg.clone()))
                     .collect();
-                self.spawn_op_with_repaint(move |tx| {
-                    match inject_custom_sky_batch_with_mapping(&cdir, &arenas, &img, bright, hide, match_light, mapping, |_, _, _| {}) {
+                self.spawn_op_with_progress(move |tx, ctx| {
+                    match inject_custom_sky_batch_with_mapping(&cdir, &arenas, &img, bright, hide, match_light, mapping, |done, total, title| {
+                        let _ = tx.send(WorkerEvent::OperationProgress {
+                            done,
+                            total,
+                            label: format!("Skybox: {}", title),
+                        });
+                        if let Some(ref c) = ctx {
+                            c.request_repaint();
+                        }
+                    }) {
                         Ok((succ, companions, skips)) => {
                             let mut recs: Vec<ActiveSwapRecord> = Vec::with_capacity(companions.len() + succ.len());
                             for (title, pkg) in &companions {

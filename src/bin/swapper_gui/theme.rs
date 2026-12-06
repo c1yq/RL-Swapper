@@ -261,7 +261,7 @@ pub(crate) fn sidebar_nav_item(
     }
     let clicked = resp.clicked();
     if clicked {
-        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::NavTap);
+        crate::ui_sound::play_ui_click();
     }
     clicked
 }
@@ -286,7 +286,7 @@ pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> boo
     }
     let clicked = resp.clicked();
     if clicked {
-        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::NavTap);
+        crate::ui_sound::play_ui_click();
     }
     clicked
 }
@@ -320,21 +320,20 @@ pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min
     }
     let clicked = enabled && resp.clicked();
     if clicked {
-        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::PrimaryCta);
+        crate::ui_sound::play_ui_click();
     }
     clicked
 }
 
 pub(crate) struct TactileButton<'a> {
     inner: egui::Button<'a>,
-    sound: crate::ui_sound::UiSoundKind,
 }
 
 impl<'a> egui::Widget for TactileButton<'a> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let resp = ui.add(self.inner);
         if resp.clicked() {
-            crate::ui_sound::play_ui_sound(self.sound);
+            crate::ui_sound::play_ui_click();
         }
         resp
     }
@@ -347,7 +346,6 @@ pub(crate) fn pill_button<'a>(text: &str, color: Color32) -> TactileButton<'a> {
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .rounding(Rounding::ZERO)
             .min_size(Vec2::new(0.0, 25.0)),
-        sound: crate::ui_sound::UiSoundKind::SoftClick,
     }
 }
 
@@ -432,11 +430,7 @@ pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str)
         }
     });
     if toggled {
-        crate::ui_sound::play_ui_sound(if *checked {
-            crate::ui_sound::UiSoundKind::ToggleOn
-        } else {
-            crate::ui_sound::UiSoundKind::ToggleOff
-        });
+        crate::ui_sound::play_ui_click();
     }
     toggled
 }
@@ -596,7 +590,7 @@ pub(crate) fn minimal_row_full(
     let dbl = resp.double_clicked();
     let sec = resp.secondary_clicked();
     if clicked || sec {
-        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::MicroTick);
+        crate::ui_sound::play_ui_click();
     }
     (clicked, dbl, sec)
 }

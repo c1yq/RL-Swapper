@@ -331,10 +331,32 @@ pub(super) fn border_layer_priority(full_lower: &str) -> u8 {
     }
 }
 
+fn sanitize_border_frame_cutout_any_size(img: &mut RgbaImage) {
+    let (w, h) = img.dimensions();
+    if w == 120 && h == 120 {
+        crate::upk_engine::sanitize_avatar_border_cutout(img);
+        return;
+    }
+    if w < 64 || h < 64 {
+        return;
+    }
+    // Proportional inner avatar cutout matching vanilla 120x120 ([21..=98] => 17.5%..82.5%)
+    let x0 = ((w as f32) * (21.0 / 120.0)).round() as u32;
+    let x1 = ((w as f32) * (99.0 / 120.0)).round().min(w as f32) as u32;
+    let y0 = ((h as f32) * (21.0 / 120.0)).round() as u32;
+    let y1 = ((h as f32) * (99.0 / 120.0)).round().min(h as f32) as u32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+        }
+    }
+}
+
 /// Selects decodable border frame `Texture2D` export indices (`(priority, exp_idx)`),
 /// skipping inventory `Thumb_*` icons and tiny accessory sprites without a center cutout.
 pub(super) fn select_avatar_border_frame_exports(upk: &UnpackedUpk, cooked_dir: Option<&Path>) -> Vec<(u8, usize, RgbaImage)> {
     let mut cands = Vec::new();
+    let mut opaque_fallback = Vec::new();
     for (idx, exp) in upk.exports.iter().enumerate() {
         if upk.export_class_name(exp) != "Texture2D" {
             continue;
@@ -343,17 +365,23 @@ pub(super) fn select_avatar_border_frame_exports(upk: &UnpackedUpk, cooked_dir: 
         if is_ignored_border_aux_texture(&full_low) {
             continue;
         }
-        if let Some(im) = decode_texture2d_export(upk, idx, cooked_dir) {
+        if let Some(mut im) = decode_texture2d_export(upk, idx, cooked_dir) {
             let (w, h) = im.dimensions();
             if w < 64 || h < 64 {
                 continue;
             }
             let center_a = im.get_pixel(w / 2, h / 2)[3];
-            // Require center cutout transparency unless it's the only texture candidate
+            // Require center cutout transparency unless every frame was previously modified without a clean backup
             if center_a < 180 {
                 cands.push((border_layer_priority(&full_low), idx, im));
+            } else if (w as i32 - h as i32).abs() <= (w.max(h) as i32 / 4) {
+                sanitize_border_frame_cutout_any_size(&mut im);
+                opaque_fallback.push((border_layer_priority(&full_low), idx, im));
             }
         }
+    }
+    if cands.is_empty() {
+        cands = opaque_fallback;
     }
     cands.sort_by_key(|(prio, idx, _)| (*prio, *idx));
     cands
@@ -468,9 +496,10 @@ pub(super) fn patch_border_tex2d_export_in_place(
     if sx >= 64 && sy >= 64 && (w0 < sx || h0 < sy) {
         return None;
     }
-    let border0 = decode_pixel_bytes(w0, h0, &fmt, &slice[m0_rel..m0_rel + md0])?;
+    let mut border0 = decode_pixel_bytes(w0, h0, &fmt, &slice[m0_rel..m0_rel + md0])?;
     if border0.get_pixel(w0 / 2, h0 / 2)[3] >= 180 {
-        return None;
+        // Already-modified border without a clean backup: carve out the old PFP before overlaying the new one
+        sanitize_border_frame_cutout_any_size(&mut border0);
     }
     let composited0 = render_pfp_into_border_frame(&border0, Some(user_img));
 
@@ -551,7 +580,10 @@ pub fn inject_custom_pfp(
             let pos = search_from + rel;
             let pix_start = pos + 8;
             if pix_start + 57600 <= mod_bytes.len() {
-                if let Some(border_img) = decode_bgra8(120, 120, &mod_bytes[pix_start..pix_start + 57600]) {
+                if let Some(mut border_img) = decode_bgra8(120, 120, &mod_bytes[pix_start..pix_start + 57600]) {
+                    if border_img.get_pixel(60, 60)[3] >= 180 {
+                        crate::upk_engine::sanitize_avatar_border_cutout(&mut border_img);
+                    }
                     let canvas = render_pfp_into_border_frame(&border_img, Some(user_img));
                     let bgra = encode_bgra8(&canvas);
                     mod_bytes[pix_start..pix_start + 57600].copy_from_slice(&bgra);

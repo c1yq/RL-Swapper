@@ -404,6 +404,29 @@ impl RLSwapperGui {
         });
     }
 
+    pub(crate) fn spawn_op_with_progress<F>(&self, work: F)
+    where
+        F: FnOnce(Sender<WorkerEvent>, Option<egui::Context>) + Send + 'static,
+    {
+        let tx = self.tx.clone();
+        let tx_fallback = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let ctx_end = ctx.clone();
+        thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                work(tx, ctx);
+            }));
+            if res.is_err() {
+                let _ = tx_fallback.send(WorkerEvent::WorkerPanicked(
+                    "Background operation encountered an unexpected error (recovered safely)".into(),
+                ));
+            }
+            if let Some(c) = ctx_end {
+                c.request_repaint();
+            }
+        });
+    }
+
     pub(crate) fn sync_studio_from_active(&mut self, clear_unsaved: bool) {
         if let Some(d) = self.state.active_studio.decal.clone() {
             let loaded_skin = d.skin_file.as_deref().and_then(load_studio_png_rgba);
@@ -977,7 +1000,7 @@ impl RLSwapperGui {
             }
         }
         let target_p = cdir.join(pkg_name);
-        let bak_existed = bak_path_for(&target_p).exists() || vault_backup_path(&target_p).exists();
+        let bak_existed = package_needs_restore(&target_p);
         let ok = restore_single_package(&target_p);
         if !ok && bak_existed {
             self.status_is_error = true;
@@ -1002,7 +1025,7 @@ impl RLSwapperGui {
         let mut comp_err: Option<String> = None;
         if let Some(comp) = sky_lighting_companion_pkg(pkg_name) {
             let comp_p = Path::new(&self.cooked_dir).join(comp);
-            let comp_bak = bak_path_for(&comp_p).exists() || vault_backup_path(&comp_p).exists();
+            let comp_bak = package_needs_restore(&comp_p);
             if self.is_pkg_swapped(comp) || comp_bak {
                 if restore_single_package(&comp_p) || !comp_bak {
                     let clow = comp.to_lowercase();
@@ -1281,7 +1304,7 @@ impl RLSwapperGui {
                     return;
                 }
                 let target_p = cdir.join(&rec.target_pkg);
-                let bak_existed = bak_path_for(&target_p).exists() || vault_backup_path(&target_p).exists();
+                let bak_existed = package_needs_restore(&target_p);
                 let ok = restore_single_package(&target_p);
                 if !ok && bak_existed {
                     // Put key back so undo isn't lost on locked file
@@ -1298,7 +1321,7 @@ impl RLSwapperGui {
                 self.mark_package_restored_side_effects(&rec.target_pkg);
                 if let Some(comp) = sky_lighting_companion_pkg(&rec.target_pkg) {
                     let comp_p = Path::new(&self.cooked_dir).join(comp);
-                    let comp_bak = bak_path_for(&comp_p).exists() || vault_backup_path(&comp_p).exists();
+                    let comp_bak = package_needs_restore(&comp_p);
                     if self.is_pkg_swapped(comp) || comp_bak {
                         if restore_single_package(&comp_p) || !comp_bak {
                             let clow = comp.to_lowercase();
@@ -1344,9 +1367,10 @@ impl RLSwapperGui {
             .collect();
         let ws_extras = self.state.installed_workshop_extras.clone();
         self.is_busy = true;
+        self.op_progress = None;
         self.status_is_error = false;
         self.status_text = "Restoring all modded files back to vanilla...".into();
-        self.spawn_op_with_repaint(move |tx| {
+        self.spawn_op_with_progress(move |tx, ctx| {
             let mut failed_pkgs: Vec<String> = Vec::new();
             let mut cleared_pkgs: Vec<String> = Vec::new();
             let mut seen_low: HashSet<String> = HashSet::new();
@@ -1369,10 +1393,30 @@ impl RLSwapperGui {
                 candidate_pkgs.push("TASystemSettings.ini".into());
             }
 
-            for pkg in candidate_pkgs {
-                let low = pkg.to_ascii_lowercase();
-                if !seen_low.insert(low) {
-                    continue;
+            let unique_pkgs: Vec<String> = candidate_pkgs
+                .into_iter()
+                .filter(|pkg| seen_low.insert(pkg.to_ascii_lowercase()))
+                .collect();
+            let total_pkgs = unique_pkgs.len();
+            if total_pkgs > 0 {
+                let _ = tx.send(WorkerEvent::OperationProgress {
+                    done: 0,
+                    total: total_pkgs,
+                    label: format!("Restoring 0/{} files to vanilla...", total_pkgs),
+                });
+                if let Some(ref c) = ctx {
+                    c.request_repaint();
+                }
+            }
+
+            for (idx, pkg) in unique_pkgs.into_iter().enumerate() {
+                let _ = tx.send(WorkerEvent::OperationProgress {
+                    done: idx,
+                    total: total_pkgs,
+                    label: format!("Restoring {} ({}/{})", pkg, idx + 1, total_pkgs),
+                });
+                if let Some(ref c) = ctx {
+                    c.request_repaint();
                 }
                 if pkg.eq_ignore_ascii_case("TAInput.ini") {
                     let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
@@ -1393,11 +1437,21 @@ impl RLSwapperGui {
                     continue;
                 }
                 let tp = cdir.join(&pkg);
-                let bak_ex = bak_path_for(&tp).exists() || vault_backup_path(&tp).exists();
+                let bak_ex = package_needs_restore(&tp);
                 if restore_single_package(&tp) || !bak_ex {
                     cleared_pkgs.push(pkg);
                 } else {
                     failed_pkgs.push(pkg);
+                }
+            }
+            if total_pkgs > 0 {
+                let _ = tx.send(WorkerEvent::OperationProgress {
+                    done: total_pkgs,
+                    total: total_pkgs,
+                    label: "Finishing restore & clearing cache...".into(),
+                });
+                if let Some(ref c) = ctx {
+                    c.request_repaint();
                 }
             }
 
@@ -1823,19 +1877,27 @@ impl RLSwapperGui {
         };
 
         self.is_busy = true;
+        self.op_progress = None;
         self.status_is_error = false;
         self.status_text = if refresh_updated_backups {
             "Re-applying all active swaps...".into()
         } else {
             format!("Applying preset '{}'...", pr_cl.name)
         };
-        self.spawn_op_with_repaint(move |tx| {
+        self.spawn_op_with_progress(move |tx, ctx| {
+            let emit_prog = |done: usize, total: usize, label: String| {
+                let _ = tx.send(WorkerEvent::OperationProgress { done, total, label });
+                if let Some(ref c) = ctx {
+                    c.request_repaint();
+                }
+            };
             let mut actually_cleared = Vec::new();
             let mut extras_removed_ok = true;
             if refresh_updated_backups {
+                emit_prog(0, 0, "Checking vanilla backups...".into());
                 let _ = reconcile_stale_backups_before_reapply(&cdir);
             }
-            if clean_first {
+            let clean_targets: Vec<String> = if clean_first {
                 // Fresh disk scan inside worker (avoids stale cached health_report)
                 let mut set: HashSet<String> = stale_seed.into_iter().collect();
                 if let Ok(entries) = fs::read_dir(&cdir) {
@@ -1853,14 +1915,52 @@ impl RLSwapperGui {
                 if ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file()) {
                     set.insert("TASystemSettings.ini".into());
                 }
+                set.into_iter().collect()
+            } else {
+                Vec::new()
+            };
 
-                for pkg in &set {
+            let item_steps = pr_cl
+                .item_swaps
+                .iter()
+                .filter(|r| {
+                    !r.donor_pkg.is_empty()
+                        && !r.target_pkg.is_empty()
+                        && matches!(r.kind.as_str(), "ITEM" | "PAINT" | "AUDIO")
+                })
+                .count();
+            let sky_steps = pr_cl
+                .custom_sky
+                .as_ref()
+                .map(|sk| sk.target_pkgs.len().max(1))
+                .unwrap_or(0);
+            let total_steps = clean_targets.len()
+                + item_steps
+                + usize::from(pr_cl.custom_decal.is_some())
+                + usize::from(pr_cl.custom_pfp.is_some())
+                + usize::from(pr_cl.custom_banner.is_some())
+                + usize::from(pr_cl.custom_ball.is_some())
+                + usize::from(pr_cl.custom_hud.is_some())
+                + usize::from(pr_cl.graphics_cfg.is_some())
+                + usize::from(pr_cl.input_cfg.is_some())
+                + usize::from(pr_cl.custom_flag.is_some())
+                + usize::from(pr_cl.custom_loading.is_some())
+                + sky_steps
+                + pr_cl.custom_audio.len()
+                + usize::from(pr_cl.text_edits.as_ref().is_some_and(|t| !t.overrides.is_empty()))
+                + usize::from(pr_cl.workshop_map_id.is_some());
+            let mut done_steps = 0usize;
+
+            if clean_first {
+                for pkg in &clean_targets {
+                    emit_prog(done_steps, total_steps, format!("Restoring {}...", pkg));
                     if pkg.eq_ignore_ascii_case("TAInput.ini") {
                         // Always restore INI before applying the new preset so old custom keys never leak
                         let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
                         if !bak_ex || restore_input_ini_backup().is_ok() {
                             actually_cleared.push(pkg.clone());
                         }
+                        done_steps += 1;
                         continue;
                     }
                     if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
@@ -1868,13 +1968,15 @@ impl RLSwapperGui {
                         if !bak_ex || restore_graphics_ini_backup().is_ok() {
                             actually_cleared.push(pkg.clone());
                         }
+                        done_steps += 1;
                         continue;
                     }
                     let p = cdir.join(pkg);
-                    let bak_ex = bak_path_for(&p).exists() || vault_backup_path(&p).exists();
+                    let bak_ex = package_needs_restore(&p);
                     if restore_single_package(&p) || !bak_ex {
                         actually_cleared.push(pkg.clone());
                     }
+                    done_steps += 1;
                 }
                 for extra in &ws_extras {
                     let ep = cdir.join(extra);
@@ -1901,6 +2003,11 @@ impl RLSwapperGui {
                 {
                     continue;
                 }
+                emit_prog(
+                    done_steps,
+                    total_steps,
+                    format!("Swapping {} -> {}...", item_rec.target_desc, item_rec.donor_desc),
+                );
                 if item_rec.kind == "AUDIO" {
                     if item_rec.target_pkg.to_ascii_lowercase().ends_with(".bnk")
                         || matches!(item_rec.slot.as_str(), "ANNOUNCER" | "CROWD_UI")
@@ -1909,6 +2016,7 @@ impl RLSwapperGui {
                             Ok(_) => applied_recs.push(item_rec.clone()),
                             Err(e) => err_list.push(e),
                         }
+                        done_steps += 1;
                         continue;
                     }
                     if matches!(item_rec.slot.as_str(), "Rocket Boost" | "Goal Explosion") {
@@ -1916,6 +2024,7 @@ impl RLSwapperGui {
                             Ok(_) => applied_recs.push(item_rec.clone()),
                             Err(e) => err_list.push(e),
                         }
+                        done_steps += 1;
                         continue;
                     }
                 }
@@ -1935,22 +2044,41 @@ impl RLSwapperGui {
                     asset_path: item_rec.target_asset_path.clone(),
                     quality: String::new(),
                 };
-                let primary = item_rec.paint_hex.as_deref().map(|hx| PaintColorSpec {
-                    name: item_rec.paint_name.clone().unwrap_or_else(|| hx.to_string()),
-                    hex_srgb: hx.to_string(),
-                    linear_rgb: PaintColorSpec::srgb_hex_to_linear(hx).1,
-                    is_custom: true,
-                });
+                let official_palette = official_paints();
+                let resolve_paint_spec = |hx: &str, name_opt: Option<&str>| -> PaintColorSpec {
+                    // Strip legacy summary suffixes (`"Gold · 1.5x"` / `"Gold + Sky Blue"`) so older presets
+                    // still match calibrated TAGame.upk linear RGB & metallic shader promotion cleanly.
+                    let clean_name = name_opt
+                        .map(|n| n.split(" · ").next().unwrap_or(n).split(" + ").next().unwrap_or(n).trim())
+                        .filter(|n| !n.is_empty());
+                    if let Some(cn) = clean_name {
+                        if let Some(found) = official_palette.iter().find(|p| p.name.eq_ignore_ascii_case(cn)) {
+                            return found.clone();
+                        }
+                    }
+                    let norm_hx = hx.trim().trim_start_matches('#');
+                    if let Some(found) = official_palette
+                        .iter()
+                        .find(|p| p.hex_srgb.trim_start_matches('#').eq_ignore_ascii_case(norm_hx))
+                    {
+                        return found.clone();
+                    }
+                    PaintColorSpec {
+                        name: clean_name.unwrap_or(hx).to_string(),
+                        hex_srgb: hx.to_string(),
+                        linear_rgb: PaintColorSpec::srgb_hex_to_linear(hx).1,
+                        is_custom: true,
+                    }
+                };
+                let primary = item_rec
+                    .paint_hex
+                    .as_deref()
+                    .map(|hx| resolve_paint_spec(hx, item_rec.paint_name.as_deref()));
                 let secondary = match (item_rec.second_param.as_deref(), item_rec.second_paint_hex.as_deref()) {
                     (Some(param), Some(hx)) => Some(PaintChannelOverride {
                         param_name: param.to_string(),
                         label: item_rec.second_label.clone().unwrap_or_else(|| param.to_string()),
-                        color: PaintColorSpec {
-                            name: item_rec.second_paint_name.clone().unwrap_or_else(|| hx.to_string()),
-                            hex_srgb: hx.to_string(),
-                            linear_rgb: PaintColorSpec::srgb_hex_to_linear(hx).1,
-                            is_custom: true,
-                        },
+                        color: resolve_paint_spec(hx, item_rec.second_paint_name.as_deref()),
                     }),
                     _ => None,
                 };
@@ -1963,9 +2091,11 @@ impl RLSwapperGui {
                     Ok(_) => applied_recs.push(item_rec.clone()),
                     Err(e) => err_list.push(e),
                 }
+                done_steps += 1;
             }
 
             if let Some(ref dec) = pr_cl.custom_decal {
+                emit_prog(done_steps, total_steps, format!("Applying Decal '{}'...", dec.name));
                 let pack = AlphaConsoleDecalPack {
                     name: dec.name.clone(),
                     body_id: None,
@@ -2009,9 +2139,11 @@ impl RLSwapperGui {
                     }
                     Err(e) => err_list.push(e),
                 }
+                done_steps += 1;
             }
 
             if let Some(ref pfp) = pr_cl.custom_pfp {
+                emit_prog(done_steps, total_steps, format!("Applying Avatar '{}'...", pfp.border_desc));
                 if let Some(img) = decode_b64_png_to_rgba(&pfp.image_png_b64) {
                     match inject_custom_pfp(&cdir, &pfp.border_pkg, &img) {
                         Ok(_) => {
@@ -2040,9 +2172,11 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps += 1;
             }
 
             if let Some(ref ban) = pr_cl.custom_banner {
+                emit_prog(done_steps, total_steps, format!("Applying Banner '{}'...", ban.banner_desc));
                 if let Some(img) = decode_b64_png_to_rgba(&ban.image_png_b64) {
                     let final_img = if ban.bake_name {
                         bake_name_onto_banner(&img, &ban.player_name)
@@ -2078,9 +2212,11 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps += 1;
             }
 
             if let Some(ref ball) = pr_cl.custom_ball {
+                emit_prog(done_steps, total_steps, format!("Applying Match Ball '{}'...", ball.name));
                 if let Some(diff_img) = decode_b64_png_to_rgba(&ball.diffuse_png_b64) {
                     let pack = AlphaConsoleBallPack {
                         name: ball.name.clone(),
@@ -2121,9 +2257,11 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps += 1;
             }
 
             if let Some(ref hud) = pr_cl.custom_hud {
+                emit_prog(done_steps, total_steps, format!("Applying HUD '{}'...", hud.preset_name));
                 match build_custom_hud_with_legacy(&cdir, hud) {
                     Ok((_, pkgs, legacy_cleared)) => {
                         actually_cleared.extend(legacy_cleared);
@@ -2147,9 +2285,11 @@ impl RLSwapperGui {
                     }
                     Err(e) => err_list.push(e),
                 }
+                done_steps += 1;
             }
 
             if let Some(ref gcfg) = pr_cl.graphics_cfg {
+                emit_prog(done_steps, total_steps, "Applying Graphics INI...".into());
                 match apply_graphics_ini_settings(gcfg, gfx_lock_ro) {
                     Ok(_) => {
                         applied_recs.push(ActiveSwapRecord {
@@ -2164,9 +2304,11 @@ impl RLSwapperGui {
                     }
                     Err(e) => err_list.push(e),
                 }
+                done_steps += 1;
             }
 
             if let Some(ref icfg) = pr_cl.input_cfg {
+                emit_prog(done_steps, total_steps, "Applying Controls INI...".into());
                 match apply_input_ini_settings(icfg, inp_lock_ro) {
                     Ok(_) => {
                         applied_recs.push(ActiveSwapRecord {
@@ -2181,9 +2323,11 @@ impl RLSwapperGui {
                     }
                     Err(e) => err_list.push(e),
                 }
+                done_steps += 1;
             }
 
             if let Some(ref fl) = pr_cl.custom_flag {
+                emit_prog(done_steps, total_steps, format!("Applying Flag '{}'...", fl.antenna_desc));
                 if let Some(img) = decode_b64_png_to_rgba(&fl.image_png_b64) {
                     let cat_item = CatalogItem {
                         id: 0,
@@ -2216,9 +2360,11 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps += 1;
             }
 
             if let Some(ref ld) = pr_cl.custom_loading {
+                emit_prog(done_steps, total_steps, format!("Applying Loading Screen '{}'...", ld.target_desc));
                 if let Some(img) = decode_b64_png_to_rgba(&ld.image_png_b64) {
                     match inject_custom_loading_screen(&cdir, &ld.target_pkg, &img) {
                         Ok((_, mod_pkgs)) => {
@@ -2242,9 +2388,11 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps += 1;
             }
 
             if let Some(ref sk) = pr_cl.custom_sky {
+                let sky_base = done_steps;
                 if let Some(img) = decode_b64_png_to_rgba(&sk.image_png_b64) {
                     match inject_custom_sky_batch_with_mapping(
                         &cdir,
@@ -2254,7 +2402,13 @@ impl RLSwapperGui {
                         sk.hide_clouds,
                         sk.match_lighting,
                         sk.mapping_mode,
-                        |_, _, _| {},
+                        |idx, _tot, title| {
+                            emit_prog(
+                                sky_base + idx,
+                                total_steps,
+                                format!("Applying Skybox: {}", title),
+                            );
+                        },
                     ) {
                         Ok((succ, companions, skips)) => {
                             // Push companion lighting UPKs BEFORE primary skybox UPKs so primary skybox
@@ -2299,9 +2453,11 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps = sky_base + sky_steps;
             }
 
             for (ci, ca) in pr_cl.custom_audio.iter().enumerate() {
+                emit_prog(done_steps, total_steps, format!("Applying Audio '{}'...", ca.target_desc));
                 if ca.muted {
                     let res = if !ca.target_wem_ids.is_empty() {
                         mute_bnk_wems(&cdir, &ca.target_bnk, &ca.target_wem_ids)
@@ -2332,6 +2488,7 @@ impl RLSwapperGui {
                         }
                         Err(e) => err_list.push(e),
                     }
+                    done_steps += 1;
                     continue;
                 }
                 let resolved_dst: Option<PathBuf> = if let Some(ref direct) = ca.source_file {
@@ -2407,10 +2564,12 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps += 1;
             }
 
             if let Some(ref te) = pr_cl.text_edits {
                 if !te.overrides.is_empty() && !te.target_bin.is_empty() {
+                    emit_prog(done_steps, total_steps, format!("Applying Game Text ({})...", te.target_bin));
                     let load_res = load_pristine_coalesced_from_cooked(&cdir, &te.target_bin);
                     match load_res {
                         Ok(mut arc) => {
@@ -2450,10 +2609,12 @@ impl RLSwapperGui {
                         }
                         Err(e) => err_list.push(e),
                     }
+                    done_steps += 1;
                 }
             }
 
             if let Some(ref wid) = pr_cl.workshop_map_id {
+                emit_prog(done_steps, total_steps, "Loading Workshop Map...".into());
                 if let Some(entry) = find_library_map_by_id_or_slug(wid) {
                     match load_workshop_map_into_underpass_with_extras(&cdir, &entry) {
                         Ok((_, _, extras)) => {
@@ -2478,6 +2639,10 @@ impl RLSwapperGui {
                         Err(e) => err_list.push(e),
                     }
                 }
+                done_steps += 1;
+            }
+            if total_steps > 0 {
+                emit_prog(done_steps.min(total_steps), total_steps, "Clearing Rocket League cache...".into());
             }
 
             clear_rl_texture_cache();

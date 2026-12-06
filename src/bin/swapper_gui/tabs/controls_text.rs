@@ -381,7 +381,7 @@ impl RLSwapperGui {
                         self.spawn_op_with_repaint(move |tx| {
                             // Compare against pristine backup (`.bak` -> Pristine Vault -> live) so we record exact overrides
                             let target_p = cdir.join(&fname);
-                            let had_bak = bak_path_for(&target_p).is_file() || vault_backup_path(&target_p).is_file();
+                            let had_bak = package_needs_restore(&target_p);
                             let base_arc = match load_pristine_coalesced_from_cooked(&cdir, &fname) {
                                 Ok(arc) => arc,
                                 Err(e) => {

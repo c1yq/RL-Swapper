@@ -131,7 +131,7 @@ impl RLSwapperGui {
                             let mut failed = Vec::new();
                             for (pkg, lbl) in to_restore {
                                 let p = cdir.join(&pkg);
-                                let bak_ex = bak_path_for(&p).exists() || vault_backup_path(&p).exists();
+                                let bak_ex = package_needs_restore(&p);
                                 if restore_single_package(&p) || !bak_ex {
                                     append_swap_history_log(&format!("RESTORE {} ({})", lbl, pkg));
                                     cleared_pkgs.push(pkg);

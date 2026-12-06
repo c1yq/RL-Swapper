@@ -684,7 +684,7 @@ pub(crate) enum WorkerEvent {
     },
     WorkshopDownloadProgress(WorkshopDownloadProgress),
     WorkshopDownloadDone(Result<(WorkshopMapEntry, Vec<String>), String>),
-    WorkshopTexturesDone(Result<(usize, usize, usize), String>),
+    WorkshopTexturesDone(Result<(usize, usize, usize, Vec<String>), String>),
     WorkshopLoadDone {
         success: bool,
         message: String,
@@ -704,6 +704,11 @@ pub(crate) enum WorkerEvent {
     UpdateDownloadDone(Result<PathBuf, String>),
     RlRestartDone(Result<String, String>),
     WorkerPanicked(String),
+    OperationProgress {
+        done: usize,
+        total: usize,
+        label: String,
+    },
     OperationDone {
         success: bool,
         message: String,

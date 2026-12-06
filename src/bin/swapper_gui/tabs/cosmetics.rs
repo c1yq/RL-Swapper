@@ -216,36 +216,46 @@ impl RLSwapperGui {
                     let slot_owned = slot.to_string();
                     self.spawn_op_with_repaint(move |tx| match swap_item_packages_with_paint_options(&cdir, &w_it, &h_it, &opts_send, strip_flag) {
                         Ok(msg) => {
-                            let rec = ActiveSwapRecord {
-                                target_pkg: h_it.asset_package.clone(),
-                                donor_desc: w_it.product.clone(),
-                                target_desc: h_it.product.clone(),
-                                kind: if strip_flag || opts_send.is_active() { "PAINT".into() } else { "ITEM".into() },
-                                slot: slot_owned,
-                                donor_pkg: w_it.asset_package.clone(),
-                                donor_asset_path: w_it.asset_path.clone(),
-                                target_asset_path: h_it.asset_path.clone(),
-                                paint_hex: opts_send.primary.as_ref().map(|p| p.hex_srgb.clone()),
-                                paint_name: if strip_flag {
-                                    Some("Unpainted".into())
-                                } else {
-                                    opts_send.summary_label()
-                                },
-                                strip_paint: strip_flag,
-                                second_param: opts_send.secondary.as_ref().map(|s| s.param_name.clone()),
-                                second_label: opts_send.secondary.as_ref().map(|s| s.label.clone()),
-                                second_paint_hex: opts_send.secondary.as_ref().map(|s| s.color.hex_srgb.clone()),
-                                second_paint_name: opts_send.secondary.as_ref().map(|s| s.color.name.clone()),
-                                glow_scale: if (opts_send.glow_scale - 1.0).abs() > 0.02 {
-                                    Some(opts_send.glow_scale)
-                                } else {
-                                    None
-                                },
+                            // Do not record a ghost ActiveSwapRecord when Remove Paint left the file untouched
+                            let untouched = msg.contains("left untouched");
+                            let swapped_pkgs = if untouched {
+                                vec![]
+                            } else {
+                                vec![ActiveSwapRecord {
+                                    target_pkg: h_it.asset_package.clone(),
+                                    donor_desc: w_it.product.clone(),
+                                    target_desc: h_it.product.clone(),
+                                    kind: if strip_flag || opts_send.is_active() { "PAINT".into() } else { "ITEM".into() },
+                                    slot: slot_owned,
+                                    donor_pkg: w_it.asset_package.clone(),
+                                    donor_asset_path: w_it.asset_path.clone(),
+                                    target_asset_path: h_it.asset_path.clone(),
+                                    paint_hex: opts_send.primary.as_ref().map(|p| p.hex_srgb.clone()),
+                                    paint_name: if strip_flag {
+                                        Some("Unpainted".into())
+                                    } else {
+                                        opts_send
+                                            .primary
+                                            .as_ref()
+                                            .map(|p| p.name.clone())
+                                            .or_else(|| opts_send.summary_label())
+                                    },
+                                    strip_paint: strip_flag,
+                                    second_param: opts_send.secondary.as_ref().map(|s| s.param_name.clone()),
+                                    second_label: opts_send.secondary.as_ref().map(|s| s.label.clone()),
+                                    second_paint_hex: opts_send.secondary.as_ref().map(|s| s.color.hex_srgb.clone()),
+                                    second_paint_name: opts_send.secondary.as_ref().map(|s| s.color.name.clone()),
+                                    glow_scale: if (opts_send.glow_scale - 1.0).abs() > 0.02 {
+                                        Some(opts_send.glow_scale)
+                                    } else {
+                                        None
+                                    },
+                                }]
                             };
                             let _ = tx.send(WorkerEvent::OperationDone {
                                 success: true,
                                 message: msg,
-                                swapped_pkgs: vec![rec],
+                                swapped_pkgs,
                                 cleared_pkgs: vec![],
                                 studio_delta: None,
                             });

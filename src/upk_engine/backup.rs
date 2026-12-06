@@ -1423,6 +1423,22 @@ pub fn ensure_pristine_before_swap(target_path: &Path) -> Result<PathBuf, String
     Ok(outcome.bak_path)
 }
 
+/// Returns `true` iff `upk_path` actually requires restoration (has a live `.bak` file, or has
+/// a `Pristine Vault` copy while the live file is missing, contaminated, or still tracked as
+/// modded in `BackupManifest`). Matches `restore_single_package`'s exact guard so callers never
+/// confuse a permanent vault copy of an already-vanilla file with a locked-file restore failure.
+pub fn package_needs_restore(upk_path: &Path) -> bool {
+    if bak_path_for(upk_path).is_file() {
+        return true;
+    }
+    if !vault_backup_path(upk_path).is_file() {
+        return false;
+    }
+    !upk_path.is_file()
+        || detect_file_contamination(upk_path, Some(upk_path)).is_some()
+        || get_manifest_record(upk_path).and_then(|r| r.modded_sha256).is_some()
+}
+
 /// Restores a single modified package using the 3-Tier system (clean `.bak` -> clean `Pristine Vault` -> Self-Healing Cutout Repair).
 /// Returns `true` only when the live file was actually restored AND its `.bak` (if any) was cleanly removed.
 pub fn restore_single_package(upk_path: &Path) -> bool {

@@ -2157,9 +2157,8 @@ pub fn restore_bnk_wems_from_pristine(
             .all(|((id_a, ba), (id_b, bb))| id_a == id_b && ba == bb);
 
     if all_vanilla {
-        let has_backup = crate::upk_engine::bak_path_for(&target_live).is_file()
-            || crate::upk_engine::vault_backup_path(&target_live).is_file();
-        if !has_backup {
+        let needs_restore = crate::upk_engine::package_needs_restore(&target_live);
+        if !needs_restore {
             return Ok((
                 format!("{} is already original vanilla audio", target_bnk),
                 true,

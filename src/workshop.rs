@@ -1364,7 +1364,7 @@ where
     on_progress(downloaded, total_bytes, "Downloading...");
 
     let tmp_path = get_workshop_library_dir().join(format!("_dl_{}.{}", sanitize_slug(&item.name), tmp_ext));
-    {
+    let dl_res: Result<(), String> = (|| {
         let mut out_f = File::create(&tmp_path).map_err(|e| e.to_string())?;
         io::Write::write_all(&mut out_f, &head_buf).map_err(|e| e.to_string())?;
         let mut buf = [0u8; 65536];
@@ -1378,11 +1378,15 @@ where
                     on_progress(downloaded, total_bytes, "Downloading...");
                 }
                 Err(e) => {
-                    let _ = fs::remove_file(&tmp_path);
                     return Err(format!("Stream download failed: {e}"));
                 }
             }
         }
+        Ok(())
+    })();
+    if let Err(e) = dl_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
     }
 
     on_progress(downloaded, total_bytes, "Extracting & importing map...");
@@ -1442,12 +1446,12 @@ pub fn count_cached_workshop_textures() -> usize {
 
 /// Directly downloads the official ~44.5 MB `Workshop Textures` pack (`https://bakkesplugins.com/maps/96` / CDN fallback),
 /// caches all `.upk` and `.tfc` files inside `Downloads\RL Swapper\Workshop Textures\`, and installs missing ones
-/// into `cooked_dir`. Returns `(copied_to_cooked, skipped_existing, total_cached)`.
+/// into `cooked_dir`. Returns `(copied_to_cooked, skipped_existing, total_cached, newly_copied_filenames)`.
 pub fn download_and_install_workshop_textures_with_progress<F>(
     cooked_dir: &Path,
     force_redownload: bool,
     mut on_progress: F,
-) -> Result<(usize, usize, usize), String>
+) -> Result<(usize, usize, usize, Vec<String>), String>
 where
     F: FnMut(u64, Option<u64>, &str),
 {
@@ -1455,8 +1459,8 @@ where
     let existing_cached = count_cached_workshop_textures();
     if !force_redownload && existing_cached >= 5 {
         on_progress(1, Some(1), "Installing cached Workshop Textures...");
-        let (copied, skipped) = install_workshop_textures_folder(&tex_dir, cooked_dir)?;
-        return Ok((copied, skipped, existing_cached));
+        let (copied, skipped, copied_files) = install_workshop_textures_folder_tracked(&tex_dir, cooked_dir)?;
+        return Ok((copied, skipped, existing_cached, copied_files));
     }
 
     on_progress(0, None, "Resolving Workshop Textures mirror...");
@@ -1492,7 +1496,7 @@ where
     let tmp_zip = tex_dir.join("_workshop_textures_dl.zip");
     let mut downloaded = 0u64;
     on_progress(0, total_bytes, "Downloading Workshop Textures...");
-    {
+    let dl_res: Result<(), String> = (|| {
         let mut out_f = File::create(&tmp_zip).map_err(|e| e.to_string())?;
         let mut buf = [0u8; 65536];
         loop {
@@ -1505,11 +1509,15 @@ where
                     on_progress(downloaded, total_bytes, "Downloading Workshop Textures...");
                 }
                 Err(e) => {
-                    let _ = fs::remove_file(&tmp_zip);
                     return Err(format!("Workshop Textures stream error: {e}"));
                 }
             }
         }
+        Ok(())
+    })();
+    if let Err(e) = dl_res {
+        let _ = fs::remove_file(&tmp_zip);
+        return Err(e);
     }
 
     on_progress(downloaded, total_bytes, "Extracting Workshop Textures...");
@@ -1551,8 +1559,8 @@ where
     }
 
     on_progress(downloaded, total_bytes, "Installing into CookedPCConsole...");
-    let (copied, skipped) = install_workshop_textures_folder(&tex_dir, cooked_dir)?;
-    Ok((copied, skipped, count_cached_workshop_textures()))
+    let (copied, skipped, copied_files) = install_workshop_textures_folder_tracked(&tex_dir, cooked_dir)?;
+    Ok((copied, skipped, count_cached_workshop_textures(), copied_files))
 }
 
 #[cfg(test)]
