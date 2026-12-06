@@ -6,7 +6,7 @@
 
 # RL Swapper
 
-**Simple, Fast, Native Rust Cosmetic Swapper, Visual Studio & Workshop Loader for Rocket League**
+**Rocket League File Swapper written in Rust**
 
 [![Downloads](https://img.shields.io/github/downloads/c1yq/RL-Swapper/total?style=flat-square&label=downloads&labelColor=111111&color=2563eb)](https://github.com/c1yq/RL-Swapper/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-262626?style=flat-square&labelColor=111111)
