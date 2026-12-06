@@ -45,17 +45,17 @@ pub(crate) use rl_swapper::studio_builders::{
     extract_and_decode_item_or_bnk_preview, format_duration_short,
     generate_builtin_ball_look_for_cooked, generate_procedural_sky, import_decal_project,
     inject_custom_antenna_flag, inject_custom_ball_all_modes, inject_custom_loading_screen,
-    inject_custom_sky_batch_with_options, inject_custom_sky_into_arena_with_options,
+    inject_custom_sky_batch_with_mapping, inject_custom_sky_into_arena_with_mapping,
     inject_custom_sound_into_bnk_wems, inject_custom_sound_into_bnk_with_edits,
-    inject_custom_splash_bmp, is_splash_swapped, list_loading_screen_targets, list_sky_arenas,
+    list_loading_screen_targets, list_sky_arenas,
     load_pristine_vanilla_ball_1024, match_catalog_item_to_bnk, mute_bnk_bank, mute_bnk_wems,
     process_pcm_with_edits, render_flag_preview, render_hud_live_preview,
     render_loading_screen_preview, reset_custom_hud_detailed,
-    restore_bnk_wems_from_pristine, restore_custom_splash_bmp, resolve_upk_primary_bnk_filename,
+    restore_bnk_wems_from_pristine, resolve_upk_primary_bnk_filename,
     scan_all_bnk_summaries, scan_gameplay_sfx_catalog, sky_lighting_companion_pkg,
-    splash_bmp_path, swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary,
+    swap_bnk_audio_streams, swap_item_audio_only, BnkBankSummary,
     CustomAudioEditParams, DecodedPcmAudio, GameplaySfxEntry, HudStudioConfig,
-    SkyLightingPalette, BUILTIN_BALL_LOOKS, HUD_PACKAGES, SKY_PRESETS,
+    SkyLightingPalette, SkyMappingMode, BUILTIN_BALL_LOOKS, HUD_PACKAGES, SKY_PRESETS,
 };
 pub(crate) use rl_swapper::updater::{
     apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
@@ -106,10 +106,12 @@ mod ops;
 mod state;
 mod tabs;
 mod theme;
+mod ui_sound;
 
 pub(crate) use intro::AsciiBirdIntro;
 pub(crate) use state::*;
 pub(crate) use theme::*;
+pub(crate) use ui_sound::{play_ui_sound, set_ui_sounds_enabled, UiSoundKind};
 
 pub(crate) struct RLSwapperGui {
     pub(crate) cooked_dir: String,
@@ -269,11 +271,6 @@ pub(crate) struct RLSwapperGui {
     pub(crate) loading_source_path: Option<PathBuf>,
     pub(crate) loading_preview_tex: Option<TextureHandle>,
     pub(crate) loading_preview_dirty: bool,
-    pub(crate) splash_custom_img: Option<RgbaImage>,
-    pub(crate) splash_custom_label: String,
-    pub(crate) splash_source_path: Option<PathBuf>,
-    pub(crate) splash_preview_tex: Option<TextureHandle>,
-    pub(crate) splash_preview_dirty: bool,
 
     // Graphics Presets (TASystemSettings.ini) & Controls (TAInput.ini)
     pub(crate) gfx_selected_preset: GraphicsPresetId,
@@ -357,6 +354,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) sky_brightness: f32,
     pub(crate) sky_hide_clouds: bool,
     pub(crate) sky_match_lighting: bool,
+    pub(crate) sky_mapping_mode: SkyMappingMode,
     pub(crate) sky_palette_preview: Option<SkyLightingPalette>,
     pub(crate) sky_preview_tex: Option<TextureHandle>,
     pub(crate) sky_preview_dirty: bool,
@@ -566,6 +564,7 @@ impl RLSwapperGui {
         let cooked_dir_exists = cooked_path.is_dir();
         let saved_slot_idx = state.last_slot_idx.min(ORDERED_SLOTS.len() - 1);
         let is_snap_mode = std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").is_some();
+        set_ui_sounds_enabled(state.ui_sounds_enabled);
 
         let mut app = Self {
             cooked_dir: state.cooked_dir.clone(),
@@ -711,11 +710,6 @@ impl RLSwapperGui {
             loading_source_path: None,
             loading_preview_tex: None,
             loading_preview_dirty: true,
-            splash_custom_img: None,
-            splash_custom_label: String::new(),
-            splash_source_path: None,
-            splash_preview_tex: None,
-            splash_preview_dirty: true,
             gfx_selected_preset: GraphicsPresetId::DarkTextures,
             gfx_cfg,
             gfx_lock_readonly: true,
@@ -791,6 +785,7 @@ impl RLSwapperGui {
             sky_brightness: 1.0,
             sky_hide_clouds: true,
             sky_match_lighting: true,
+            sky_mapping_mode: SkyMappingMode::Panorama360,
             sky_palette_preview: None,
             sky_preview_tex: None,
             sky_preview_dirty: true,
@@ -1582,8 +1577,8 @@ impl eframe::App for RLSwapperGui {
                     if let Some(sd) = studio_delta {
                         if sd.clean_reset {
                             self.state.active_studio = ActiveStudioState::default();
+                            self.state.active_preset_name = None;
                             if no_swapped_pkgs {
-                                self.state.active_preset_name = None;
                                 self.workshop_missing_deps.clear();
                             }
                             self.sync_studio_from_active(true);
@@ -1626,10 +1621,6 @@ impl eframe::App for RLSwapperGui {
                             self.state.active_studio.loading = Some(ld);
                             changed = true;
                         }
-                        if let Some(sf) = sd.splash_file {
-                            self.state.active_studio.splash_file = Some(sf);
-                            changed = true;
-                        }
                         if let Some(sk) = sd.sky {
                             if !sd.clean_reset {
                                 if let Some(ref mut cur_sky) = self.state.active_studio.sky {
@@ -1646,6 +1637,7 @@ impl eframe::App for RLSwapperGui {
                                     cur_sky.brightness = sk.brightness;
                                     cur_sky.hide_clouds = sk.hide_clouds;
                                     cur_sky.match_lighting = sk.match_lighting;
+                                    cur_sky.mapping_mode = sk.mapping_mode;
                                     cur_sky.target_pkgs = merged_pkgs;
                                 } else {
                                     self.state.active_studio.sky = Some(sk);
@@ -1777,6 +1769,10 @@ impl eframe::App for RLSwapperGui {
                                 self.inp_cfg = cfg;
                                 self.inp_ini_readonly_now = ro;
                                 self.inp_has_backup = bak;
+                                changed = true;
+                            } else {
+                                self.inp_has_backup = false;
+                                self.inp_ini_readonly_now = false;
                                 changed = true;
                             }
                         }
@@ -2004,22 +2000,61 @@ impl eframe::App for RLSwapperGui {
                     let fw = fui.available_width();
 
                     fui.horizontal(|hui| {
-                        let hw = ((fw - 6.0) * 0.5).max(66.0);
+                        let tw = ((fw - 12.0) / 3.0).max(44.0);
                         if hui
-                            .add_sized([hw, 24.0], pill_button("HUB", TEXT_SECONDARY))
+                            .add_sized([tw, 24.0], pill_button("HUB", TEXT_SECONDARY))
                             .on_hover_text(format!("Open saved files:\n{}", get_swapper_hub_dir().display()))
                             .clicked()
                         {
                             let _ = std::process::Command::new("explorer").arg(get_swapper_hub_dir()).spawn();
                         }
                         if hui
-                            .add_enabled(!self.is_busy, pill_button("DIR", if cooked_ok { TEXT_SECONDARY } else { LEMON }))
+                            .add_enabled(
+                                !self.is_busy,
+                                egui::Button::new(
+                                    RichText::new("DIR")
+                                        .font(FontId::monospace(10.6))
+                                        .color(if cooked_ok { TEXT_SECONDARY } else { LEMON }),
+                                )
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .rounding(Rounding::ZERO)
+                                .min_size(Vec2::new(tw, 24.0)),
+                            )
                             .on_hover_text(format!("Game folder:\n{}", self.cooked_dir))
                             .clicked()
                         {
+                            play_ui_sound(UiSoundKind::SoftClick);
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 self.apply_cooked_dir(folder);
                             }
+                        }
+                        let sfx_on = self.state.ui_sounds_enabled;
+                        if hui
+                            .add_sized(
+                                [tw, 24.0],
+                                egui::Button::new(
+                                    RichText::new(if sfx_on { "SFX" } else { "MUTE" })
+                                        .font(FontId::monospace(10.4))
+                                        .color(if sfx_on { MINT } else { TEXT_MUTED }),
+                                )
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .rounding(Rounding::ZERO),
+                            )
+                            .on_hover_text(if sfx_on {
+                                "Tactile click sounds: ON (click to mute)"
+                            } else {
+                                "Tactile click sounds: OFF (click to enable)"
+                            })
+                            .clicked()
+                        {
+                            self.state.ui_sounds_enabled = !self.state.ui_sounds_enabled;
+                            set_ui_sounds_enabled(self.state.ui_sounds_enabled);
+                            if self.state.ui_sounds_enabled {
+                                play_ui_sound(UiSoundKind::ToggleOn);
+                            }
+                            self.save_state();
                         }
                     });
 
@@ -2041,6 +2076,7 @@ impl eframe::App for RLSwapperGui {
                             .on_hover_text(undo_tip)
                             .clicked()
                         {
+                            play_ui_sound(UiSoundKind::SoftClick);
                             self.undo_last_swap();
                         }
                         let reset_lbl = if swap_cnt > 0 {
@@ -2081,6 +2117,7 @@ impl eframe::App for RLSwapperGui {
                         .min_size(Vec2::new(fw, 28.0));
                         let lresp = fui.add_enabled(!self.is_busy && !self.rl_restarting, btn).on_hover_text(tip);
                         if lresp.clicked() {
+                            play_ui_sound(UiSoundKind::PrimaryCta);
                             let was_running = self.rl_running;
                             self.rl_restarting = true;
                             self.rl_running = true;
@@ -2878,11 +2915,6 @@ mod tests {
             loading_source_path: None,
             loading_preview_tex: None,
             loading_preview_dirty: true,
-            splash_custom_img: None,
-            splash_custom_label: String::new(),
-            splash_source_path: None,
-            splash_preview_tex: None,
-            splash_preview_dirty: true,
             gfx_selected_preset: GraphicsPresetId::DarkTextures,
             gfx_cfg: GraphicsPresetId::DarkTextures.config(),
             gfx_lock_readonly: true,
@@ -2958,6 +2990,7 @@ mod tests {
             sky_brightness: 1.0,
             sky_hide_clouds: true,
             sky_match_lighting: true,
+            sky_mapping_mode: SkyMappingMode::Panorama360,
             sky_palette_preview: None,
             sky_preview_tex: None,
             sky_preview_dirty: true,
@@ -3628,5 +3661,25 @@ mod tests {
         assert!(p.iter().all(|&v| v >= 0.04 && v <= 1.0));
         assert!(p[36] > p[12], "Second louder half must normalize higher than quiet first half");
         assert!((p[36] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn ui_asmr_sound_synthesis_generates_clean_stereo_pcm_without_clipping() {
+        for kind in [
+            UiSoundKind::SoftClick,
+            UiSoundKind::PrimaryCta,
+            UiSoundKind::NavTap,
+            UiSoundKind::ToggleOn,
+            UiSoundKind::ToggleOff,
+            UiSoundKind::MicroTick,
+        ] {
+            let pcm = ui_sound::synthesize_ui_sound_pcm(kind, 2);
+            assert!(pcm.len() >= 128 && pcm.len() % 2 == 0);
+            let peak = pcm.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+            assert!(peak > 1500 && peak < 32500, "{kind:?} peak {peak} out of expected ASMR range");
+            // Tail must fade smoothly to zero (no pop)
+            assert!(pcm[pcm.len() - 1].unsigned_abs() < 120);
+            assert!(pcm[pcm.len() - 2].unsigned_abs() < 120);
+        }
     }
 }

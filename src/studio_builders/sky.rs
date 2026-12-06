@@ -559,6 +559,242 @@ pub fn condition_sky_dome_image(src: &RgbaImage) -> RgbaImage {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum SkyMappingMode {
+    /// Overhead dome cap projection matching Champions Field (`SkyDome01`) on EVERY arena —
+    /// zero horizontal 360° stretching, zero vertical seam, and zero zenith pinching for normal images.
+    #[default]
+    DomeCap,
+    /// True 360° equirectangular panorama mode (used for built-in procedural skies & 360° HDRIs),
+    /// adapted per arena dome mesh (`SkyDome01`, `SkySphere01`, `SM_SkySphere`, `SkySphere_UXFix`, `SkySphere`).
+    Panorama360,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SkyDomeProjection {
+    /// Top-down planar azimuthal disc (`SkyDome01`: Champions Field, etc.).
+    PlanarDisc,
+    /// Hemispherical equirectangular (`SkySphere01`, `SM_SkySphere`, `CHN_SkySphere_SM`):
+    /// `U ∈ [0..1]` = 360° azimuth, `V = 0` zenith -> `V = 1` horizon.
+    HemisphereEquirect,
+    /// Full 360°×180° sphere (`NewSkyDome_02`, `SkySphere_UXFix`):
+    /// `U ∈ [0..1]` = 360° azimuth, `V = 0` zenith -> `V = 0.5` horizon -> `V = 1` nadir.
+    FullSphereHalfV,
+    /// 2× U-tiled full sphere (`SkySphere` on Futura Night & Starbase ARC):
+    /// `U ∈ [0..2]` (180° per tile), `V = 0` zenith -> `V = 0.5` horizon.
+    Tiled2UHalfV,
+}
+
+pub fn classify_sky_dome_projection(mesh_name: &str) -> SkyDomeProjection {
+    let low = mesh_name.to_ascii_lowercase();
+    match low.as_str() {
+        "skydome01" | "skydome" | "skydome_01" | "sm_skydome" => SkyDomeProjection::PlanarDisc,
+        "newskydome_02" | "skysphere_uxfix" => SkyDomeProjection::FullSphereHalfV,
+        "skysphere" => SkyDomeProjection::Tiled2UHalfV,
+        _ => SkyDomeProjection::HemisphereEquirect,
+    }
+}
+
+#[inline]
+fn sample_rgba_bilinear(src: &RgbaImage, fx: f32, fy: f32) -> [u8; 4] {
+    let (w, h) = src.dimensions();
+    let max_x = (w.saturating_sub(1)) as f32;
+    let max_y = (h.saturating_sub(1)) as f32;
+    let cx = fx.clamp(0.0, max_x);
+    let cy = fy.clamp(0.0, max_y);
+    let x0 = cx.floor() as u32;
+    let y0 = cy.floor() as u32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = cx - x0 as f32;
+    let ty = cy - y0 as f32;
+    let p00 = src.get_pixel(x0, y0).0;
+    let p10 = src.get_pixel(x1, y0).0;
+    let p01 = src.get_pixel(x0, y1).0;
+    let p11 = src.get_pixel(x1, y1).0;
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+    let ch = |c: usize| -> u8 {
+        (p00[c] as f32 * w00 + p10[c] as f32 * w10 + p01[c] as f32 * w01 + p11[c] as f32 * w11)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [ch(0), ch(1), ch(2), 255]
+}
+
+/// Reprojects `src` into the exact UV coordinate space of the target Rocket League arena dome mesh
+/// so every arena renders with identical proportions, zero stretching, zero vertical seam, and
+/// zero zenith pinching — matching Champions Field (`SkyDome01`) across all 76 arenas.
+pub fn reproject_sky_for_dome_mesh(
+    src: &RgbaImage,
+    mode: SkyMappingMode,
+    proj: SkyDomeProjection,
+    z_ratio: f32,
+    out_w: u32,
+    out_h: u32,
+) -> RgbaImage {
+    let (sw, sh) = src.dimensions();
+    if sw < 2 || sh < 2 || out_w < 2 || out_h < 2 {
+        return src.clone();
+    }
+    let zr = z_ratio.clamp(0.35, 1.40);
+    // Champions Field `SkyDome01` physical height/radius ratio measured directly from CS_P.upk (1152 / 2008.6)
+    const Z_CF: f32 = 0.5735;
+
+    match mode {
+        SkyMappingMode::DomeCap => {
+            if proj == SkyDomeProjection::PlanarDisc {
+                return if sw == out_w && sh == out_h {
+                    src.clone()
+                } else {
+                    imageops::resize(src, out_w, out_h, FilterType::Lanczos3)
+                };
+            }
+            let sw_m1 = (sw - 1) as f32;
+            let sh_m1 = (sh - 1) as f32;
+            let inv_w = 1.0 / out_w as f32;
+            let inv_h = 1.0 / out_h as f32;
+            let mut raw = vec![0u8; (out_w * out_h * 4) as usize];
+            raw.par_chunks_mut((out_w * 4) as usize)
+                .enumerate()
+                .for_each(|(py, row)| {
+                    let v = (py as f32 + 0.5) * inv_h;
+                    let v_hemi = match proj {
+                        SkyDomeProjection::HemisphereEquirect => v,
+                        SkyDomeProjection::FullSphereHalfV | SkyDomeProjection::Tiled2UHalfV => {
+                            if v <= 0.5 {
+                                v * 2.0
+                            } else {
+                                (1.0 - v) * 2.0
+                            }
+                        }
+                        SkyDomeProjection::PlanarDisc => v,
+                    };
+                    let el_mesh = (1.0 - v_hemi).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+                    let (sin_m, cos_m) = el_mesh.sin_cos();
+                    let el_view = (sin_m * zr).atan2(cos_m);
+                    let (sin_v, cos_v) = el_view.sin_cos();
+                    let denom = ((Z_CF * cos_v).powi(2) + sin_v * sin_v).sqrt().max(1e-6);
+                    let r_disc = (Z_CF * cos_v / denom).clamp(0.0, 1.0) * 0.495;
+
+                    for px in 0..out_w as usize {
+                        let u = (px as f32 + 0.5) * inv_w;
+                        let az = match proj {
+                            SkyDomeProjection::Tiled2UHalfV => {
+                                let u_sym = if u <= 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 };
+                                u_sym * std::f32::consts::PI
+                            }
+                            _ => u * std::f32::consts::TAU,
+                        };
+                        let (sin_a, cos_a) = az.sin_cos();
+                        let u_cf = (0.5 + r_disc * cos_a).clamp(0.0, 1.0);
+                        let v_cf = (0.5 + r_disc * sin_a).clamp(0.0, 1.0);
+                        let rgba = sample_rgba_bilinear(src, u_cf * sw_m1, v_cf * sh_m1);
+                        let o = px * 4;
+                        row[o..o + 4].copy_from_slice(&rgba);
+                    }
+                });
+            RgbaImage::from_raw(out_w, out_h, raw).unwrap_or_else(|| src.clone())
+        }
+        SkyMappingMode::Panorama360 => {
+            let cond = condition_sky_dome_image(src);
+            if proj == SkyDomeProjection::HemisphereEquirect {
+                return if cond.width() == out_w && cond.height() == out_h {
+                    cond
+                } else {
+                    imageops::resize(&cond, out_w, out_h, FilterType::Lanczos3)
+                };
+            }
+            let sw_m1 = (cond.width() - 1) as f32;
+            let sh_m1 = (cond.height() - 1) as f32;
+            let inv_w = 1.0 / out_w as f32;
+            let inv_h = 1.0 / out_h as f32;
+            let mut raw = vec![0u8; (out_w * out_h * 4) as usize];
+            raw.par_chunks_mut((out_w * 4) as usize)
+                .enumerate()
+                .for_each(|(py, row)| {
+                    let v = (py as f32 + 0.5) * inv_h;
+                    for px in 0..out_w as usize {
+                        let u = (px as f32 + 0.5) * inv_w;
+                        let (su, sv) = match proj {
+                            SkyDomeProjection::PlanarDisc => {
+                                // Map SkyDome01 planar disc `(u, v)` -> equirectangular `(az, el)`
+                                let dx = (u - 0.5) / 0.495;
+                                let dy = (v - 0.5) / 0.495;
+                                let r = dx.hypot(dy).min(1.0);
+                                let z_h = Z_CF * (1.0 - r * r).max(0.0).sqrt();
+                                let el = z_h.atan2(r);
+                                let az = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+                                (az / std::f32::consts::TAU, 1.0 - el / std::f32::consts::FRAC_PI_2)
+                            }
+                            SkyDomeProjection::FullSphereHalfV => {
+                                let v_h = if v <= 0.5 { v * 2.0 } else { (1.0 - v) * 2.0 };
+                                (u, v_h)
+                            }
+                            SkyDomeProjection::Tiled2UHalfV => {
+                                let v_h = if v <= 0.5 { v * 2.0 } else { (1.0 - v) * 2.0 };
+                                let u_sym = if u <= 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 };
+                                (u_sym, v_h)
+                            }
+                            SkyDomeProjection::HemisphereEquirect => (u, v),
+                        };
+                        let rgba = sample_rgba_bilinear(&cond, su.clamp(0.0, 1.0) * sw_m1, sv.clamp(0.0, 1.0) * sh_m1);
+                        let o = px * 4;
+                        row[o..o + 4].copy_from_slice(&rgba);
+                    }
+                });
+            RgbaImage::from_raw(out_w, out_h, raw).unwrap_or(cond)
+        }
+    }
+}
+
+#[derive(Default)]
+struct SkyProjectionCache {
+    entries: std::sync::Mutex<
+        std::collections::HashMap<(SkyDomeProjection, u16, u32, u32), (u64, std::sync::Arc<RgbaImage>)>,
+    >,
+}
+
+impl SkyProjectionCache {
+    fn get_or_build(
+        &self,
+        src: &RgbaImage,
+        mode: SkyMappingMode,
+        proj: SkyDomeProjection,
+        z_ratio: f32,
+        out_w: u32,
+        out_h: u32,
+    ) -> (u64, std::sync::Arc<RgbaImage>) {
+        // Quantize z_ratio to 0.05 buckets (only ~5 distinct buckets across all 76 arenas)
+        let zr_q = ((z_ratio.clamp(0.35, 1.40) * 20.0).round() as u16).max(7);
+        let key = (proj, zr_q, out_w, out_h);
+        if let Ok(g) = self.entries.lock() {
+            if let Some(hit) = g.get(&key) {
+                return (hit.0, hit.1.clone());
+            }
+        }
+        let img = std::sync::Arc::new(reproject_sky_for_dome_mesh(
+            src,
+            mode,
+            proj,
+            zr_q as f32 / 20.0,
+            out_w,
+            out_h,
+        ));
+        if let Ok(mut g) = self.entries.lock() {
+            if let Some(hit) = g.get(&key) {
+                return (hit.0, hit.1.clone());
+            }
+            let slot = 10u64 + g.len() as u64;
+            g.insert(key, (slot, img.clone()));
+            return (slot, img);
+        }
+        (10, img)
+    }
+}
+
 pub(super) fn is_sky_dome_mesh_name(mesh_name: &str) -> bool {
     let low = mesh_name.to_ascii_lowercase();
     matches!(
@@ -1059,20 +1295,22 @@ pub fn inject_custom_sky_into_arena(
 }
 
 fn prepare_sky_source(sky_img: &RgbaImage, brightness_scale: f32) -> (RgbaImage, u32, u32) {
-    let (sky_w, sky_h) = if sky_img.width() >= 3072 {
+    let (sky_w, sky_h) = if sky_img.width() >= 3072 || sky_img.height() >= 2048 {
         (4096u32, 2048u32)
     } else {
         (2048u32, 1024u32)
     };
-    let working = if sky_img.width() > 4096 || sky_img.height() > 2048 {
-        let nw = sky_img.width().min(4096);
-        let nh = sky_img.height().min(2048);
+    let max_dim = 4096u32;
+    let working = if sky_img.width() > max_dim || sky_img.height() > max_dim {
+        let scale = (max_dim as f64 / sky_img.width().max(sky_img.height()) as f64).min(1.0);
+        let nw = ((sky_img.width() as f64 * scale).round() as u32).max(16);
+        let nh = ((sky_img.height() as f64 * scale).round() as u32).max(16);
         imageops::resize(sky_img, nw, nh, FilterType::Lanczos3)
     } else {
         sky_img.clone()
     };
-    let conditioned = condition_sky_dome_image(&scale_image_brightness(&working, brightness_scale));
-    (conditioned, sky_w, sky_h)
+    let scaled = scale_image_brightness(&working, brightness_scale);
+    (scaled, sky_w, sky_h)
 }
 
 /// Rebuilds a sky dome `StaticMeshComponent`'s serial bytes so UE3 always accepts unlit
@@ -1180,21 +1418,46 @@ pub fn inject_custom_sky_into_arena_with_options(
     hide_clouds: bool,
     match_lighting: bool,
 ) -> Result<(String, Vec<String>), String> {
+    inject_custom_sky_into_arena_with_mapping(
+        cooked_dir,
+        arena_pkg,
+        sky_img,
+        brightness_scale,
+        hide_clouds,
+        match_lighting,
+        SkyMappingMode::DomeCap,
+    )
+}
+
+/// Full-featured arena skybox injector with explicit `SkyMappingMode` (`DomeCap` zero-stretch
+/// matching Champions Field vs. `Panorama360` for 360° equirectangular panoramas).
+pub fn inject_custom_sky_into_arena_with_mapping(
+    cooked_dir: &Path,
+    arena_pkg: &str,
+    sky_img: &RgbaImage,
+    brightness_scale: f32,
+    hide_clouds: bool,
+    match_lighting: bool,
+    mapping_mode: SkyMappingMode,
+) -> Result<(String, Vec<String>), String> {
     ensure_rl_closed_for_write(cooked_dir)?;
     let (bright_sky, sky_w, sky_h) = prepare_sky_source(sky_img, brightness_scale);
     let palette = analyze_sky_lighting_palette(&bright_sky);
     let batch_cache = EncodedTextureBatchCache::default();
+    let proj_cache = SkyProjectionCache::default();
     let res = inject_custom_sky_into_arena_prepared(
         cooked_dir,
         arena_pkg,
         &bright_sky,
         sky_w,
         sky_h,
+        mapping_mode,
         &palette,
         brightness_scale,
         hide_clouds,
         match_lighting,
         &batch_cache,
+        &proj_cache,
         None,
     )?;
     clear_rl_texture_cache();
@@ -1253,11 +1516,13 @@ fn inject_custom_sky_into_arena_prepared(
     bright_sky: &RgbaImage,
     sky_w: u32,
     sky_h: u32,
+    mapping_mode: SkyMappingMode,
     palette: &SkyLightingPalette,
     brightness_scale: f32,
     hide_clouds: bool,
     match_lighting: bool,
     batch_cache: &EncodedTextureBatchCache,
+    proj_cache: &SkyProjectionCache,
     claimed_companions: Option<&std::sync::Mutex<HashSet<String>>>,
 ) -> Result<(String, Vec<String>), String> {
     let target_path = cooked_dir.join(arena_pkg);
@@ -1274,8 +1539,9 @@ fn inject_custom_sky_into_arena_prepared(
     let mut added_imports: Vec<AddedImportSpec> = Vec::new();
     let mut added_names: Vec<String> = Vec::new();
 
-    // 1. Locate real Sky Dome StaticMeshComponents and separate fog/cloud/skybox-filter overlays
-    let mut sky_smcs: Vec<(usize, String, Vec<i32>)> = Vec::new();
+    // 1. Locate real Sky Dome StaticMeshComponents (with Scale3D Z-ratio) and separate overlays
+    // Tuple: (smc_export_idx, sm_name, mat_refs, signed_scale_z, abs_z_to_x_ratio)
+    let mut sky_smcs: Vec<(usize, String, Vec<i32>, f32, f32)> = Vec::new();
     let mut fog_dome_smcs: Vec<usize> = Vec::new();
     let mut duplicate_inner_smcs: Vec<usize> = Vec::new();
     for (idx, exp) in upk.exports.iter().enumerate() {
@@ -1285,6 +1551,8 @@ fn inject_custom_sky_into_arena_prepared(
         let props = find_export_properties(&upk, exp, &upk.file_bytes);
         let mut sm_name = String::new();
         let mut mat_refs = Vec::new();
+        let mut scale_z_signed = 1.0f32;
+        let mut z_ratio = 1.0f32;
         for pr in &props {
             let abs = exp.serial_offset + pr.value_offset;
             if pr.name == "StaticMesh" && pr.size == 4 {
@@ -1308,6 +1576,13 @@ fn inject_custom_sky_into_arena_prepared(
                     if 4 + (k + 1) * 4 <= pr.size {
                         mat_refs.push(read_i32_le(&upk.file_bytes, abs + 4 + k * 4));
                     }
+                }
+            } else if pr.name == "Scale3D" && pr.size == 12 && abs + 12 <= upk.file_bytes.len() {
+                let sx = f32::from_le_bytes(upk.file_bytes[abs..abs + 4].try_into().unwrap());
+                let sz = f32::from_le_bytes(upk.file_bytes[abs + 8..abs + 12].try_into().unwrap());
+                if sx.is_finite() && sz.is_finite() && sx.abs() > 1e-4 {
+                    scale_z_signed = sz;
+                    z_ratio = (sz / sx).abs();
                 }
             }
         }
@@ -1334,21 +1609,21 @@ fn inject_custom_sky_into_arena_prepared(
             if is_overlay {
                 fog_dome_smcs.push(idx);
             } else {
-                sky_smcs.push((idx, sm_name, mat_refs));
+                sky_smcs.push((idx, sm_name, mat_refs, scale_z_signed, z_ratio));
             }
         } else if is_cloud_or_filter_smc(&sm_name, &mat_names_low) {
             fog_dome_smcs.push(idx);
         }
     }
 
-    // On dual-dome arenas (e.g. Neo Tokyo, Tokyo Underpass) that contain BOTH `SkySphere01`
-    // and an inner `SM_SkySphere`, hide the inner `SM_SkySphere` so the equirectangular `SkySphere01`
-    // renders unobstructed.
-    let has_skysphere01 = sky_smcs
+    // Only hide an inner `SM_SkySphere` if an UPPER (`scale_z > 0`) `SkySphere01` exists.
+    // On Neo Tokyo (`NeoTokyo_Standard_P` etc.), `SkySphere01` has `Scale3D.z = -76.8` (lower
+    // underground mirror) while `SM_SkySphere` has `Scale3D.z = +76.8` (the actual visible sky!).
+    let has_upper_skysphere01 = sky_smcs
         .iter()
-        .any(|(_, nm, _)| nm.eq_ignore_ascii_case("skysphere01"));
-    if has_skysphere01 {
-        sky_smcs.retain(|(idx, nm, _)| {
+        .any(|(_, nm, _, sz, _)| nm.eq_ignore_ascii_case("skysphere01") && *sz > 0.0);
+    if has_upper_skysphere01 {
+        sky_smcs.retain(|(idx, nm, _, _, _)| {
             if nm.eq_ignore_ascii_case("sm_skysphere") {
                 duplicate_inner_smcs.push(*idx);
                 false
@@ -1358,12 +1633,23 @@ fn inject_custom_sky_into_arena_prepared(
         });
     }
 
+    // Determine primary upper sky dome projection & Z/XY squash ratio for zero-stretch reprojection
+    let (dome_proj, dome_z_ratio) = sky_smcs
+        .iter()
+        .find(|(_, _, _, sz, _)| *sz > 0.0)
+        .or_else(|| sky_smcs.first())
+        .map(|(_, nm, _, _, zr)| (classify_sky_dome_projection(nm), *zr))
+        .unwrap_or((SkyDomeProjection::HemisphereEquirect, 0.60));
+    let (sky_cache_slot, arena_sky_arc) =
+        proj_cache.get_or_build(bright_sky, mapping_mode, dome_proj, dome_z_ratio, sky_w, sky_h);
+    let arena_sky: &RgbaImage = &arena_sky_arc;
+
     // 2. Path A: Check ONLY Slot 0 on Sky Dome SMCs so maps with an unused Slot 1 MIC (e.g. Farm_HW_P)
     //    properly fall through to Path B instead of patching an inactive material slot.
     let mut direct_tex_hits = 0usize;
     let mut direct_tex_set: HashSet<usize> = HashSet::new();
     let mut direct_mic_set: HashSet<usize> = HashSet::new();
-    for (_, _, mat_refs) in &sky_smcs {
+    for (_, _, mat_refs, _, _) in &sky_smcs {
         if let Some(&mr) = mat_refs.first() {
             if mr > 0 {
                 let midx = (mr - 1) as usize;
@@ -1380,7 +1666,7 @@ fn inject_custom_sky_into_arena_prepared(
 
     for tidx in &direct_tex_set {
         let upgrade_low_res = inspect_texture2d_meta(&upk, *tidx).is_some_and(|(sx, sy, fmt, inline)| {
-            inline && sx < 2048 && sx >= sy && bright_sky.width() >= 2048 && fmt != "PF_A8R8G8B8"
+            inline && sx < 2048 && sx >= sy && arena_sky.width() >= 2048 && fmt != "PF_A8R8G8B8"
         });
         if upgrade_low_res {
             let exp = &upk.exports[*tidx];
@@ -1388,12 +1674,12 @@ fn inject_custom_sky_into_arena_prepared(
             if let Ok((new_ser, _, _)) = build_single_mip_texture2d_serial_cached(
                 &upk,
                 orig_ser,
-                bright_sky,
+                arena_sky,
                 sky_w,
                 sky_h,
                 false,
                 &mut added_names,
-                0,
+                sky_cache_slot,
                 batch_cache,
             ) {
                 replacements.push((*tidx, new_ser));
@@ -1401,7 +1687,15 @@ fn inject_custom_sky_into_arena_prepared(
                 continue;
             }
         }
-        if patch_single_inline_mip_in_place_cached(&upk, *tidx, &mut mod_bytes, bright_sky, Some((0, batch_cache))).is_ok() {
+        if patch_single_inline_mip_in_place_cached(
+            &upk,
+            *tidx,
+            &mut mod_bytes,
+            arena_sky,
+            Some((sky_cache_slot, batch_cache)),
+        )
+        .is_ok()
+        {
             direct_tex_hits += 1;
         }
     }
@@ -1445,7 +1739,7 @@ fn inject_custom_sky_into_arena_prepared(
                         let healed_ser = build_emissive_sky_mic_serial(&upk, &mut added_names, tex1, emissive_mat_imp);
                         replacements.push((*midx, healed_ser));
                         let healed_mic_exp1 = (*midx + 1) as i32;
-                        for &(smc_idx, _, _) in &sky_smcs {
+                        for &(smc_idx, _, _, _, _) in &sky_smcs {
                             let smc_exp = &upk.exports[smc_idx];
                             let orig_ser =
                                 &upk.file_bytes[smc_exp.serial_offset..smc_exp.serial_offset + smc_exp.serial_size];
@@ -1548,12 +1842,12 @@ fn inject_custom_sky_into_arena_prepared(
         let (sky_tex_ser, _, _) = build_single_mip_texture2d_serial_cached(
             &upk,
             tex_orig_ser,
-            bright_sky,
+            arena_sky,
             sky_w,
             sky_h,
             false,
             &mut added_names,
-            0,
+            sky_cache_slot,
             batch_cache,
         )?;
         added_exports.push(AddedExportSpec {
@@ -1579,7 +1873,7 @@ fn inject_custom_sky_into_arena_prepared(
 
         // Rebind every sky dome StaticMeshComponent to Sky_MIC, disable static lighting flags,
         // and clear baked LODData so UE3 never rejects EmissiveTexturedMaterial.
-        for &(smc_idx, _, _) in &sky_smcs {
+        for &(smc_idx, _, _, _, _) in &sky_smcs {
             let exp = &upk.exports[smc_idx];
             let orig_ser = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
             if let Some(smc_ser) =
@@ -1750,6 +2044,34 @@ pub fn inject_custom_sky_batch_with_options<F>(
     brightness_scale: f32,
     hide_clouds: bool,
     match_lighting: bool,
+    on_progress: F,
+) -> Result<(Vec<(String, String)>, Vec<(String, String)>, Vec<String>), String>
+where
+    F: FnMut(usize, usize, &str),
+{
+    inject_custom_sky_batch_with_mapping(
+        cooked_dir,
+        arenas,
+        sky_img,
+        brightness_scale,
+        hide_clouds,
+        match_lighting,
+        SkyMappingMode::DomeCap,
+        on_progress,
+    )
+}
+
+/// Batch-applies `sky_img` with explicit `match_lighting` and `SkyMappingMode`,
+/// caching each dome projection profile's reprojection & DXT1 encode across all arenas.
+#[allow(clippy::too_many_arguments)]
+pub fn inject_custom_sky_batch_with_mapping<F>(
+    cooked_dir: &Path,
+    arenas: &[(String, String)],
+    sky_img: &RgbaImage,
+    brightness_scale: f32,
+    hide_clouds: bool,
+    match_lighting: bool,
+    mapping_mode: SkyMappingMode,
     mut on_progress: F,
 ) -> Result<(Vec<(String, String)>, Vec<(String, String)>, Vec<String>), String>
 where
@@ -1759,14 +2081,7 @@ where
     let (bright_sky, sky_w, sky_h) = prepare_sky_source(sky_img, brightness_scale);
     let palette = analyze_sky_lighting_palette(&bright_sky);
     let batch_cache = EncodedTextureBatchCache::default();
-    let _ = batch_cache.get_or_encode_chain(
-        0,
-        &batch_cache.get_or_resize(0, &bright_sky, sky_w, sky_h).1,
-        sky_w,
-        sky_h,
-        "PF_DXT1",
-        true,
-    );
+    let proj_cache = SkyProjectionCache::default();
 
     // Deduplicate target arena list case-insensitively before parallel dispatch to prevent same-file races
     let mut seen_arena_pkgs: HashSet<String> = HashSet::with_capacity(arenas.len());
@@ -1788,6 +2103,7 @@ where
         let bright_ref = &bright_sky;
         let pal_ref = &palette;
         let cache_ref = &batch_cache;
+        let pcache_ref = &proj_cache;
         let comp_mtx = &claimed_companions;
         let arenas_ref = &deduped_arenas;
 
@@ -1802,11 +2118,13 @@ where
                         bright_ref,
                         sky_w,
                         sky_h,
+                        mapping_mode,
                         pal_ref,
                         brightness_scale,
                         hide_clouds,
                         match_lighting,
                         cache_ref,
+                        pcache_ref,
                         Some(comp_mtx),
                     ) {
                         Ok((_, mod_pkgs)) => Ok((title.clone(), pkg.clone(), mod_pkgs)),
@@ -2292,6 +2610,52 @@ mod tests {
                 assert!(max_ch >= 245, "{preset} tint {tint:?} must remain bright");
             }
         }
+    }
+
+    #[test]
+    fn reproject_sky_for_dome_mesh_matches_champions_field_without_seam_or_pinch() {
+        // Create an asymmetric gradient + bright center dot so any seam or zenith mismatch shows up immediately
+        let mut src = RgbaImage::new(256, 256);
+        for y in 0..256u32 {
+            for x in 0..256u32 {
+                let dx = (x as f32 - 128.0).abs();
+                let dy = (y as f32 - 128.0).abs();
+                if dx < 8.0 && dy < 8.0 {
+                    src.put_pixel(x, y, Rgba([250, 240, 220, 255]));
+                } else {
+                    src.put_pixel(x, y, Rgba([x as u8, y as u8, 120, 255]));
+                }
+            }
+        }
+
+        // HemisphereEquirect (SkySphere01 / SM_SkySphere / CHN_SkySphere_SM)
+        let hemi = reproject_sky_for_dome_mesh(&src, SkyMappingMode::DomeCap, SkyDomeProjection::HemisphereEquirect, 0.60, 256, 128);
+        // Zenith row y=0 must converge cleanly to center dot (~250,240,220) across ALL columns
+        for x in [0u32, 64, 128, 192, 255] {
+            let p = hemi.get_pixel(x, 0).0;
+            assert!(p[0] > 230 && p[1] > 220, "Zenith pixel at x={x} should match image center, got {p:?}");
+        }
+        // Horizontal seam x=0 vs x=255 must be continuous
+        for y in [10u32, 64, 120] {
+            let l = hemi.get_pixel(0, y).0;
+            let r = hemi.get_pixel(255, y).0;
+            assert!((l[0] as i32 - r[0] as i32).abs() <= 6, "Horizontal seam mismatch at y={y}: {l:?} vs {r:?}");
+            assert!((l[1] as i32 - r[1] as i32).abs() <= 6, "Horizontal seam mismatch at y={y}: {l:?} vs {r:?}");
+        }
+
+        // FullSphereHalfV (SkySphere_UXFix / NewSkyDome_02) must be symmetric across equator v=0.5
+        let full = reproject_sky_for_dome_mesh(&src, SkyMappingMode::DomeCap, SkyDomeProjection::FullSphereHalfV, 1.0, 128, 128);
+        for x in [16u32, 48, 96] {
+            let top = full.get_pixel(x, 20).0;
+            let bot = full.get_pixel(x, 107).0;
+            assert!((top[0] as i32 - bot[0] as i32).abs() <= 4, "Half-V mirror mismatch at x={x}: {top:?} vs {bot:?}");
+        }
+
+        // Tiled2UHalfV (SkySphere) must be seamless at u=0, u=0.5, and u=1.0
+        let tiled = reproject_sky_for_dome_mesh(&src, SkyMappingMode::DomeCap, SkyDomeProjection::Tiled2UHalfV, 1.0, 128, 128);
+        let l = tiled.get_pixel(0, 40).0;
+        let r = tiled.get_pixel(127, 40).0;
+        assert!((l[0] as i32 - r[0] as i32).abs() <= 6, "Tiled2U seam mismatch: {l:?} vs {r:?}");
     }
 }
 

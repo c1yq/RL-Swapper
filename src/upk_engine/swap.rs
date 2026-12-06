@@ -1564,20 +1564,6 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         }
     }
 
-    if let Some(tagame_dir) = cooked_dir.parent() {
-        let splash_live = tagame_dir.join("Splash").join("PCConsole").join("Splash.bmp");
-        let splash_bak = bak_path_for(&splash_live);
-        if splash_bak.is_file() {
-            rep.total_bak_files += 1;
-            rep.bak_filenames.push("Splash.bmp".to_string());
-            let vpath = vault_backup_path(&splash_live);
-            if !vpath.exists() {
-                rep.missing_vault_backups.push("Splash.bmp".to_string());
-            }
-            bak_check_items.push(("Splash.bmp".to_string(), splash_bak, splash_live));
-        }
-    }
-
     if !bak_check_items.is_empty() {
         let checked: Vec<(Option<(String, String)>, Option<String>)> = bak_check_items
             .into_par_iter()
@@ -1665,25 +1651,10 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
 
     sum.cleaned_temp_files += cleanup_orphan_temp_files(cooked_dir);
     sum.cleaned_temp_files += cleanup_orphan_temp_files(&vault_dir_for_cooked(cooked_dir));
-    if let Some(tagame_dir) = cooked_dir.parent() {
-        let splash_dir = tagame_dir.join("Splash").join("PCConsole");
-        if splash_dir.is_dir() {
-            sum.cleaned_temp_files += cleanup_orphan_temp_files(&splash_dir);
-        }
-    }
 
     let rep = inspect_cooked_health(cooked_dir);
 
-    let resolve_live_path = |pkg: &str| -> PathBuf {
-        if pkg.eq_ignore_ascii_case("Splash.bmp") {
-            cooked_dir
-                .parent()
-                .map(|t| t.join("Splash").join("PCConsole").join("Splash.bmp"))
-                .unwrap_or_else(|| cooked_dir.join(pkg))
-        } else {
-            cooked_dir.join(pkg)
-        }
-    };
+    let resolve_live_path = |pkg: &str| -> PathBuf { cooked_dir.join(pkg) };
 
     // 1. Heal contaminated `.bak` files from clean Pristine Vault copies (or repair avatar border `.bak`)
     for (pkg, _reason) in &rep.contaminated_backups {
@@ -1713,7 +1684,7 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
         }
     }
 
-    // 2. Sync validated, uncontaminated `.bak` files (including Splash.bmp) into Pristine Vault
+    // 2. Sync validated, uncontaminated `.bak` files into Pristine Vault
     for pkg in &rep.missing_vault_backups {
         let live_p = resolve_live_path(pkg);
         let bak = bak_path_for(&live_p);
@@ -2226,13 +2197,9 @@ fn shell_open_launch_uri(uri: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds fast-boot UE3 flags for Rocket League (`-nomovie`, optional `-nosplash` when Splash.bmp is vanilla,
-/// and optional `-noeac`).
-pub fn build_fast_launch_args(cooked_dir: &Path, steam_no_eac: bool) -> Vec<&'static str> {
-    let mut args = vec!["-nomovie"];
-    if !crate::studio_builders::is_splash_swapped(cooked_dir) {
-        args.push("-nosplash");
-    }
+/// Builds fast-boot UE3 flags for Rocket League (`-nomovie`, `-nosplash`, and optional `-noeac`).
+pub fn build_fast_launch_args(_cooked_dir: &Path, steam_no_eac: bool) -> Vec<&'static str> {
+    let mut args = vec!["-nomovie", "-nosplash"];
     if steam_no_eac {
         args.push("-noeac");
     }
@@ -2307,47 +2274,37 @@ mod health_tests {
     use super::*;
 
     #[test]
-    fn inspect_cooked_health_detects_upk_bnk_bin_and_splash_backups() {
+    fn inspect_cooked_health_detects_upk_bnk_and_bin_backups() {
         let root = std::env::temp_dir().join("rl_test_health_all_baks");
         let _ = fs::remove_dir_all(&root);
         let cooked = root.join("TAGame").join("CookedPCConsole");
-        let splash = root.join("TAGame").join("Splash").join("PCConsole");
         fs::create_dir_all(&cooked).unwrap();
-        fs::create_dir_all(&splash).unwrap();
 
         fs::write(cooked.join("Boost_Alpha_SF.upk.bak"), b"upk").unwrap();
         fs::write(cooked.join("VO_ScoreGoal.bnk.bak"), b"bnk").unwrap();
         fs::write(cooked.join("Coalesced_INT.bin.bak"), b"bin").unwrap();
-        fs::write(splash.join("Splash.bmp.bak"), b"bmp").unwrap();
 
         let rep = inspect_cooked_health(&cooked);
-        assert_eq!(rep.total_bak_files, 4);
+        assert_eq!(rep.total_bak_files, 3);
         assert!(rep.bak_filenames.iter().any(|s| s == "Boost_Alpha_SF.upk"));
         assert!(rep.bak_filenames.iter().any(|s| s == "VO_ScoreGoal.bnk"));
         assert!(rep.bak_filenames.iter().any(|s| s == "Coalesced_INT.bin"));
-        assert!(rep.bak_filenames.iter().any(|s| s == "Splash.bmp"));
 
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn build_fast_launch_args_respects_custom_splash_and_noeac() {
+    fn build_fast_launch_args_includes_nosplash_and_optional_noeac() {
         let root = std::env::temp_dir().join("rl_test_fast_launch_args");
         let _ = fs::remove_dir_all(&root);
         let cooked = root.join("TAGame").join("CookedPCConsole");
-        let splash = root.join("TAGame").join("Splash").join("PCConsole");
         fs::create_dir_all(&cooked).unwrap();
-        fs::create_dir_all(&splash).unwrap();
 
         assert_eq!(build_fast_launch_args(&cooked, false), vec!["-nomovie", "-nosplash"]);
         assert_eq!(build_fast_launch_args(&cooked, true), vec!["-nomovie", "-nosplash", "-noeac"]);
-
-        fs::write(splash.join("Splash.bmp.bak"), b"orig").unwrap();
-        assert_eq!(build_fast_launch_args(&cooked, false), vec!["-nomovie"]);
-        assert_eq!(build_fast_launch_args(&cooked, true), vec!["-nomovie", "-noeac"]);
         assert_eq!(
             build_steam_launch_uri(&cooked, true),
-            "steam://rungameid/252950//-nomovie%20-noeac"
+            "steam://rungameid/252950//-nomovie%20-nosplash%20-noeac"
         );
 
         let _ = fs::remove_dir_all(&root);

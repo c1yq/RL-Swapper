@@ -8,6 +8,7 @@ impl RLSwapperGui {
             let preset_nm = SKY_PRESETS.get(self.sky_preset_idx).copied().unwrap_or(SKY_PRESETS[0]);
             self.sky_custom_img = Some(generate_procedural_sky(preset_nm, 2048, 1024));
             self.sky_label = preset_nm.into();
+            self.sky_mapping_mode = SkyMappingMode::Panorama360;
             self.sky_preview_dirty = true;
         }
         if self.sky_arenas.is_empty() && self.cooked_dir_exists {
@@ -110,6 +111,7 @@ impl RLSwapperGui {
                         self.sky_preset_idx = i;
                         self.sky_custom_img = Some(generate_procedural_sky(p, 2048, 1024));
                         self.sky_label = p.into();
+                        self.sky_mapping_mode = SkyMappingMode::Panorama360;
                         self.sky_preview_dirty = true;
                     }
                 }
@@ -126,6 +128,7 @@ impl RLSwapperGui {
                                 self.saved_skies_at = None;
                                 self.sky_custom_img = Some(rgba);
                                 self.sky_label = lbl;
+                                self.sky_mapping_mode = SkyMappingMode::DomeCap;
                                 self.sky_preview_dirty = true;
                                 self.status_is_error = false;
                             }
@@ -156,6 +159,7 @@ impl RLSwapperGui {
                         if let Ok(im) = image::open(&p) {
                             self.sky_custom_img = Some(im.to_rgba8());
                             self.sky_label = nm;
+                            self.sky_mapping_mode = SkyMappingMode::DomeCap;
                             self.sky_preview_dirty = true;
                         }
                     }
@@ -187,6 +191,16 @@ impl RLSwapperGui {
                                 .changed()
                             {
                                 self.sky_preview_dirty = true;
+                            }
+                        });
+                        wui.add_space(4.0);
+                        wui.horizontal_wrapped(|mh| {
+                            mh.label(RichText::new("Projection").font(FontId::monospace(10.2)).color(TEXT_SECONDARY));
+                            if segmented_btn(mh, self.sky_mapping_mode == SkyMappingMode::DomeCap, "Zero-Stretch Dome") {
+                                self.sky_mapping_mode = SkyMappingMode::DomeCap;
+                            }
+                            if segmented_btn(mh, self.sky_mapping_mode == SkyMappingMode::Panorama360, "360° Panorama") {
+                                self.sky_mapping_mode = SkyMappingMode::Panorama360;
                             }
                         });
                         wui.add_space(4.0);
@@ -276,6 +290,7 @@ impl RLSwapperGui {
                 let bright = self.sky_brightness;
                 let hide = self.sky_hide_clouds;
                 let match_light = self.sky_match_lighting;
+                let mapping = self.sky_mapping_mode;
                 let sky_owned_comp = sky_lighting_companion_pkg(&pkg).and_then(|comp| {
                     self.state
                         .active_swaps
@@ -284,7 +299,7 @@ impl RLSwapperGui {
                         .map(|r| r.target_pkg.clone())
                 });
                 self.spawn_op_with_repaint(move |tx| {
-                    match inject_custom_sky_into_arena_with_options(&cdir, &pkg, &img, bright, hide, match_light) {
+                    match inject_custom_sky_into_arena_with_mapping(&cdir, &pkg, &img, bright, hide, match_light, mapping) {
                         Ok((msg, mod_pkgs)) => {
                             // Push companion lighting UPKs BEFORE primary skybox UPK so primary sits on top
                             // of swap_history and Undo restores both skybox + companion lighting together.
@@ -327,6 +342,7 @@ impl RLSwapperGui {
                                     brightness: bright,
                                     hide_clouds: hide,
                                     match_lighting: match_light,
+                                    mapping_mode: mapping,
                                 });
                             }
                             let _ = tx.send(WorkerEvent::OperationDone {
@@ -360,6 +376,7 @@ impl RLSwapperGui {
                 let bright = self.sky_brightness;
                 let hide = self.sky_hide_clouds;
                 let match_light = self.sky_match_lighting;
+                let mapping = self.sky_mapping_mode;
                 let sky_owned_comps: HashMap<String, String> = self
                     .state
                     .active_swaps
@@ -368,7 +385,7 @@ impl RLSwapperGui {
                     .map(|(k, r)| (k.clone(), r.target_pkg.clone()))
                     .collect();
                 self.spawn_op_with_repaint(move |tx| {
-                    match inject_custom_sky_batch_with_options(&cdir, &arenas, &img, bright, hide, match_light, |_, _, _| {}) {
+                    match inject_custom_sky_batch_with_mapping(&cdir, &arenas, &img, bright, hide, match_light, mapping, |_, _, _| {}) {
                         Ok((succ, companions, skips)) => {
                             let mut recs: Vec<ActiveSwapRecord> = Vec::with_capacity(companions.len() + succ.len());
                             for (title, pkg) in &companions {
@@ -401,6 +418,7 @@ impl RLSwapperGui {
                                         brightness: bright,
                                         hide_clouds: hide,
                                         match_lighting: match_light,
+                                        mapping_mode: mapping,
                                     });
                                 }
                             }

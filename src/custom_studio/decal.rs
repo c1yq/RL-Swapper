@@ -1402,7 +1402,11 @@ pub fn inject_alphaconsole_decal_with_options(
 
     if let Some(ref ch_img) = pack.chassis_diffuse_img.clone().or_else(|| {
         if cover_glass {
-            pack.skin_img.clone().or_else(|| pack.diffuse_base_img.clone())
+            if is_legacy_diff_skin {
+                pack.diffuse_base_img.clone().or_else(|| pack.skin_img.clone())
+            } else {
+                pack.skin_img.clone().or_else(|| pack.diffuse_base_img.clone())
+            }
         } else {
             None
         }

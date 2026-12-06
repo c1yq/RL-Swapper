@@ -360,8 +360,8 @@ fn is_under_temp_dir(p: &Path) -> bool {
 }
 
 /// Normalizes a game file's parent into a per-installation root key so `CookedPCConsole\*.upk`
-/// and `Splash\PCConsole\Splash.bmp` from the same Rocket League installation share one vault scope,
-/// while separate Steam / Epic installs stay strictly isolated.
+/// from the same Rocket League installation share one vault scope, while separate Steam / Epic
+/// installs stay strictly isolated.
 fn install_root_key_for_file(file_path: &Path) -> Option<String> {
     let parent = file_path.parent()?;
     if parent.as_os_str().is_empty() {
@@ -375,20 +375,6 @@ fn install_root_key_for_file(file_path: &Path) -> Option<String> {
         if let Some(tagame) = parent.parent() {
             if !tagame.as_os_str().is_empty() {
                 return Some(normalize_path_key(tagame));
-            }
-        }
-    } else if parent_name.eq_ignore_ascii_case("PCConsole") {
-        if let Some(splash) = parent.parent() {
-            if splash
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("Splash"))
-            {
-                if let Some(tagame) = splash.parent() {
-                    if !tagame.as_os_str().is_empty() {
-                        return Some(normalize_path_key(tagame));
-                    }
-                }
             }
         }
     }
@@ -1172,15 +1158,38 @@ pub fn pristine_source_path_for_swap(target_path: &Path) -> Result<PathBuf, Stri
 }
 
 /// Non-failing variant for read-only previews, icon/mesh extraction, and donor reads:
-/// checks clean `.bak` -> clean `Pristine Vault` -> live file.
+/// checks clean `.bak` -> clean `Pristine Vault` (unless the unmodded live file was updated
+/// by a newer Rocket League patch) -> clean live file -> fallback `.bak`/vault/live.
 pub fn pristine_source_path_or_live(target_path: &Path) -> PathBuf {
     let bak = bak_path_for(target_path);
     let vpath = vault_backup_path(target_path);
     if bak.is_file() && detect_file_contamination(&bak, Some(target_path)).is_none() {
         return bak;
     }
+    let live_clean = target_path.is_file() && detect_file_contamination(target_path, Some(target_path)).is_none();
     if vpath.is_file() && detect_file_contamination(&vpath, Some(target_path)).is_none() {
+        let live_is_clean_newer_vanilla = if live_clean {
+            let is_actively_modded_in_manifest = get_manifest_record(target_path)
+                .and_then(|r| r.modded_sha256)
+                .is_some();
+            if !is_actively_modded_in_manifest {
+                match (sha256_file_meta(target_path), sha256_file_meta(&vpath)) {
+                    (Ok((lh, _, _)), Ok((vh, _, _))) => lh != vh,
+                    _ => false,
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if live_is_clean_newer_vanilla {
+            return target_path.to_path_buf();
+        }
         return vpath;
+    }
+    if live_clean {
+        return target_path.to_path_buf();
     }
     if bak.is_file() {
         return bak;
@@ -1773,6 +1782,12 @@ mod backup_system_tests {
             fs::read(&src).unwrap(),
             v2,
             "pristine_source_path_for_swap must use newer post-update vanilla v2, not stale vault v1"
+        );
+        let src_or_live = pristine_source_path_or_live(&target);
+        assert_eq!(
+            fs::read(&src_or_live).unwrap(),
+            v2,
+            "pristine_source_path_or_live must also use newer post-update vanilla v2, not stale vault v1"
         );
         commit_swapped_bytes(&target, mod1).unwrap();
         assert_eq!(fs::read(bak_path_for(&target)).unwrap(), v2);

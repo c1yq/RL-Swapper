@@ -1882,7 +1882,11 @@ pub fn scan_gameplay_sfx_catalog(cooked_dir: &Path) -> Vec<GameplaySfxEntry> {
             let vault = vault_backup_path(&live_path);
             let pristine_path = if bak.is_file() {
                 Some(bak)
-            } else if vault.is_file() {
+            } else if vault.is_file()
+                && crate::upk_engine::get_manifest_record(&live_path)
+                    .and_then(|r| r.modded_sha256)
+                    .is_some()
+            {
                 Some(vault)
             } else {
                 None

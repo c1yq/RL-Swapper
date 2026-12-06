@@ -29,6 +29,7 @@ pub struct ReplaySummary {
     pub team1_score: i32,
     pub team_size: i32,
     pub total_seconds: f32,
+    pub record_fps: f32,
     pub player_name: String,
     pub goals: Vec<ReplayGoal>,
     pub crc_valid: bool,
@@ -37,7 +38,9 @@ pub struct ReplaySummary {
 /// Discovers Epic (`DemosEpic`) and Steam (`Demos`) Rocket League replay directories.
 pub fn discover_replay_dirs() -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
-    let Some(docs) = dirs::document_dir() else {
+    let Some(docs) = dirs::document_dir()
+        .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Documents")))
+    else {
         return out;
     };
     let ta = docs.join("My Games").join("Rocket League").join("TAGame");
@@ -234,6 +237,7 @@ struct HeaderParseOut {
     team1_score: i32,
     team_size: i32,
     total_seconds: f32,
+    record_fps: f32,
     player_name: String,
     goals: Vec<ReplayGoal>,
     replay_name_span: Option<(usize, usize)>,
@@ -290,8 +294,12 @@ fn parse_property_map(buf: &[u8], off: &mut usize, top_level: bool, out: &mut He
                 let bits = read_u32_le(buf, *off);
                 *off += 4;
                 let val = f32::from_bits(bits);
-                if top_level && prop_name == "TotalSecondsPlayed" {
-                    out.total_seconds = val;
+                if top_level {
+                    match prop_name.as_str() {
+                        "TotalSecondsPlayed" => out.total_seconds = val,
+                        "RecordFPS" if val.is_finite() && val > 1.0 => out.record_fps = val,
+                        _ => {}
+                    }
                 }
             }
             "QWordProperty" => {
@@ -447,6 +455,7 @@ pub fn parse_replay_header_bytes(
         team1_score: parsed.team1_score,
         team_size: parsed.team_size,
         total_seconds: parsed.total_seconds,
+        record_fps: if parsed.record_fps > 1.0 { parsed.record_fps } else { 30.0 },
         player_name: parsed.player_name,
         goals: parsed.goals,
         crc_valid,

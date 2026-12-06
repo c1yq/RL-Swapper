@@ -354,10 +354,20 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
     let orig = crate::graphics_ini::read_ini_text_lossy(&ini)?;
     let patched = patch_input_ini_text(&orig, cfg);
     let bak = ta_input_bak_path(&ini);
+    let created_bak = !bak.is_file();
     backup_input_ini_if_needed(&ini, &bak)?;
-    set_readonly_flag(&ini, false)?;
-    crate::upk_engine::atomic_write_bytes(&ini, patched.as_bytes())
-        .map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
+    let write_res: Result<(), String> = (|| {
+        set_readonly_flag(&ini, false)?;
+        crate::upk_engine::atomic_write_bytes(&ini, patched.as_bytes())
+            .map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        if created_bak {
+            let _ = fs::remove_file(&bak);
+        }
+        return Err(e);
+    }
     if lock_readonly {
         set_readonly_flag(&ini, true)?;
     }
@@ -404,12 +414,22 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let bak = ta_input_bak_path(&ini);
+    let created_bak = !bak.is_file();
     backup_input_ini_if_needed(&ini, &bak)?;
-    if ini.is_file() {
-        set_readonly_flag(&ini, false)?;
+    let write_res: Result<(), String> = (|| {
+        if ini.is_file() {
+            set_readonly_flag(&ini, false)?;
+        }
+        crate::upk_engine::atomic_write_bytes(&ini, txt.as_bytes())
+            .map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        if created_bak {
+            let _ = fs::remove_file(&bak);
+        }
+        return Err(e);
     }
-    crate::upk_engine::atomic_write_bytes(&ini, txt.as_bytes())
-        .map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
     if lock_readonly {
         set_readonly_flag(&ini, true)?;
     }

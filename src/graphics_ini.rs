@@ -850,12 +850,22 @@ pub fn apply_graphics_ini_settings(
     };
     let overrides = cfg.to_kv_overrides();
     let patched = patch_system_settings_ini_text(&existing, &overrides);
+    let created_bak = !bak.is_file();
     backup_ini_if_needed(&ini_path, &bak)?;
-    if ini_path.is_file() {
-        set_readonly(&ini_path, false)?;
+    let write_res: Result<(), String> = (|| {
+        if ini_path.is_file() {
+            set_readonly(&ini_path, false)?;
+        }
+        crate::upk_engine::atomic_write_bytes(&ini_path, patched.as_bytes())
+            .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        if created_bak {
+            let _ = fs::remove_file(&bak);
+        }
+        return Err(e);
     }
-    crate::upk_engine::atomic_write_bytes(&ini_path, patched.as_bytes())
-        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"))?;
     if lock_readonly {
         set_readonly(&ini_path, true)?;
     }
@@ -885,7 +895,7 @@ pub fn import_custom_graphics_ini(
     let mut final_txt = incoming;
     if keep_res && ini_path.is_file() {
         if let Ok(cur_txt) = read_ini_text_lossy(&ini_path) {
-            let cur_txt = cur_txt.as_str();
+            let cur_txt = cur_txt.trim_start_matches('\u{feff}');
             let mut keep_pairs = Vec::new();
             let mut in_sec = false;
             for line in cur_txt.lines() {
@@ -897,7 +907,16 @@ pub fn import_custom_graphics_ini(
                 if in_sec && !t.starts_with(';') && !t.starts_with('#') {
                     if let Some((k, v)) = t.split_once('=') {
                         let lk = k.trim().to_ascii_lowercase();
-                        if matches!(lk.as_str(), "resx" | "resy" | "fullscreen" | "borderless" | "customfps") {
+                        if matches!(
+                            lk.as_str(),
+                            "resx"
+                                | "resy"
+                                | "fullscreen"
+                                | "borderless"
+                                | "customfps"
+                                | "bsmoothframerate"
+                                | "maxsmoothedframerate"
+                        ) {
                             keep_pairs.push((k.trim().to_string(), v.trim().to_string()));
                         }
                     }
@@ -909,12 +928,22 @@ pub fn import_custom_graphics_ini(
         }
     }
     let bak = ta_system_settings_bak_path(&ini_path);
+    let created_bak = !bak.is_file();
     backup_ini_if_needed(&ini_path, &bak)?;
-    if ini_path.is_file() {
-        set_readonly(&ini_path, false)?;
+    let write_res: Result<(), String> = (|| {
+        if ini_path.is_file() {
+            set_readonly(&ini_path, false)?;
+        }
+        crate::upk_engine::atomic_write_bytes(&ini_path, final_txt.as_bytes())
+            .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        if created_bak {
+            let _ = fs::remove_file(&bak);
+        }
+        return Err(e);
     }
-    crate::upk_engine::atomic_write_bytes(&ini_path, final_txt.as_bytes())
-        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"))?;
     if lock_readonly {
         set_readonly(&ini_path, true)?;
     }

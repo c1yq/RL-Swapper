@@ -341,8 +341,9 @@ impl RLSwapperGui {
                                     .max_height(gh)
                                     .show(wui, |sui| {
                                         sui.set_min_width(sui.available_width());
+                                        let fps = if r.record_fps > 1.0 { r.record_fps } else { 30.0 };
                                         for (gi, g) in r.goals.iter().enumerate() {
-                                            let sec = (g.frame as f32 / 30.0).max(0.0);
+                                            let sec = (g.frame as f32 / fps).max(0.0);
                                             let t_col = if g.team == 0 { MINT } else { CORAL };
                                             sui.horizontal(|hui| {
                                                 status_badge(hui, if g.team == 0 { "BLUE" } else { "ORNG" }, t_col, true);

@@ -43,13 +43,12 @@ pub(crate) enum CropTarget {
     Banner,
     Flag,
     LoadingScreen,
-    Splash,
 }
 
 impl CropTarget {
     pub(crate) fn aspect(self) -> f32 {
         match self {
-            Self::Pfp | Self::Splash => 1.0,
+            Self::Pfp => 1.0,
             Self::Flag => 1464.0 / 1024.0,
             Self::Banner => 4.2,
             Self::LoadingScreen => 16.0 / 9.0,
@@ -65,7 +64,6 @@ impl CropTarget {
             Self::Flag => (1464, 1024),
             Self::Banner => (840, 200),
             Self::LoadingScreen => (2048, 1152),
-            Self::Splash => (512, 512),
         }
     }
 }
@@ -263,6 +261,8 @@ pub(crate) struct ActiveCustomSkyRef {
     pub hide_clouds: bool,
     #[serde(default = "default_true_bool")]
     pub match_lighting: bool,
+    #[serde(default)]
+    pub mapping_mode: SkyMappingMode,
 }
 
 fn default_one_f32() -> f32 {
@@ -326,8 +326,6 @@ pub(crate) struct ActiveStudioState {
     #[serde(default)]
     pub loading: Option<ActiveCustomLoadingRef>,
     #[serde(default)]
-    pub splash_file: Option<String>,
-    #[serde(default)]
     pub sky: Option<ActiveCustomSkyRef>,
     #[serde(default)]
     pub custom_audio: Vec<ActiveCustomAudioEntry>,
@@ -335,7 +333,7 @@ pub(crate) struct ActiveStudioState {
     pub text_edits: Option<ActiveTextEditsRef>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AppPersistentState {
     pub cooked_dir: String,
     #[serde(default)]
@@ -360,6 +358,29 @@ pub(crate) struct AppPersistentState {
     pub last_slot_idx: usize,
     #[serde(default)]
     pub installed_workshop_extras: Vec<String>,
+    #[serde(default = "default_true_bool")]
+    pub ui_sounds_enabled: bool,
+}
+
+impl Default for AppPersistentState {
+    fn default() -> Self {
+        Self {
+            cooked_dir: String::new(),
+            rl_exe_mtime: 0,
+            rl_exe_size: 0,
+            active_swaps: HashMap::new(),
+            swap_history: Vec::new(),
+            active_studio: ActiveStudioState::default(),
+            favorite_pkgs: HashSet::new(),
+            active_preset_name: None,
+            steam_no_eac: false,
+            skipped_update_tag: None,
+            active_graphics_preset: None,
+            last_slot_idx: 0,
+            installed_workshop_extras: Vec::new(),
+            ui_sounds_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -440,6 +461,8 @@ pub(crate) struct PresetCustomSky {
     pub hide_clouds: bool,
     #[serde(default = "default_true_bool")]
     pub match_lighting: bool,
+    #[serde(default)]
+    pub mapping_mode: SkyMappingMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,8 +513,6 @@ pub(crate) struct LoadoutPreset {
     #[serde(default)]
     pub custom_loading: Option<PresetCustomLoading>,
     #[serde(default)]
-    pub custom_splash_png_b64: Option<String>,
-    #[serde(default)]
     pub custom_sky: Option<PresetCustomSky>,
     #[serde(default)]
     pub custom_audio: Vec<PresetCustomAudioClip>,
@@ -509,7 +530,6 @@ pub(crate) struct StudioStateDelta {
     pub(crate) workshop_map_id: Option<String>,
     pub(crate) flag: Option<ActiveCustomFlagRef>,
     pub(crate) loading: Option<ActiveCustomLoadingRef>,
-    pub(crate) splash_file: Option<String>,
     pub(crate) sky: Option<ActiveCustomSkyRef>,
     pub(crate) custom_audio_add: Vec<ActiveCustomAudioEntry>,
     pub(crate) custom_audio_remove: Vec<(String, Vec<u32>)>,
@@ -1027,11 +1047,6 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
     } else {
         remove_if("loading.png", true);
     }
-    if let Some(ref b64) = pr.custom_splash_png_b64 {
-        write_b64_png_to_path(b64, &dir.join("splash.png"));
-    } else {
-        remove_if("splash.png", true);
-    }
     if let Some(ref sk) = pr.custom_sky {
         write_b64_png_to_path(&sk.image_png_b64, &dir.join("sky.png"));
     } else {
@@ -1112,11 +1127,6 @@ pub(crate) fn load_preset_from_folder(dir: &Path) -> Option<LoadoutPreset> {
     if let Some(ref mut ld) = pr.custom_loading {
         if let Some(b64) = read_path_to_b64_png(&dir.join("loading.png")) {
             ld.image_png_b64 = b64;
-        }
-    }
-    if pr.custom_splash_png_b64.is_some() {
-        if let Some(b64) = read_path_to_b64_png(&dir.join("splash.png")) {
-            pr.custom_splash_png_b64 = Some(b64);
         }
     }
     if let Some(ref mut sk) = pr.custom_sky {
@@ -1343,9 +1353,6 @@ pub(crate) fn format_preset_summary(pr: &LoadoutPreset) -> String {
     }
     if pr.custom_loading.is_some() {
         parts.push("Loading".into());
-    }
-    if pr.custom_splash_png_b64.is_some() {
-        parts.push("Splash".into());
     }
     if !pr.custom_audio.is_empty() {
         parts.push(format!("{} Custom Audio", pr.custom_audio.len()));

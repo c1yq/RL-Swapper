@@ -259,7 +259,11 @@ pub(crate) fn sidebar_nav_item(
             );
         }
     }
-    resp.clicked()
+    let clicked = resp.clicked();
+    if clicked {
+        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::NavTap);
+    }
+    clicked
 }
 
 pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> bool {
@@ -280,7 +284,11 @@ pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> boo
         ui.painter().rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, stroke));
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::monospace(11.0), tc);
     }
-    resp.clicked()
+    let clicked = resp.clicked();
+    if clicked {
+        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::NavTap);
+    }
+    clicked
 }
 
 pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min_w: f32) -> bool {
@@ -310,15 +318,37 @@ pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min
             tc,
         );
     }
-    enabled && resp.clicked()
+    let clicked = enabled && resp.clicked();
+    if clicked {
+        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::PrimaryCta);
+    }
+    clicked
 }
 
-pub(crate) fn pill_button<'a>(text: &str, color: Color32) -> egui::Button<'a> {
-    egui::Button::new(RichText::new(text).font(FontId::monospace(10.8)).color(color))
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .rounding(Rounding::ZERO)
-        .min_size(Vec2::new(0.0, 25.0))
+pub(crate) struct TactileButton<'a> {
+    inner: egui::Button<'a>,
+    sound: crate::ui_sound::UiSoundKind,
+}
+
+impl<'a> egui::Widget for TactileButton<'a> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let resp = ui.add(self.inner);
+        if resp.clicked() {
+            crate::ui_sound::play_ui_sound(self.sound);
+        }
+        resp
+    }
+}
+
+pub(crate) fn pill_button<'a>(text: &str, color: Color32) -> TactileButton<'a> {
+    TactileButton {
+        inner: egui::Button::new(RichText::new(text).font(FontId::monospace(10.8)).color(color))
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .rounding(Rounding::ZERO)
+            .min_size(Vec2::new(0.0, 25.0)),
+        sound: crate::ui_sound::UiSoundKind::SoftClick,
+    }
 }
 
 pub(crate) fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32, solid_tint: bool) {
@@ -401,6 +431,13 @@ pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str)
             toggled = true;
         }
     });
+    if toggled {
+        crate::ui_sound::play_ui_sound(if *checked {
+            crate::ui_sound::UiSoundKind::ToggleOn
+        } else {
+            crate::ui_sound::UiSoundKind::ToggleOff
+        });
+    }
     toggled
 }
 
@@ -555,7 +592,13 @@ pub(crate) fn minimal_row_full(
     if resp.hovered() && title.len() > 30 {
         resp.clone().on_hover_text(title);
     }
-    (resp.clicked(), resp.double_clicked(), resp.secondary_clicked())
+    let clicked = resp.clicked();
+    let dbl = resp.double_clicked();
+    let sec = resp.secondary_clicked();
+    if clicked || sec {
+        crate::ui_sound::play_ui_sound(crate::ui_sound::UiSoundKind::MicroTick);
+    }
+    (clicked, dbl, sec)
 }
 
 pub(crate) fn minimal_row_ex(

@@ -309,6 +309,11 @@ impl RLSwapperGui {
                                 .set_file_name(&format!("{}_design.rldecal", self.decal_car_label.to_lowercase()))
                                 .save_file()
                             {
+                                let save_art = if self.decal_diffuse_base_img.is_some() && self.decal_mask_img.is_none() {
+                                    self.decal_diffuse_base_img.as_ref().or(self.decal_custom_img.as_ref())
+                                } else {
+                                    self.decal_custom_img.as_ref().or(self.decal_diffuse_base_img.as_ref())
+                                };
                                 match export_decal_project(
                                     &sp,
                                     &self.decal_custom_path,
@@ -317,7 +322,7 @@ impl RLSwapperGui {
                                     self.decal_cover_glass,
                                     self.decal_primary_rgb,
                                     self.decal_accent_rgb,
-                                    self.decal_custom_img.as_ref(),
+                                    save_art,
                                     &[],
                                 ) {
                                     Ok(()) => {

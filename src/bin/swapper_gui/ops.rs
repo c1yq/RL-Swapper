@@ -213,7 +213,6 @@ impl RLSwapperGui {
         self.coalesced_dirty = false;
         self.coalesced_load_attempted = false;
         self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
-        self.splash_preview_dirty = true;
         self.gfx_diff_cache_dirty = true;
         self.flag_search_cache_key = None;
         self.saved_custom_audio_at = None;
@@ -284,11 +283,6 @@ pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> (usize, u
     let vault_dir = vault_dir_for_cooked(cooked);
     let _ = cleanup_orphan_temp_files(cooked);
     let _ = cleanup_orphan_temp_files(&vault_dir);
-    if let Some(sp) = splash_bmp_path(cooked) {
-        if let Some(sp_dir) = sp.parent() {
-            let _ = cleanup_orphan_temp_files(sp_dir);
-        }
-    }
 
     let mut bak_entries: Vec<(String, PathBuf, PathBuf)> = Vec::new();
     let mut handled_low: HashSet<String> = HashSet::new();
@@ -302,13 +296,6 @@ pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> (usize, u
                 handled_low.insert(base.to_ascii_lowercase());
                 bak_entries.push((base, entry.path(), live));
             }
-        }
-    }
-    if let Some(sp) = splash_bmp_path(cooked) {
-        let sp_bak = bak_path_for(&sp);
-        if sp_bak.is_file() {
-            handled_low.insert("splash.bmp".into());
-            bak_entries.push(("Splash.bmp".into(), sp_bak, sp));
         }
     }
 
@@ -370,11 +357,7 @@ pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> (usize, u
             if handled_low.contains(&low) {
                 continue;
             }
-            let live = if low == "splash.bmp" {
-                splash_bmp_path(cooked).unwrap_or_else(|| cooked.join(&nm))
-            } else {
-                cooked.join(&nm)
-            };
+            let live = cooked.join(&nm);
             if !live.is_file() || detect_file_contamination(&live, Some(&live)).is_some() {
                 continue;
             }
@@ -584,6 +567,13 @@ impl RLSwapperGui {
                 self.flag_custom_img = Some(im);
                 self.flag_custom_label = fl.antenna_desc.clone();
                 self.flag_source_path = None;
+                self.flag_search.clear();
+                self.flag_search_cache_key = None;
+                if let Some(list) = self.items_by_slot.get("Antenna") {
+                    if let Some(pos) = list.iter().position(|it| it.asset_package.eq_ignore_ascii_case(&fl.antenna_pkg)) {
+                        self.flag_target_idx = pos;
+                    }
+                }
                 self.flag_preview_dirty = true;
             }
         } else if clear_unsaved {
@@ -598,6 +588,9 @@ impl RLSwapperGui {
                 self.loading_custom_img = Some(im);
                 self.loading_custom_label = ld.target_desc.clone();
                 self.loading_source_path = None;
+                if let Some(pos) = self.loading_targets.iter().position(|(_, p)| p.eq_ignore_ascii_case(&ld.target_pkg)) {
+                    self.loading_target_idx = pos;
+                }
                 self.loading_preview_dirty = true;
             }
         } else if clear_unsaved {
@@ -607,24 +600,11 @@ impl RLSwapperGui {
             self.loading_preview_dirty = true;
         }
 
-        if let Some(ref sf) = self.state.active_studio.splash_file {
-            if let Some(im) = load_studio_png_rgba(sf) {
-                self.splash_custom_img = Some(im);
-                self.splash_custom_label = "Active Splash".into();
-                self.splash_source_path = None;
-                self.splash_preview_dirty = true;
-            }
-        } else if clear_unsaved {
-            self.splash_custom_img = None;
-            self.splash_custom_label.clear();
-            self.splash_source_path = None;
-            self.splash_preview_dirty = true;
-        }
-
         if let Some(ref sk) = self.state.active_studio.sky {
             self.sky_brightness = sk.brightness;
             self.sky_hide_clouds = sk.hide_clouds;
             self.sky_match_lighting = sk.match_lighting;
+            self.sky_mapping_mode = sk.mapping_mode;
             if let Some(im) = load_studio_png_rgba(&sk.image_file) {
                 self.sky_custom_img = Some(im);
                 self.sky_label = sk.label.clone();
@@ -634,6 +614,7 @@ impl RLSwapperGui {
             self.sky_brightness = 1.0;
             self.sky_hide_clouds = true;
             self.sky_match_lighting = true;
+            self.sky_mapping_mode = SkyMappingMode::Panorama360;
             self.sky_preview_dirty = true;
         }
     }
@@ -740,17 +721,6 @@ impl RLSwapperGui {
                 self.saved_loads_at = None;
                 self.status_is_error = false;
                 self.status_text = format!("Cut 16:9 loading screen '{}' (saved to Custom Items/Loading Screens)", filename);
-            }
-            CropTarget::Splash => {
-                let _ = save_custom_image_to_library("Splash", &filename, &cropped);
-                self.splash_custom_img = Some(cropped);
-                self.splash_custom_label = filename.clone();
-                if source_path.is_some() {
-                    self.splash_source_path = source_path;
-                }
-                self.splash_preview_dirty = true;
-                self.status_is_error = false;
-                self.status_text = format!("Cut 512x512 startup splash '{}' (saved to Custom Items/Splash)", filename);
             }
         }
     }
@@ -863,13 +833,6 @@ impl RLSwapperGui {
             self.state.active_studio.workshop_map_id = None;
             self.workshop_missing_deps.clear();
         }
-        if low == "splash.bmp" {
-            self.state.active_studio.splash_file = None;
-            self.splash_custom_img = None;
-            self.splash_custom_label.clear();
-            self.splash_source_path = None;
-            self.splash_preview_dirty = true;
-        }
         if self.state.active_studio.flag.as_ref().map_or(false, |f| f.antenna_pkg.eq_ignore_ascii_case(pkg_name)) {
             self.state.active_studio.flag = None;
         }
@@ -935,40 +898,6 @@ impl RLSwapperGui {
         }
         self.stop_audio_preview();
         let cdir = Path::new(&self.cooked_dir);
-        if pkg_name.eq_ignore_ascii_case("Splash.bmp") {
-            if let Err(e) = ensure_rl_closed_for_write(cdir) {
-                self.status_is_error = true;
-                self.status_text = e;
-                return;
-            }
-            let bak_exists = is_splash_swapped(cdir);
-            let res = if bak_exists {
-                restore_custom_splash_bmp(cdir)
-            } else {
-                Ok("Removed stale Startup Splash entry (no backup on disk)".into())
-            };
-            match res {
-                Ok(msg) => {
-                    self.health_bak_set.remove("splash.bmp");
-                    if let Some(ref mut rep) = self.health_report {
-                        rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case("splash.bmp"));
-                    }
-                    self.state.active_swaps.remove("splash.bmp");
-                    self.state.swap_history.retain(|x| x != "splash.bmp");
-                    self.mark_package_restored_side_effects("Splash.bmp");
-                    self.bump_swaps_revision();
-                    self.save_state();
-                    self.refresh_health_report();
-                    self.status_is_error = false;
-                    self.status_text = msg;
-                }
-                Err(e) => {
-                    self.status_is_error = true;
-                    self.status_text = e;
-                }
-            }
-            return;
-        }
         if pkg_name.eq_ignore_ascii_case("TAInput.ini") {
             let bak_exists = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
             let res = if bak_exists {
@@ -1280,31 +1209,6 @@ impl RLSwapperGui {
         let cdir = Path::new(&self.cooked_dir);
         while let Some(last_key) = self.state.swap_history.pop() {
             if let Some(rec) = self.state.active_swaps.get(&last_key).cloned() {
-                if rec.target_pkg.eq_ignore_ascii_case("Splash.bmp") {
-                    let res = if is_splash_swapped(cdir) {
-                        restore_custom_splash_bmp(cdir)
-                    } else {
-                        Ok("Removed stale Startup Splash entry".into())
-                    };
-                    match res {
-                        Ok(msg) => {
-                            self.health_bak_set.remove(&last_key);
-                            self.state.active_swaps.remove(&last_key);
-                            self.mark_package_restored_side_effects("Splash.bmp");
-                            self.bump_swaps_revision();
-                            self.save_state();
-                            self.refresh_health_report();
-                            self.status_is_error = false;
-                            self.status_text = msg;
-                        }
-                        Err(e) => {
-                            self.state.swap_history.push(last_key);
-                            self.status_is_error = true;
-                            self.status_text = e;
-                        }
-                    }
-                    return;
-                }
                 if rec.target_pkg.eq_ignore_ascii_case("TAInput.ini") {
                     let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
                     let res = if bak_ex {
@@ -1458,9 +1362,6 @@ impl RLSwapperGui {
                     }
                 }
             }
-            if is_splash_swapped(&cdir) {
-                candidate_pkgs.push("Splash.bmp".into());
-            }
             if ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file()) {
                 candidate_pkgs.push("TAInput.ini".into());
             }
@@ -1471,14 +1372,6 @@ impl RLSwapperGui {
             for pkg in candidate_pkgs {
                 let low = pkg.to_ascii_lowercase();
                 if !seen_low.insert(low) {
-                    continue;
-                }
-                if pkg.eq_ignore_ascii_case("Splash.bmp") {
-                    if !is_splash_swapped(&cdir) || restore_custom_splash_bmp(&cdir).is_ok() {
-                        cleared_pkgs.push(pkg);
-                    } else {
-                        failed_pkgs.push(pkg);
-                    }
                     continue;
                 }
                 if pkg.eq_ignore_ascii_case("TAInput.ini") {
@@ -1722,12 +1615,6 @@ impl RLSwapperGui {
                 image_png_b64: b64,
             })
         });
-        let custom_splash_png_b64 = self
-            .state
-            .active_studio
-            .splash_file
-            .as_deref()
-            .and_then(load_studio_png_b64);
         let custom_sky = self.state.active_studio.sky.as_ref().and_then(|sk| {
             load_studio_png_b64(&sk.image_file).map(|b64| PresetCustomSky {
                 label: sk.label.clone(),
@@ -1736,6 +1623,7 @@ impl RLSwapperGui {
                 brightness: sk.brightness,
                 hide_clouds: sk.hide_clouds,
                 match_lighting: sk.match_lighting,
+                mapping_mode: sk.mapping_mode,
             })
         });
         let custom_audio: Vec<PresetCustomAudioClip> = self
@@ -1852,7 +1740,6 @@ impl RLSwapperGui {
             input_cfg,
             custom_flag,
             custom_loading,
-            custom_splash_png_b64,
             custom_sky,
             custom_audio,
             text_edits: self.state.active_studio.text_edits.clone(),
@@ -1869,7 +1756,6 @@ impl RLSwapperGui {
             || self.state.active_studio.workshop_map_id.is_some()
             || self.state.active_studio.flag.is_some()
             || self.state.active_studio.loading.is_some()
-            || self.state.active_studio.splash_file.is_some()
             || self.state.active_studio.sky.is_some()
             || !self.state.active_studio.custom_audio.is_empty()
             || self.state.active_studio.text_edits.is_some()
@@ -1961,9 +1847,6 @@ impl RLSwapperGui {
                         }
                     }
                 }
-                if is_splash_swapped(&cdir) {
-                    set.insert("Splash.bmp".into());
-                }
                 if ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file()) {
                     set.insert("TAInput.ini".into());
                 }
@@ -1972,12 +1855,6 @@ impl RLSwapperGui {
                 }
 
                 for pkg in &set {
-                    if pkg.eq_ignore_ascii_case("Splash.bmp") {
-                        if !is_splash_swapped(&cdir) || restore_custom_splash_bmp(&cdir).is_ok() {
-                            actually_cleared.push(pkg.clone());
-                        }
-                        continue;
-                    }
                     if pkg.eq_ignore_ascii_case("TAInput.ini") {
                         // Always restore INI before applying the new preset so old custom keys never leak
                         let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
@@ -2367,36 +2244,16 @@ impl RLSwapperGui {
                 }
             }
 
-            if let Some(ref sp_b64) = pr_cl.custom_splash_png_b64 {
-                if let Some(img) = decode_b64_png_to_rgba(sp_b64) {
-                    match inject_custom_splash_bmp(&cdir, &img) {
-                        Ok(_) => {
-                            applied_recs.push(ActiveSwapRecord {
-                                target_pkg: "Splash.bmp".into(),
-                                donor_desc: "Custom Splash".into(),
-                                target_desc: "Startup Splash (Splash.bmp)".into(),
-                                kind: "SPLASH".into(),
-                                slot: "Launch Splash".into(),
-                                ..Default::default()
-                            });
-                            if let Some(f) = save_studio_png_file("splash.png", &img, 512) {
-                                studio_delta.splash_file = Some(f);
-                            }
-                        }
-                        Err(e) => err_list.push(e),
-                    }
-                }
-            }
-
             if let Some(ref sk) = pr_cl.custom_sky {
                 if let Some(img) = decode_b64_png_to_rgba(&sk.image_png_b64) {
-                    match inject_custom_sky_batch_with_options(
+                    match inject_custom_sky_batch_with_mapping(
                         &cdir,
                         &sk.target_pkgs,
                         &img,
                         sk.brightness,
                         sk.hide_clouds,
                         sk.match_lighting,
+                        sk.mapping_mode,
                         |_, _, _| {},
                     ) {
                         Ok((succ, companions, skips)) => {
@@ -2431,6 +2288,7 @@ impl RLSwapperGui {
                                         brightness: sk.brightness,
                                         hide_clouds: sk.hide_clouds,
                                         match_lighting: sk.match_lighting,
+                                        mapping_mode: sk.mapping_mode,
                                     });
                                 }
                             }
@@ -2745,10 +2603,10 @@ impl RLSwapperGui {
                     ActiveTab::FlagsAndLoading => match image::open(&p) {
                         Ok(im) => {
                             let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let ct = match self.fl_mode {
-                                1 => CropTarget::LoadingScreen,
-                                2 => CropTarget::Splash,
-                                _ => CropTarget::Flag,
+                            let ct = if self.fl_mode == 1 {
+                                CropTarget::LoadingScreen
+                            } else {
+                                CropTarget::Flag
                             };
                             self.open_image_cropper(ctx, ct, Some(p), im.to_rgba8(), fname);
                         }
@@ -2769,6 +2627,7 @@ impl RLSwapperGui {
                             self.saved_skies_at = None;
                             self.sky_custom_img = Some(rgba);
                             self.sky_label = lbl.clone();
+                            self.sky_mapping_mode = SkyMappingMode::DomeCap;
                             self.sky_preview_dirty = true;
                             self.status_is_error = false;
                             self.status_text = format!("Loaded custom skybox '{}'", lbl);
