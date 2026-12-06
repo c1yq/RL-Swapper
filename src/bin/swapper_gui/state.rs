@@ -59,12 +59,12 @@ impl CropTarget {
     pub(crate) fn output_dims(self, rw: u32) -> (u32, u32) {
         match self {
             Self::Pfp => {
-                let d = rw.clamp(128, 512);
+                let d = rw.clamp(128, 1024);
                 (d, d)
             }
-            Self::Flag => (732, 512),
+            Self::Flag => (1464, 1024),
             Self::Banner => (840, 200),
-            Self::LoadingScreen => (1280, 720),
+            Self::LoadingScreen => (2048, 1152),
             Self::Splash => (512, 512),
         }
     }
@@ -137,6 +137,7 @@ pub(crate) fn compute_waveform_peaks(pcm: &DecodedPcmAudio, bins: usize) -> Vec<
 }
 
 pub(crate) struct IconJob {
+    pub(crate) cooked_dir_gen: u64,
     pub(crate) cache_key: String,
     pub(crate) cooked_dir: PathBuf,
     pub(crate) item: CatalogItem,
@@ -296,6 +297,8 @@ pub(crate) struct TextOverrideEntry {
     pub section: String,
     pub key: String,
     pub value: String,
+    #[serde(default)]
+    pub entry_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -335,7 +338,9 @@ pub(crate) struct ActiveStudioState {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub(crate) struct AppPersistentState {
     pub cooked_dir: String,
+    #[serde(default)]
     pub rl_exe_mtime: u64,
+    #[serde(default)]
     pub rl_exe_size: u64,
     pub active_swaps: HashMap<String, ActiveSwapRecord>,
     pub swap_history: Vec<String>,
@@ -514,6 +519,8 @@ pub(crate) struct StudioStateDelta {
     pub(crate) input_synced: bool,
     pub(crate) force_refresh_swaps: bool,
     pub(crate) clean_reset: bool,
+    pub(crate) active_preset_name: Option<String>,
+    pub(crate) pfp_preview_dirty: bool,
 }
 
 pub(crate) struct AudioPreviewPlayer {
@@ -601,7 +608,10 @@ impl Drop for AudioPreviewPlayer {
 }
 
 pub(crate) enum WorkerEvent {
-    HealthReady(CookedHealthReport),
+    HealthReady {
+        gen: u64,
+        report: CookedHealthReport,
+    },
     AudioBnkIndexReady {
         cooked_dir: String,
         revision: u64,
@@ -635,6 +645,7 @@ pub(crate) enum WorkerEvent {
         profile: Option<ItemColorProfile>,
     },
     IconReady {
+        cooked_dir_gen: u64,
         cache_key: String,
         rgba: RgbaImage,
     },
@@ -1124,16 +1135,21 @@ pub(crate) fn load_all_presets_from_hub() -> Vec<LoadoutPreset> {
         }
     }
 
-    // Also merge any legacy presets from `presets_v4.json` and unpack them into per-preset folders
-    if let Ok(raw) = fs::read_to_string(presets_file_path()) {
-        if let Ok(legacy_list) = serde_json::from_str::<Vec<LoadoutPreset>>(&raw) {
-            for pr in legacy_list {
-                if !map.iter().any(|x| x.name.eq_ignore_ascii_case(&pr.name)) {
-                    let _ = save_preset_to_folder(&pr);
-                    map.push(pr);
+    // One-time migration of legacy presets from `presets_v4.json` into per-preset folders.
+    // Once migrated (marker file exists), manually deleted preset folders are never resurrected.
+    let migrated_marker = presets_root.join(".migrated_v4");
+    if !migrated_marker.exists() {
+        if let Ok(raw) = fs::read_to_string(presets_file_path()) {
+            if let Ok(legacy_list) = serde_json::from_str::<Vec<LoadoutPreset>>(&raw) {
+                for pr in legacy_list {
+                    if !map.iter().any(|x| x.name.eq_ignore_ascii_case(&pr.name)) {
+                        let _ = save_preset_to_folder(&pr);
+                        map.push(pr);
+                    }
                 }
             }
         }
+        let _ = fs::write(&migrated_marker, b"v4");
     }
     map
 }
@@ -1421,24 +1437,5 @@ pub(crate) fn detect_default_cooked_dir() -> String {
 
 pub(crate) fn presets_file_path() -> PathBuf {
     get_appdata_dir().join("presets_v4.json")
-}
-
-pub(crate) fn pre_patch_snapshot_path() -> PathBuf {
-    get_appdata_dir().join("pre_patch_loadout.json")
-}
-
-pub(crate) fn save_pre_patch_snapshot(pr: &LoadoutPreset) {
-    if let Ok(json) = serde_json::to_string_pretty(pr) {
-        let _ = fs::write(pre_patch_snapshot_path(), json);
-    }
-}
-
-pub(crate) fn load_pre_patch_snapshot() -> Option<LoadoutPreset> {
-    let raw = fs::read_to_string(pre_patch_snapshot_path()).ok()?;
-    serde_json::from_str::<LoadoutPreset>(&raw).ok()
-}
-
-pub(crate) fn clear_pre_patch_snapshot() {
-    let _ = fs::remove_file(pre_patch_snapshot_path());
 }
 

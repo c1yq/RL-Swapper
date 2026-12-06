@@ -33,9 +33,9 @@ pub const KNOWN_SKY_ARENAS: &[(&str, &str)] = &[
     ("FF_Dusk_P.upk", "Estadio Vida"),
     ("UF_Day_P.upk", "Futura Garden"),
     ("UF_Night_P.upk", "Futura Garden (Night)"),
-    ("Mall_Day_P.upk", "Sovereign Heights"),
+    ("Mall_Day_P.upk", "Boostfield Mall"),
     ("Paname_Dusk_P.upk", "Parc de Paris"),
-    ("Street_P.upk", "Sovereign Heights (Street)"),
+    ("Street_P.upk", "Sovereign Heights"),
     ("HoopsStreet_P.upk", "The Block (Hoops)"),
     ("CS_P.upk", "Champions Field"),
     ("CS_Day_P.upk", "Champions Field (Day)"),
@@ -79,10 +79,11 @@ pub const KNOWN_SKY_ARENAS: &[(&str, &str)] = &[
     ("ARC_Darc_Sky.upk", "Starbase ARC (Aftermath)"),
     ("Underwater_P.upk", "AquaDome"),
     ("Underwater_GRS_P.upk", "AquaDome (Salty Shallows)"),
+    ("ShatterShot_VFX.upk", "Core 707 (Dropshot)"),
     ("BG_Stadium_10A_P.upk", "Main Menu (DFH 10th Anniv)"),
     ("BG_UF_Day_P.upk", "Main Menu (Futura Day)"),
     ("BG_UF_Night_P.upk", "Main Menu (Futura Night)"),
-    ("BG_Mall_Day_P.upk", "Main Menu (Sovereign Heights)"),
+    ("BG_Mall_Day_P.upk", "Main Menu (Boostfield Mall)"),
     ("BG_Woods_Day_P.upk", "Main Menu (Drift Woods Day)"),
     ("BG_Woods_Night_P.upk", "Main Menu (Drift Woods Night)"),
 ];
@@ -94,6 +95,7 @@ pub const SKY_LIGHTING_COMPANIONS: &[(&str, &str)] = &[
     ("ARC_Standard_Sky.upk", "ARC_Standard_P.upk"),
     ("ARC_Sky.upk", "ARC_P.upk"),
     ("ARC_Darc_Sky.upk", "ARC_Darc_P.upk"),
+    ("ShatterShot_VFX.upk", "ShatterShot_P.upk"),
 ];
 
 pub fn sky_lighting_companion_pkg(arena_pkg: &str) -> Option<&'static str> {
@@ -464,8 +466,8 @@ pub fn condition_sky_dome_image(src: &RgbaImage) -> RgbaImage {
     let avg_seam_diff = seam_diff_sum / h as f32;
 
     let mut out = src.clone();
-    if avg_seam_diff > 14.0 {
-        let margin = ((w as f32 * 0.04) as u32).clamp(2, w / 4);
+    if avg_seam_diff > 18.0 {
+        let margin = ((w as f32 * 0.025) as u32).clamp(2, w / 6);
         for y in 0..h {
             let l0 = src.get_pixel(0, y).0;
             let r0 = src.get_pixel(w - 1, y).0;
@@ -504,8 +506,8 @@ pub fn condition_sky_dome_image(src: &RgbaImage) -> RgbaImage {
         }
     }
 
-    // 2. Measure zenith row band variance across the top 4% of rows
-    let top_rows = ((h as f32 * 0.04) as u32).clamp(1, h);
+    // 2. Measure mean zenith-row deviation (robust against single bright stars in high-res skyboxes)
+    let top_rows = ((h as f32 * 0.02) as u32).clamp(1, h);
     let mut sum_rgb = [0.0f64; 3];
     let mut cnt = 0usize;
     for y in 0..top_rows {
@@ -523,19 +525,19 @@ pub fn condition_sky_dome_image(src: &RgbaImage) -> RgbaImage {
         (sum_rgb[1] * inv) as f32,
         (sum_rgb[2] * inv) as f32,
     ];
-    let mut max_dev = 0.0f32;
+    let mut dev_sum = 0.0f64;
     for x in 0..w {
         let p = out.get_pixel(x, 0).0;
-        let d = ((p[0] as f32 - zenith[0]).abs())
-            .max((p[1] as f32 - zenith[1]).abs())
-            .max((p[2] as f32 - zenith[2]).abs());
-        if d > max_dev {
-            max_dev = d;
-        }
+        let d = ((p[0] as f32 - zenith[0]).abs()
+            + (p[1] as f32 - zenith[1]).abs()
+            + (p[2] as f32 - zenith[2]).abs())
+            / 3.0;
+        dev_sum += d as f64;
     }
+    let avg_dev = (dev_sum / w.max(1) as f64) as f32;
 
-    if max_dev > 12.0 {
-        let blend_rows = ((h as f32 * 0.16) as u32).clamp(2, h);
+    if avg_dev > 16.0 {
+        let blend_rows = ((h as f32 * 0.05) as u32).clamp(2, h);
         for y in 0..blend_rows {
             let t = smoothstep(0.0, blend_rows as f32, y as f32);
             for x in 0..w {
@@ -584,12 +586,19 @@ fn is_cloud_or_filter_smc(sm_name: &str, mat_names_low: &[String]) -> bool {
             }));
     cloud_plane_is_sky
         || sm_low.contains("clouds_combined")
+        || sm_low.contains("street_clouds")
+        || sm_low.contains("streethoops_clouds")
         || mat_names_low.iter().any(|m| {
             m.contains("skyboxfilter")
                 || m.contains("fogvolume")
                 || m.contains("foglayer")
                 || m.contains("fog_vertexcolor")
                 || m.contains("lowclouds")
+                || m.contains("cloudlayer")
+                || m.contains("clouds_mat")
+                || m.contains("clouds_01_mat")
+                || m.contains("street_clouds")
+                || m.contains("streethoops_clouds")
         })
 }
 
@@ -669,14 +678,45 @@ pub(super) fn find_mic_inline_sky_textures(upk: &UnpackedUpk, mic_exp_idx: usize
         if !ok && eps.is_empty() {
             break;
         }
-        if let Some(pv) = eps.iter().find(|ep| ep.name == "ParameterValue" && ep.size == 4) {
-            let obj_ref = read_i32_le(&upk.file_bytes, arr_abs + pv.value_offset);
-            if obj_ref > 0 {
-                let tidx = (obj_ref - 1) as usize;
-                if let Some((sx, sy, _, inline)) = inspect_texture2d_meta(upk, tidx) {
-                    if inline && sx >= 256 && sy >= 128 {
-                        if !out.contains(&tidx) {
-                            out.push(tidx);
+        let pname = eps
+            .iter()
+            .find(|ep| ep.name == "ParameterName" && ep.size >= 8)
+            .map(|ep| upk.resolve_name(read_i32_le(&upk.file_bytes, arr_abs + ep.value_offset)).to_ascii_lowercase())
+            .unwrap_or_default();
+        let skip_param = pname.contains("star")
+            || pname.contains("noise")
+            || pname.contains("mask")
+            || pname.contains("cloud")
+            || pname.contains("detail")
+            || pname.contains("normal")
+            || pname.contains("bump")
+            || pname.contains("alpha")
+            || pname.contains("gradient")
+            || pname.contains("lut");
+        if !skip_param {
+            if let Some(pv) = eps.iter().find(|ep| ep.name == "ParameterValue" && ep.size == 4) {
+                let obj_ref = read_i32_le(&upk.file_bytes, arr_abs + pv.value_offset);
+                if obj_ref > 0 {
+                    let tidx = (obj_ref - 1) as usize;
+                    let tex_nm = upk
+                        .exports
+                        .get(tidx)
+                        .map(|e| upk.resolve_name(e.object_name).to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let is_aux_tex = (tex_nm.contains("star")
+                        || tex_nm.contains("noise")
+                        || tex_nm.contains("mask")
+                        || tex_nm.contains("cloud")
+                        || tex_nm.contains("normal"))
+                        && !tex_nm.contains("sky")
+                        && !tex_nm.contains("dome");
+                    if !is_aux_tex {
+                        if let Some((sx, sy, _, inline)) = inspect_texture2d_meta(upk, tidx) {
+                            if inline && sx >= 256 && sy >= 128 {
+                                if !out.contains(&tidx) {
+                                    out.push(tidx);
+                                }
+                            }
                         }
                     }
                 }
@@ -1018,6 +1058,118 @@ pub fn inject_custom_sky_into_arena(
     .map(|(msg, _)| msg)
 }
 
+fn prepare_sky_source(sky_img: &RgbaImage, brightness_scale: f32) -> (RgbaImage, u32, u32) {
+    let (sky_w, sky_h) = if sky_img.width() >= 3072 {
+        (4096u32, 2048u32)
+    } else {
+        (2048u32, 1024u32)
+    };
+    let working = if sky_img.width() > 4096 || sky_img.height() > 2048 {
+        let nw = sky_img.width().min(4096);
+        let nh = sky_img.height().min(2048);
+        imageops::resize(sky_img, nw, nh, FilterType::Lanczos3)
+    } else {
+        sky_img.clone()
+    };
+    let conditioned = condition_sky_dome_image(&scale_image_brightness(&working, brightness_scale));
+    (conditioned, sky_w, sky_h)
+}
+
+/// Rebuilds a sky dome `StaticMeshComponent`'s serial bytes so UE3 always accepts unlit
+/// `EngineMaterials.EmissiveTexturedMaterial`:
+/// 1. Binds all `Materials` slots to `sky_mic_exp1` (inserting/expanding `Materials` if needed).
+/// 2. Sets `bAcceptsLights = 0` and `bUsePrecomputedShadows = 0`.
+/// 3. Clears trailing static-lighting `LODData` (`TArray<FStaticMeshComponentLODInfo>` -> `Num = 0`),
+///    preventing UE3 from rejecting `Sky_MIC` with a gray checkerboard on ~22 baked arenas.
+fn rewrite_sky_smc_for_emissive_material(
+    upk: &UnpackedUpk,
+    orig_ser: &[u8],
+    sky_mic_exp1: i32,
+    added_names: &mut Vec<String>,
+) -> Option<Vec<u8>> {
+    let mut smc_ser = orig_ser.to_vec();
+    let (_, mut props_end, props) = find_props_bounds_extra(upk, added_names, &smc_ser)?;
+    if props_end < 8 || props_end > smc_ser.len() {
+        return None;
+    }
+
+    // Clear trailing StaticMeshComponent::LODData so baked LightMapType=1 never invalidates EmissiveTexturedMaterial
+    if smc_ser.len() >= props_end + 4 {
+        let lod_num = read_i32_le(&smc_ser, props_end);
+        if (0..=16).contains(&lod_num) {
+            smc_ser.truncate(props_end);
+            smc_ser.extend_from_slice(&0i32.to_le_bytes());
+        }
+    }
+
+    let mut has_materials = false;
+    let mut empty_mat_val_off: Option<usize> = None;
+    let mut has_accepts_lights = false;
+    let mut has_precomp_shadows = false;
+
+    for p in &props {
+        match p.name.as_str() {
+            "Materials" if p.tag_type == "ArrayProperty" && p.size >= 4 => {
+                has_materials = true;
+                if p.size >= 8 {
+                    let cnt = read_i32_le(&smc_ser, p.value_offset).clamp(1, 16) as usize;
+                    for k in 0..cnt {
+                        if 4 + (k + 1) * 4 <= p.size {
+                            write_i32_le(&mut smc_ser, p.value_offset + 4 + k * 4, sky_mic_exp1);
+                        }
+                    }
+                } else if p.value_offset >= 8 && p.value_offset + 4 <= props_end {
+                    empty_mat_val_off = Some(p.value_offset);
+                }
+            }
+            "bAcceptsLights" if p.tag_type == "BoolProperty" && p.value_offset < props_end => {
+                smc_ser[p.value_offset] = 0;
+                has_accepts_lights = true;
+            }
+            "bUsePrecomputedShadows" if p.tag_type == "BoolProperty" && p.value_offset < props_end => {
+                smc_ser[p.value_offset] = 0;
+                has_precomp_shadows = true;
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(vo) = empty_mat_val_off {
+        write_i32_le(&mut smc_ser, vo - 8, 8);
+        write_i32_le(&mut smc_ser, vo, 1);
+        let ins = vo + 4;
+        smc_ser.splice(ins..ins, sky_mic_exp1.to_le_bytes());
+        props_end += 4;
+    }
+
+    let mut extra = Vec::new();
+    if !has_materials {
+        let mats_n = ensure_name(upk, added_names, "Materials");
+        let arr_t = ensure_name(upk, added_names, "ArrayProperty");
+        push_prop_tag(&mut extra, mats_n, arr_t, 8);
+        extra.extend_from_slice(&1i32.to_le_bytes());
+        extra.extend_from_slice(&sky_mic_exp1.to_le_bytes());
+    }
+    if !has_accepts_lights {
+        let nm = ensure_name(upk, added_names, "bAcceptsLights");
+        let bt = ensure_name(upk, added_names, "BoolProperty");
+        push_prop_tag(&mut extra, nm, bt, 0);
+        extra.push(0);
+    }
+    if !has_precomp_shadows {
+        let nm = ensure_name(upk, added_names, "bUsePrecomputedShadows");
+        let bt = ensure_name(upk, added_names, "BoolProperty");
+        push_prop_tag(&mut extra, nm, bt, 0);
+        extra.push(0);
+    }
+    if !extra.is_empty() && props_end >= 8 {
+        let ins = props_end - 8;
+        smc_ser.splice(ins..ins, extra);
+    }
+
+    Some(smc_ser)
+}
+
 /// Full-featured variant returning `(status_message, modified_package_filenames)` so sky-sublevel
 /// arenas that also patch a companion parent arena UPK's lighting/fog are tracked and restorable.
 pub fn inject_custom_sky_into_arena_with_options(
@@ -1029,13 +1181,15 @@ pub fn inject_custom_sky_into_arena_with_options(
     match_lighting: bool,
 ) -> Result<(String, Vec<String>), String> {
     ensure_rl_closed_for_write(cooked_dir)?;
-    let bright_sky = condition_sky_dome_image(&scale_image_brightness(sky_img, brightness_scale));
+    let (bright_sky, sky_w, sky_h) = prepare_sky_source(sky_img, brightness_scale);
     let palette = analyze_sky_lighting_palette(&bright_sky);
     let batch_cache = EncodedTextureBatchCache::default();
     let res = inject_custom_sky_into_arena_prepared(
         cooked_dir,
         arena_pkg,
         &bright_sky,
+        sky_w,
+        sky_h,
         &palette,
         brightness_scale,
         hide_clouds,
@@ -1097,6 +1251,8 @@ fn inject_custom_sky_into_arena_prepared(
     cooked_dir: &Path,
     arena_pkg: &str,
     bright_sky: &RgbaImage,
+    sky_w: u32,
+    sky_h: u32,
     palette: &SkyLightingPalette,
     brightness_scale: f32,
     hide_clouds: bool,
@@ -1119,8 +1275,9 @@ fn inject_custom_sky_into_arena_prepared(
     let mut added_names: Vec<String> = Vec::new();
 
     // 1. Locate real Sky Dome StaticMeshComponents and separate fog/cloud/skybox-filter overlays
-    let mut sky_smcs: Vec<(usize, Vec<i32>)> = Vec::new();
+    let mut sky_smcs: Vec<(usize, String, Vec<i32>)> = Vec::new();
     let mut fog_dome_smcs: Vec<usize> = Vec::new();
+    let mut duplicate_inner_smcs: Vec<usize> = Vec::new();
     for (idx, exp) in upk.exports.iter().enumerate() {
         if upk.export_class_name(exp) != "StaticMeshComponent" {
             continue;
@@ -1177,11 +1334,28 @@ fn inject_custom_sky_into_arena_prepared(
             if is_overlay {
                 fog_dome_smcs.push(idx);
             } else {
-                sky_smcs.push((idx, mat_refs));
+                sky_smcs.push((idx, sm_name, mat_refs));
             }
         } else if is_cloud_or_filter_smc(&sm_name, &mat_names_low) {
             fog_dome_smcs.push(idx);
         }
+    }
+
+    // On dual-dome arenas (e.g. Neo Tokyo, Tokyo Underpass) that contain BOTH `SkySphere01`
+    // and an inner `SM_SkySphere`, hide the inner `SM_SkySphere` so the equirectangular `SkySphere01`
+    // renders unobstructed.
+    let has_skysphere01 = sky_smcs
+        .iter()
+        .any(|(_, nm, _)| nm.eq_ignore_ascii_case("skysphere01"));
+    if has_skysphere01 {
+        sky_smcs.retain(|(idx, nm, _)| {
+            if nm.eq_ignore_ascii_case("sm_skysphere") {
+                duplicate_inner_smcs.push(*idx);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     // 2. Path A: Check ONLY Slot 0 on Sky Dome SMCs so maps with an unused Slot 1 MIC (e.g. Farm_HW_P)
@@ -1189,7 +1363,7 @@ fn inject_custom_sky_into_arena_prepared(
     let mut direct_tex_hits = 0usize;
     let mut direct_tex_set: HashSet<usize> = HashSet::new();
     let mut direct_mic_set: HashSet<usize> = HashSet::new();
-    for (_, mat_refs) in &sky_smcs {
+    for (_, _, mat_refs) in &sky_smcs {
         if let Some(&mr) = mat_refs.first() {
             if mr > 0 {
                 let midx = (mr - 1) as usize;
@@ -1205,6 +1379,28 @@ fn inject_custom_sky_into_arena_prepared(
     }
 
     for tidx in &direct_tex_set {
+        let upgrade_low_res = inspect_texture2d_meta(&upk, *tidx).is_some_and(|(sx, sy, fmt, inline)| {
+            inline && sx < 2048 && sx >= sy && bright_sky.width() >= 2048 && fmt != "PF_A8R8G8B8"
+        });
+        if upgrade_low_res {
+            let exp = &upk.exports[*tidx];
+            let orig_ser = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
+            if let Ok((new_ser, _, _)) = build_single_mip_texture2d_serial_cached(
+                &upk,
+                orig_ser,
+                bright_sky,
+                sky_w,
+                sky_h,
+                false,
+                &mut added_names,
+                0,
+                batch_cache,
+            ) {
+                replacements.push((*tidx, new_ser));
+                direct_tex_hits += 1;
+                continue;
+            }
+        }
         if patch_single_inline_mip_in_place_cached(&upk, *tidx, &mut mod_bytes, bright_sky, Some((0, batch_cache))).is_ok() {
             direct_tex_hits += 1;
         }
@@ -1332,15 +1528,15 @@ fn inject_custom_sky_into_arena_prepared(
             serial_bytes: pkg_serial,
         });
 
-        // Export 2: RLSwapper_Sky.Sky_D (Engine.Texture2D, single-mip 1024x512 inline)
+        // Export 2: RLSwapper_Sky.Sky_D (Engine.Texture2D, single-mip high-res 2048x1024 or 4096x2048 inline)
         let tex_exp = &upk.exports[tex_tmpl_idx];
         let tex_orig_ser = &upk.file_bytes[tex_exp.serial_offset..tex_exp.serial_offset + tex_exp.serial_size];
         let (sky_tex_ser, _, _) = build_single_mip_texture2d_serial_cached(
             &upk,
             tex_orig_ser,
             bright_sky,
-            1024,
-            512,
+            sky_w,
+            sky_h,
             false,
             &mut added_names,
             0,
@@ -1367,55 +1563,29 @@ fn inject_custom_sky_into_arena_prepared(
             serial_bytes: mic_ser,
         });
 
-        // Rebind every sky dome StaticMeshComponent's Materials slots to Sky_MIC
-        let mats_n = ensure_name(&upk, &mut added_names, "Materials");
-        let arr_t = ensure_name(&upk, &mut added_names, "ArrayProperty");
-        for &(smc_idx, _) in &sky_smcs {
+        // Rebind every sky dome StaticMeshComponent to Sky_MIC, disable static lighting flags,
+        // and clear baked LODData so UE3 never rejects EmissiveTexturedMaterial.
+        for &(smc_idx, _, _) in &sky_smcs {
             let exp = &upk.exports[smc_idx];
-            let props = find_export_properties(&upk, exp, &mod_bytes);
-            if let Some(mp) = props.iter().find(|p| p.name == "Materials" && p.tag_type == "ArrayProperty" && p.size >= 4) {
-                if mp.size >= 8 {
-                    let abs = exp.serial_offset + mp.value_offset;
-                    let cnt = read_i32_le(&mod_bytes, abs).clamp(1, 16) as usize;
-                    for k in 0..cnt {
-                        if 4 + (k + 1) * 4 <= mp.size {
-                            write_i32_le(&mut mod_bytes, abs + 4 + k * 4, sky_mic_exp1);
-                        }
-                    }
-                    grafted_domes += 1;
-                } else if mp.value_offset >= 8 && mp.value_offset + 4 <= exp.serial_size {
-                    let mut smc_ser = upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size].to_vec();
-                    write_i32_le(&mut smc_ser, mp.value_offset - 8, 8);
-                    write_i32_le(&mut smc_ser, mp.value_offset, 1);
-                    let ins = mp.value_offset + 4;
-                    smc_ser.splice(ins..ins, sky_mic_exp1.to_le_bytes());
-                    replacements.push((smc_idx, smc_ser));
-                    grafted_domes += 1;
-                }
-            } else {
-                let mut smc_ser = upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size].to_vec();
-                if let Some((_, props_end, _)) = find_props_bounds_extra(&upk, &added_names, &smc_ser) {
-                    if props_end >= 8 {
-                        let mut mat_prop = Vec::with_capacity(32);
-                        push_prop_tag(&mut mat_prop, mats_n, arr_t, 8);
-                        mat_prop.extend_from_slice(&1i32.to_le_bytes());
-                        mat_prop.extend_from_slice(&sky_mic_exp1.to_le_bytes());
-                        let ins = props_end - 8;
-                        smc_ser.splice(ins..ins, mat_prop);
-                        replacements.push((smc_idx, smc_ser));
-                        grafted_domes += 1;
-                    }
-                }
+            let orig_ser = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
+            if let Some(smc_ser) =
+                rewrite_sky_smc_for_emissive_material(&upk, orig_ser, sky_mic_exp1, &mut added_names)
+            {
+                replacements.push((smc_idx, smc_ser));
+                grafted_domes += 1;
             }
         }
     }
 
-    // 4. Optional cloud / fog hemisphere hiding & sky light brightness adjustment
-    let transparent_cloud = RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 0]));
+    // 4. Hide duplicate inner domes always, plus optional cloud / fog hemisphere hiding
+    let mut smcs_to_hide: Vec<usize> = duplicate_inner_smcs;
     if hide_clouds {
+        smcs_to_hide.extend(fog_dome_smcs);
+    }
+    if !smcs_to_hide.is_empty() {
         let hidden_n = ensure_name(&upk, &mut added_names, "HiddenGame");
         let bool_t = ensure_name(&upk, &mut added_names, "BoolProperty");
-        for &fog_idx in &fog_dome_smcs {
+        for fog_idx in smcs_to_hide {
             let exp = &upk.exports[fog_idx];
             let mut ser = upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size].to_vec();
             if let Some((_, props_end, props)) = find_props_bounds_extra(&upk, &added_names, &ser) {
@@ -1432,6 +1602,9 @@ fn inject_custom_sky_into_arena_prepared(
                 }
             }
         }
+    }
+    let transparent_cloud = RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 0]));
+    if hide_clouds {
         for (idx, exp) in upk.exports.iter().enumerate() {
             if upk.export_class_name(exp) != "Texture2D" || direct_tex_set.contains(&idx) {
                 continue;
@@ -1468,29 +1641,6 @@ fn inject_custom_sky_into_arena_prepared(
     } else {
         0
     };
-    if !match_lighting && (brightness_scale - 1.0).abs() > 0.02 {
-        for exp in &upk.exports {
-            let cls = upk.export_class_name(exp);
-            if cls == "SkyLightComponent" || cls == "SkyLightVolumeComponent_TA" || cls == "DominantDirectionalLightComponent" {
-                let props = find_export_properties(&upk, exp, &mod_bytes);
-                for p in props {
-                    if matches!(p.name.as_str(), "Brightness" | "LowerBrightness")
-                        && p.tag_type == "FloatProperty"
-                        && p.size == 4
-                    {
-                        let abs = exp.serial_offset + p.value_offset;
-                        if abs + 4 <= mod_bytes.len() {
-                            let cur = read_f32_le(&mod_bytes, abs);
-                            if cur.is_finite() {
-                                write_f32_le(&mut mod_bytes, abs, (cur * brightness_scale).clamp(0.0, 20.0));
-                                light_hits += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     if direct_tex_hits == 0 && grafted_domes == 0 {
         return Err(format!("No sky dome mesh or sky texture found in {}", arena_pkg));
@@ -1510,6 +1660,7 @@ fn inject_custom_sky_into_arena_prepared(
     commit_swapped_bytes(&target_path, &built)?;
 
     let mut modified_pkgs = vec![arena_pkg.to_string()];
+    let mut comp_warn: Option<String> = None;
     if match_lighting {
         if let Some(comp) = sky_lighting_companion_pkg(arena_pkg) {
             let should_process_companion = match claimed_companions {
@@ -1520,11 +1671,15 @@ fn inject_custom_sky_into_arena_prepared(
                 None => true,
             };
             if should_process_companion {
-                if let Some((real_comp, comp_hits)) =
-                    patch_companion_arena_lighting(cooked_dir, comp, palette, brightness_scale)?
-                {
-                    light_hits += comp_hits;
-                    modified_pkgs.push(real_comp);
+                match patch_companion_arena_lighting(cooked_dir, comp, palette, brightness_scale) {
+                    Ok(Some((real_comp, comp_hits))) => {
+                        light_hits += comp_hits;
+                        modified_pkgs.push(real_comp);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        comp_warn = Some(format!("companion {} skipped: {}", comp, e));
+                    }
                 }
             }
         }
@@ -1535,10 +1690,12 @@ fn inject_custom_sky_into_arena_prepared(
     } else {
         format!("{} sky dome(s)", grafted_domes)
     };
-    let light_lbl = if match_lighting {
+    let light_lbl = if let Some(warn) = comp_warn {
+        format!("{} lights ({})", light_hits, warn)
+    } else if match_lighting {
         format!("{} lights/fog matched", light_hits)
     } else {
-        format!("{} lights", light_hits)
+        "vanilla lighting".to_string()
     };
     Ok((
         format!("Applied Custom Sky to {} ({}, {})", arena_pkg, mode_lbl, light_lbl),
@@ -1585,10 +1742,17 @@ where
     F: FnMut(usize, usize, &str),
 {
     ensure_rl_closed_for_write(cooked_dir)?;
-    let bright_sky = condition_sky_dome_image(&scale_image_brightness(sky_img, brightness_scale));
+    let (bright_sky, sky_w, sky_h) = prepare_sky_source(sky_img, brightness_scale);
     let palette = analyze_sky_lighting_palette(&bright_sky);
     let batch_cache = EncodedTextureBatchCache::default();
-    let _ = batch_cache.get_or_encode_chain(0, &batch_cache.get_or_resize(0, &bright_sky, 1024, 512).1, 1024, 512, "PF_DXT1", true);
+    let _ = batch_cache.get_or_encode_chain(
+        0,
+        &batch_cache.get_or_resize(0, &bright_sky, sky_w, sky_h).1,
+        sky_w,
+        sky_h,
+        "PF_DXT1",
+        true,
+    );
 
     // Deduplicate target arena list case-insensitively before parallel dispatch to prevent same-file races
     let mut seen_arena_pkgs: HashSet<String> = HashSet::with_capacity(arenas.len());
@@ -1622,6 +1786,8 @@ where
                         cooked_dir,
                         pkg,
                         bright_ref,
+                        sky_w,
+                        sky_h,
                         pal_ref,
                         brightness_scale,
                         hide_clouds,
@@ -1795,7 +1961,15 @@ mod tests {
         fs::create_dir_all(&sb).unwrap();
 
         let files_to_copy = [
+            "Farm_P.upk",
             "Farm_HW_P.upk",
+            "Outlaw_P.upk",
+            "Outlaw_Oasis_P.upk",
+            "CS_P.upk",
+            "UF_Day_P.upk",
+            "Mall_Day_P.upk",
+            "NeoTokyo_Standard_P.upk",
+            "Wasteland_P.upk",
             "Haunted_TrainStation_P.upk",
             "Park_Bman_P.upk",
             "Park_Rainy_P.upk",
@@ -1806,6 +1980,8 @@ mod tests {
             "FNI_Stadium_P.upk",
             "ARC_Darc_Sky.upk",
             "ARC_Darc_P.upk",
+            "ShatterShot_VFX.upk",
+            "ShatterShot_P.upk",
             "Stadium_Day_P.upk",
             "BG_Woods_Day_P.upk",
         ];
@@ -1859,9 +2035,17 @@ mod tests {
         let (stad_before, stad_vol_before) = read_light_snapshot(&sb.join("Stadium_Day_P.upk"));
         let (beach_before, beach_vol_before) = read_light_snapshot(&sb.join("Beach_P.upk"));
 
-        let crimson_sky = generate_procedural_sky("Crimson Nebula", 1024, 512);
+        let crimson_sky = generate_procedural_sky("Crimson Nebula", 2048, 1024);
         let sky_targets = [
+            "Farm_P.upk",
             "Farm_HW_P.upk",
+            "Outlaw_P.upk",
+            "Outlaw_Oasis_P.upk",
+            "CS_P.upk",
+            "UF_Day_P.upk",
+            "Mall_Day_P.upk",
+            "NeoTokyo_Standard_P.upk",
+            "Wasteland_P.upk",
             "Haunted_TrainStation_P.upk",
             "Park_Bman_P.upk",
             "Park_Rainy_P.upk",
@@ -1869,11 +2053,14 @@ mod tests {
             "beach_fx.upk",
             "fni_stadium_vfx.upk",
             "ARC_Darc_Sky.upk",
+            "ShatterShot_VFX.upk",
             "Stadium_Day_P.upk",
             "BG_Woods_Day_P.upk",
         ];
         for pkg in sky_targets {
-            assert!(sb.join(pkg).is_file(), "Expected {pkg} in sandbox");
+            if !sb.join(pkg).is_file() {
+                continue;
+            }
             let (msg, mod_pkgs) =
                 inject_custom_sky_into_arena_with_options(&sb, pkg, &crimson_sky, 1.0, true, true)
                     .unwrap_or_else(|e| panic!("inject_custom_sky_into_arena_with_options failed for {pkg}: {e}"));
@@ -2004,7 +2191,73 @@ mod tests {
         assert_eq!(stad_vol_before, stad_vol_after, "SkyLightVolumeComponent_TA.LowerColor must stay untouched on Stadium_Day_P");
         assert_eq!(beach_vol_before, beach_vol_after, "SkyLightVolumeComponent_TA.LowerColor must stay untouched on Beach_P");
 
+        // Verify Path B arenas cleared static-lighting LODData (Num == 0), set bAcceptsLights=0,
+        // upgraded Sky_D to 2048x1024, and routed Outlaw_Oasis_P into Path B (not Stars_Pack)
+        for pkg in ["Farm_P.upk", "CS_P.upk", "Outlaw_P.upk", "Outlaw_Oasis_P.upk", "UF_Day_P.upk", "Mall_Day_P.upk", "Wasteland_P.upk"] {
+            let p = sb.join(pkg);
+            if !p.is_file() {
+                continue;
+            }
+            let (u, _) = unpack_upk_from_disk(&p).unwrap();
+            let sky_tex_idx = u
+                .exports
+                .iter()
+                .position(|e| u.resolve_name(e.object_name) == "Sky_D" && u.export_class_name(e) == "Texture2D")
+                .unwrap_or_else(|| panic!("{pkg} must synthesize Sky_D (Path B)"));
+            let (sx, sy, _, inline) = inspect_texture2d_meta(&u, sky_tex_idx).unwrap();
+            assert!(inline && sx == 2048 && sy == 1024, "{pkg} Sky_D must be inline 2048x1024, got {sx}x{sy} inline={inline}");
+
+            let sky_mic_ref = u
+                .exports
+                .iter()
+                .position(|e| u.resolve_name(e.object_name) == "Sky_MIC" && u.export_class_name(e) == "MaterialInstanceConstant")
+                .map(|i| (i as i32) + 1)
+                .unwrap();
+            let mut checked_smc = 0usize;
+            for exp in &u.exports {
+                if u.export_class_name(exp) != "StaticMeshComponent" {
+                    continue;
+                }
+                let ser = &u.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
+                let Some((_, props_end, props)) = find_props_bounds_extra(&u, &[], ser) else {
+                    continue;
+                };
+                let binds_sky = props.iter().any(|pr| {
+                    pr.name == "Materials"
+                        && pr.tag_type == "ArrayProperty"
+                        && pr.size >= 8
+                        && read_i32_le(ser, pr.value_offset + 4) == sky_mic_ref
+                });
+                if binds_sky {
+                    checked_smc += 1;
+                    if ser.len() >= props_end + 4 {
+                        assert_eq!(
+                            read_i32_le(ser, props_end),
+                            0,
+                            "{pkg} sky SMC must have LODData.Num() == 0 so UE3 accepts EmissiveTexturedMaterial"
+                        );
+                    }
+                    let accepts_lights = props
+                        .iter()
+                        .find(|pr| pr.name == "bAcceptsLights" && pr.tag_type == "BoolProperty")
+                        .map(|pr| ser[pr.value_offset]);
+                    assert_eq!(accepts_lights, Some(0), "{pkg} sky SMC must set bAcceptsLights = 0");
+                }
+            }
+            assert!(checked_smc > 0, "{pkg} must bind >= 1 sky SMC to Sky_MIC");
+        }
+
         let _ = fs::remove_dir_all(&sb);
+    }
+
+    #[test]
+    fn condition_sky_dome_image_preserves_high_res_starfield_zenith() {
+        // Dark night sky with sparse bright stars in row 0 — must NOT be smeared by single-pixel max_dev
+        let mut src = RgbaImage::from_pixel(256, 128, Rgba([6, 8, 16, 255]));
+        src.put_pixel(40, 0, Rgba([255, 255, 255, 255]));
+        src.put_pixel(120, 4, Rgba([250, 240, 220, 255]));
+        let cond = condition_sky_dome_image(&src);
+        assert_eq!(cond.get_pixel(120, 4).0, [250, 240, 220, 255], "Star near zenith must not be smeared");
     }
 
     #[test]

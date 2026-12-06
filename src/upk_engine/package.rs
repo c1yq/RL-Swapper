@@ -890,12 +890,17 @@ pub fn rebuild_upk_selective_chunks_to_vec(
     };
 
     let gap_start = pfx.name_offset + enc_aligned;
-    let gap_end = orig_unpacked.chunks[0].compressed_offset;
-    let total_out_len = gap_end + payloads_and_sizes.iter().map(|(p, _, _)| p.len()).sum::<usize>();
+    let gap_end = orig_unpacked.chunks[0].compressed_offset.min(orig_raw.len());
+    let gap_slice = if gap_start < gap_end {
+        &orig_raw[gap_start..gap_end]
+    } else {
+        &[]
+    };
+    let total_out_len = pfx.name_offset + enc_aligned + gap_slice.len() + payloads_and_sizes.iter().map(|(p, _, _)| p.len()).sum::<usize>();
     let mut out_buf = Vec::with_capacity(total_out_len);
     out_buf.extend_from_slice(&orig_raw[..pfx.name_offset]);
     out_buf.extend_from_slice(&new_enc_hdr[..enc_aligned]);
-    out_buf.extend_from_slice(&orig_raw[gap_start..gap_end]);
+    out_buf.extend_from_slice(gap_slice);
     for (p, _, _) in payloads_and_sizes {
         out_buf.extend_from_slice(&p);
     }
@@ -1498,13 +1503,18 @@ pub fn rebuild_upk_full_to_vec(
         .chunks
         .par_iter()
         .enumerate()
-        .map(|(c_idx, ch)| {
+        .filter_map(|(c_idx, ch)| {
             let old_s = ch.uncompressed_offset;
             let old_e = (old_s + ch.uncompressed_size).min(orig_unpacked.file_bytes.len());
             let new_s = map_bound(old_s);
             let mut new_e = map_bound(old_e).min(mod_bytes.len());
             if c_idx == last_ch_idx && !added_exports.is_empty() {
                 new_e = mod_bytes.len();
+            }
+            // Skip chunks whose entire span collapsed to 0 bytes inside a larger replaced export
+            // (UE3 & decompress_chunk_payload reject 0-byte uncompressed chunks).
+            if new_s >= new_e {
+                return None;
             }
             let overlaps = spans.iter().any(|(sp, _)| old_e > sp.old_off && old_s < sp.old_end)
                 || (c_idx == last_ch_idx && !added_exports.is_empty());
@@ -1521,7 +1531,7 @@ pub fn rebuild_upk_full_to_vec(
                 } else {
                     raw_chunk.to_vec()
                 };
-                (payload, (new_s as isize + header_delta + ta_delta) as usize, new_e - new_s, ch.chunk_nonce)
+                Some((payload, (new_s as isize + header_delta + ta_delta) as usize, new_e - new_s, ch.chunk_nonce))
             } else {
                 let slice = &mod_bytes[new_s..new_e];
                 let comp = compress_chunk_payload(slice);
@@ -1531,7 +1541,7 @@ pub fn rebuild_upk_full_to_vec(
                 } else {
                     comp
                 };
-                (payload, (new_s as isize + header_delta + ta_delta) as usize, new_e - new_s, ch.chunk_nonce)
+                Some((payload, (new_s as isize + header_delta + ta_delta) as usize, new_e - new_s, ch.chunk_nonce))
             }
         })
         .collect();
@@ -1631,7 +1641,12 @@ pub fn rebuild_upk_full_to_vec(
     let mut out_buf = Vec::with_capacity(total_out_len);
     out_buf.extend_from_slice(&out_prefix);
     out_buf.extend_from_slice(&new_enc_hdr[..new_enc_aligned]);
-    let existing_gap = &orig_raw[old_gap_start..old_gap_end.min(orig_raw.len())];
+    let clamped_gap_end = old_gap_end.min(orig_raw.len());
+    let existing_gap = if old_gap_start < clamped_gap_end {
+        &orig_raw[old_gap_start..clamped_gap_end]
+    } else {
+        &[]
+    };
     if new_gap_target_len <= existing_gap.len() {
         out_buf.extend_from_slice(&existing_gap[..new_gap_target_len]);
     } else {

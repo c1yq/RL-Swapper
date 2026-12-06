@@ -3,8 +3,9 @@
 //! and Orthographic 3D Sticker UV Baker.
 
 use crate::upk_engine::{
-    bak_path_for, find_export_properties, get_swapper_hub_dir, parse_property_stream, read_f32_le,
-    read_i32_le, read_u32_le, unpack_upk_from_disk, vault_backup_path, UnpackedUpk,
+    find_export_properties, get_swapper_hub_dir, parse_property_stream,
+    pristine_source_path_or_live, read_f32_le, read_i32_le, read_u32_le, unpack_upk_from_disk,
+    UnpackedUpk,
 };
 use image::{imageops, imageops::FilterType, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -773,15 +774,7 @@ pub fn load_car_body_mesh(cooked_dir: &Path, car_or_pkg: &str) -> Result<CarMesh
     }
 
     let live_p = cooked_dir.join(&pkg_name);
-    let vault_p = vault_backup_path(&live_p);
-    let bak_p = bak_path_for(&live_p);
-    let src_p = if vault_p.is_file() {
-        vault_p
-    } else if bak_p.is_file() {
-        bak_p
-    } else {
-        live_p
-    };
+    let src_p = pristine_source_path_or_live(&live_p);
     if !src_p.is_file() {
         return Err(format!("Body package not found: {}", src_p.display()));
     }

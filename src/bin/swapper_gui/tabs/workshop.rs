@@ -12,11 +12,11 @@ impl RLSwapperGui {
             ui.label(RichText::new("WORKSHOP").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx).cloned() {
-                    if white_cta_button(rui, !self.is_busy, "Load in Underpass", 136.0) {
+                    if white_cta_button(rui, !self.is_busy && !self.rl_restarting, "Load in Underpass", 136.0) {
                         load_sel = Some(sel);
                     }
                 }
-                if underpass_active && rui.add_enabled(!self.is_busy, pill_button("Restore Underpass", CORAL)).clicked() {
+                if underpass_active && rui.add_enabled(!self.is_busy && !self.rl_restarting, pill_button("Restore Underpass", CORAL)).clicked() {
                     self.restore_target_pkg(WORKSHOP_SAFE_SLOT, "Underpass");
                 }
             });
@@ -92,6 +92,7 @@ impl RLSwapperGui {
                                 if let Some(pos) = self.workshop_library.iter().position(|e| e.id == entry.id) {
                                     self.workshop_selected_idx = pos;
                                 }
+                                self.workshop_selected_online_idx = None;
                                 self.workshop_local_thumb = (String::new(), None);
                                 self.workshop_missing_deps = scan_upk_external_dependencies(
                                     &get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel),
@@ -113,7 +114,7 @@ impl RLSwapperGui {
                     cached_tex_cnt
                 );
                 if ui
-                    .add_enabled(!self.is_busy && !self.rl_running, pill_button("Get Shared Textures", MINT))
+                    .add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Get Shared Textures", MINT))
                     .on_hover_text(dl_tex_tip)
                     .clicked()
                 {
@@ -148,7 +149,7 @@ impl RLSwapperGui {
                 well_frame().show(ui, |aui| {
                     aui.set_min_width(aui.available_width());
                     aui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Install Textures from Folder", TEXT_SECONDARY)).clicked() {
+                        if ui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Install Textures from Folder", TEXT_SECONDARY)).clicked() {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 match install_workshop_textures_folder(&folder, Path::new(&self.cooked_dir)) {
                                     Ok((copied, _)) => {
@@ -177,6 +178,10 @@ impl RLSwapperGui {
                             if ui.add_enabled(!self.is_busy, pill_button("Delete Selected Map", CORAL)).clicked() {
                                 match delete_library_map(&sel) {
                                     Ok(()) => {
+                                        if self.state.active_studio.workshop_map_id.as_deref() == Some(sel.id.as_str()) {
+                                            self.state.active_studio.workshop_map_id = None;
+                                            self.save_state();
+                                        }
                                         self.workshop_library = list_library_maps();
                                         self.workshop_selected_idx = 0;
                                         self.workshop_local_thumb = (String::new(), None);
@@ -218,7 +223,7 @@ impl RLSwapperGui {
                         );
                     });
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        if rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Fix Textures", MINT)).clicked() {
+                        if rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Fix Textures", MINT)).clicked() {
                             trigger_dl_textures = true;
                         }
                     });
@@ -537,29 +542,32 @@ impl RLSwapperGui {
                     });
                     self.status_text = format!("Downloading '{}'...", it_cl.name);
                     thread::spawn(move || {
-                        let name_cl = it_cl.name.clone();
-                        let mut last_sent = 0u64;
-                        let mut last_phase = String::new();
-                        let res = download_online_workshop_map_with_progress(&it_cl, |dl, tot, phase| {
-                            if dl == 0 || phase != last_phase || dl.saturating_sub(last_sent) >= 65536 {
-                                last_sent = dl;
-                                last_phase = phase.to_string();
-                                let _ = tx_dl.send(WorkerEvent::WorkshopDownloadProgress(WorkshopDownloadProgress {
-                                    name: name_cl.clone(),
-                                    downloaded: dl,
-                                    total: tot,
-                                    phase: phase.to_string(),
-                                }));
-                                ctx_cl.request_repaint();
-                            }
-                        })
-                        .map(|entry| {
-                            let deps = scan_upk_external_dependencies(
-                                &get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel),
-                                &cdir_dl,
-                            );
-                            (entry, deps)
-                        });
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let name_cl = it_cl.name.clone();
+                            let mut last_sent = 0u64;
+                            let mut last_phase = String::new();
+                            download_online_workshop_map_with_progress(&it_cl, |dl, tot, phase| {
+                                if dl == 0 || phase != last_phase || dl.saturating_sub(last_sent) >= 65536 {
+                                    last_sent = dl;
+                                    last_phase = phase.to_string();
+                                    let _ = tx_dl.send(WorkerEvent::WorkshopDownloadProgress(WorkshopDownloadProgress {
+                                        name: name_cl.clone(),
+                                        downloaded: dl,
+                                        total: tot,
+                                        phase: phase.to_string(),
+                                    }));
+                                    ctx_cl.request_repaint();
+                                }
+                            })
+                            .map(|entry| {
+                                let deps = scan_upk_external_dependencies(
+                                    &get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel),
+                                    &cdir_dl,
+                                );
+                                (entry, deps)
+                            })
+                        }))
+                        .unwrap_or_else(|_| Err("Workshop download encountered an unexpected error".into()));
                         let _ = tx_dl.send(WorkerEvent::WorkshopDownloadDone(res));
                         ctx_cl.request_repaint();
                     });

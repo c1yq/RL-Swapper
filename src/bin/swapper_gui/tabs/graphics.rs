@@ -68,9 +68,10 @@ impl RLSwapperGui {
                                     .filter(|s| !s.is_empty())
                                     .unwrap_or_else(|| "IMPORTED INI".into());
                                 self.state.active_graphics_preset = Some(imp_name.clone());
-                                if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                if let Some((mut cfg, ro, bak)) = read_current_graphics_settings() {
                                     self.gfx_ini_dark_now = cfg.dark_lighting;
                                     self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                    cfg.preset_label = imp_name.clone();
                                     self.gfx_cfg = cfg;
                                     self.gfx_ini_readonly_now = ro;
                                     self.gfx_has_backup = bak;
@@ -112,6 +113,7 @@ impl RLSwapperGui {
                             } else {
                                 self.gfx_inferred_preset = None;
                                 self.gfx_has_backup = false;
+                                self.gfx_ini_readonly_now = false;
                             }
                             self.gfx_diff_cache_dirty = true;
                             self.health_bak_set.remove("tasystemsettings.ini");
@@ -129,16 +131,17 @@ impl RLSwapperGui {
                         }
                     }
                 }
-                // Crisp non-button terminal readout showing the currently applied preset (never looks like a broken button)
+                // Crisp non-button terminal readout showing the currently applied preset (gated on active backup)
                 let (applied_txt, applied_col) = if let Some(ref ap) = self.state.active_graphics_preset {
                     let ro_sfx = if self.gfx_ini_readonly_now { " [RO]" } else { "" };
                     (format!("APPLIED: {}{}", ap, ro_sfx), MINT)
-                } else if let Some(ref inferred) = self.gfx_inferred_preset {
-                    let ro_sfx = if self.gfx_ini_readonly_now { " [RO]" } else { "" };
-                    (format!("APPLIED: {}{}", inferred, ro_sfx), MINT)
                 } else if self.gfx_has_backup {
                     let ro_sfx = if self.gfx_ini_readonly_now { " [RO]" } else { "" };
-                    (format!("APPLIED: CUSTOM{}", ro_sfx), TEXT_PRIMARY)
+                    if let Some(ref inferred) = self.gfx_inferred_preset {
+                        (format!("APPLIED: {}{}", inferred, ro_sfx), MINT)
+                    } else {
+                        (format!("APPLIED: CUSTOM{}", ro_sfx), TEXT_PRIMARY)
+                    }
                 } else {
                     ("STOCK INI".into(), TEXT_MUTED)
                 };

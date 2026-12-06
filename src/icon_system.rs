@@ -2,8 +2,9 @@
 //! and Fixed MediaWiki `pageimages` + Search Online Icon Scraper.
 
 use crate::upk_engine::{
-    decompress_all_upk_chunks, decompress_chunk_payload, get_appdata_dir, read_i32_le, read_i64_le,
-    read_u32_le, unpack_upk_from_disk, CatalogItem, PaintColorSpec, PACKAGE_FILE_TAG,
+    atomic_write_bytes, decompress_all_upk_chunks, decompress_chunk_payload, get_appdata_dir,
+    read_i32_le, read_i64_le, read_u32_le, unpack_upk_from_disk, CatalogItem, PaintColorSpec,
+    PACKAGE_FILE_TAG,
 };
 use image::{imageops, imageops::FilterType, Rgba, RgbaImage};
 use rayon::prelude::*;
@@ -43,9 +44,9 @@ fn rgb565_to_rgb8(val: u16) -> [u8; 3] {
 
 #[inline]
 fn rgb8_to_rgb565(r: u8, g: u8, b: u8) -> u16 {
-    let r5 = ((r as u16) >> 3) & 0x1F;
-    let g6 = ((g as u16) >> 2) & 0x3F;
-    let b5 = ((b as u16) >> 3) & 0x1F;
+    let r5 = (((r as u32) * 31 + 127) / 255) as u16;
+    let g6 = (((g as u32) * 63 + 127) / 255) as u16;
+    let b5 = (((b as u32) * 31 + 127) / 255) as u16;
     (r5 << 11) | (g6 << 5) | b5
 }
 
@@ -204,10 +205,12 @@ pub fn decode_dxt5(width: u32, height: u32, data: &[u8]) -> Option<RgbaImage> {
 }
 
 #[inline]
-fn encode_dxt1_color_block(block: &[[u8; 4]; 16], min_rgb: [u8; 3], max_rgb: [u8; 3]) -> [u8; 8] {
-    let mut out = [0u8; 8];
-    let mut c0 = rgb8_to_rgb565(max_rgb[0], max_rgb[1], max_rgb[2]);
-    let mut c1 = rgb8_to_rgb565(min_rgb[0], min_rgb[1], min_rgb[2]);
+fn eval_dxt1_endpoints(
+    block: &[[u8; 4]; 16],
+    mask_transparent: bool,
+    mut c0: u16,
+    mut c1: u16,
+) -> (u16, u16, u32, u64) {
     if c0 < c1 {
         std::mem::swap(&mut c0, &mut c1);
     } else if c0 == c1 {
@@ -217,53 +220,207 @@ fn encode_dxt1_color_block(block: &[[u8; 4]; 16], min_rgb: [u8; 3], max_rgb: [u8
             c1 = c1.saturating_sub(1);
         }
     }
-    out[0..2].copy_from_slice(&c0.to_le_bytes());
-    out[2..4].copy_from_slice(&c1.to_le_bytes());
-
     let rgb0 = rgb565_to_rgb8(c0);
     let rgb1 = rgb565_to_rgb8(c1);
     let pal = [
         rgb0,
         rgb1,
         [
-            ((2 * rgb0[0] as u16 + rgb1[0] as u16) / 3) as u8,
-            ((2 * rgb0[1] as u16 + rgb1[1] as u16) / 3) as u8,
-            ((2 * rgb0[2] as u16 + rgb1[2] as u16) / 3) as u8,
+            ((2 * rgb0[0] as u16 + rgb1[0] as u16 + 1) / 3) as u8,
+            ((2 * rgb0[1] as u16 + rgb1[1] as u16 + 1) / 3) as u8,
+            ((2 * rgb0[2] as u16 + rgb1[2] as u16 + 1) / 3) as u8,
         ],
         [
-            ((rgb0[0] as u16 + 2 * rgb1[0] as u16) / 3) as u8,
-            ((rgb0[1] as u16 + 2 * rgb1[1] as u16) / 3) as u8,
-            ((rgb0[2] as u16 + 2 * rgb1[2] as u16) / 3) as u8,
+            ((rgb0[0] as u16 + 2 * rgb1[0] as u16 + 1) / 3) as u8,
+            ((rgb0[1] as u16 + 2 * rgb1[1] as u16 + 1) / 3) as u8,
+            ((rgb0[2] as u16 + 2 * rgb1[2] as u16 + 1) / 3) as u8,
         ],
     ];
     let mut c_bits = 0u32;
-    for i in 0..16 {
-        let p = block[i];
+    let mut total_err = 0u64;
+    for (i, p) in block.iter().enumerate() {
         let mut best_idx = 0u32;
         let mut best_dist = i32::MAX;
         for (pi, pc) in pal.iter().enumerate() {
             let dr = p[0] as i32 - pc[0] as i32;
             let dg = p[1] as i32 - pc[1] as i32;
             let db = p[2] as i32 - pc[2] as i32;
-            let d = dr * dr + dg * dg + db * db;
+            // Perceptual luminance-weighted error (2*R + 4*G + 1*B) reduces green/gray banding
+            let d = 2 * dr * dr + 4 * dg * dg + db * db;
             if d < best_dist {
                 best_dist = d;
                 best_idx = pi as u32;
             }
         }
         c_bits |= best_idx << (i * 2);
+        if !mask_transparent || p[3] > 0 {
+            total_err += best_dist as u64;
+        }
     }
-    out[4..8].copy_from_slice(&c_bits.to_le_bytes());
+    (c0, c1, c_bits, total_err)
+}
+
+#[inline]
+fn encode_dxt1_color_block(block: &[[u8; 4]; 16], mask_transparent: bool) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let mut active_idx = [0usize; 16];
+    let mut n = 0usize;
+    let mut min_rgb = [255u8; 3];
+    let mut max_rgb = [0u8; 3];
+    for (i, p) in block.iter().enumerate() {
+        if !mask_transparent || p[3] > 0 {
+            active_idx[n] = i;
+            n += 1;
+            for c in 0..3 {
+                min_rgb[c] = min_rgb[c].min(p[c]);
+                max_rgb[c] = max_rgb[c].max(p[c]);
+            }
+        }
+    }
+    if n == 0 {
+        for (i, p) in block.iter().enumerate() {
+            active_idx[i] = i;
+            for c in 0..3 {
+                min_rgb[c] = min_rgb[c].min(p[c]);
+                max_rgb[c] = max_rgb[c].max(p[c]);
+            }
+        }
+        n = 16;
+    }
+
+    // Fast exact path for uniform blocks
+    if min_rgb == max_rgb {
+        let c = rgb8_to_rgb565(min_rgb[0], min_rgb[1], min_rgb[2]);
+        let (c0, c1, c_bits, _) = eval_dxt1_endpoints(block, mask_transparent, c, c);
+        out[0..2].copy_from_slice(&c0.to_le_bytes());
+        out[2..4].copy_from_slice(&c1.to_le_bytes());
+        out[4..8].copy_from_slice(&c_bits.to_le_bytes());
+        return out;
+    }
+
+    // 1. PCA principal-axis endpoint search over active pixels
+    let inv_n = 1.0 / (n as f32);
+    let mut mean = [0.0f32; 3];
+    for &idx in &active_idx[..n] {
+        let p = block[idx];
+        mean[0] += p[0] as f32;
+        mean[1] += p[1] as f32;
+        mean[2] += p[2] as f32;
+    }
+    mean[0] *= inv_n;
+    mean[1] *= inv_n;
+    mean[2] *= inv_n;
+
+    let mut cov = [0.0f32; 6]; // rr, rg, rb, gg, gb, bb
+    for &idx in &active_idx[..n] {
+        let p = block[idx];
+        let dr = p[0] as f32 - mean[0];
+        let dg = p[1] as f32 - mean[1];
+        let db = p[2] as f32 - mean[2];
+        cov[0] += dr * dr;
+        cov[1] += dr * dg;
+        cov[2] += dr * db;
+        cov[3] += dg * dg;
+        cov[4] += dg * db;
+        cov[5] += db * db;
+    }
+
+    let mut ax = (max_rgb[0] - min_rgb[0]) as f32;
+    let mut ay = (max_rgb[1] - min_rgb[1]) as f32;
+    let mut az = (max_rgb[2] - min_rgb[2]) as f32;
+    for _ in 0..4 {
+        let nx = cov[0] * ax + cov[1] * ay + cov[2] * az;
+        let ny = cov[1] * ax + cov[3] * ay + cov[4] * az;
+        let nz = cov[2] * ax + cov[4] * ay + cov[5] * az;
+        let len = (nx * nx + ny * ny + nz * nz).sqrt();
+        if len > 1e-6 {
+            ax = nx / len;
+            ay = ny / len;
+            az = nz / len;
+        }
+    }
+
+    let mut min_proj = f32::MAX;
+    let mut max_proj = f32::MIN;
+    let mut p_min = block[active_idx[0]];
+    let mut p_max = block[active_idx[0]];
+    for &idx in &active_idx[..n] {
+        let p = block[idx];
+        let proj = (p[0] as f32 - mean[0]) * ax
+            + (p[1] as f32 - mean[1]) * ay
+            + (p[2] as f32 - mean[2]) * az;
+        if proj < min_proj {
+            min_proj = proj;
+            p_min = p;
+        }
+        if proj > max_proj {
+            max_proj = proj;
+            p_max = p;
+        }
+    }
+
+    let pca_c0 = rgb8_to_rgb565(p_max[0], p_max[1], p_max[2]);
+    let pca_c1 = rgb8_to_rgb565(p_min[0], p_min[1], p_min[2]);
+    let mut best = eval_dxt1_endpoints(block, mask_transparent, pca_c0, pca_c1);
+
+    // 2. Least-squares endpoint refinement (2 passes) for optimal 4-level fit
+    for _ in 0..2 {
+        const W_E0: [f32; 4] = [1.0, 0.0, 2.0 / 3.0, 1.0 / 3.0];
+        let mut aa = 0.0f32;
+        let mut bb = 0.0f32;
+        let mut ab = 0.0f32;
+        let mut sum_a = [0.0f32; 3];
+        let mut sum_b = [0.0f32; 3];
+        for &idx in &active_idx[..n] {
+            let pi = ((best.2 >> (idx * 2)) & 0x3) as usize;
+            let a = W_E0[pi];
+            let b = 1.0 - a;
+            aa += a * a;
+            bb += b * b;
+            ab += a * b;
+            let p = block[idx];
+            sum_a[0] += a * p[0] as f32;
+            sum_a[1] += a * p[1] as f32;
+            sum_a[2] += a * p[2] as f32;
+            sum_b[0] += b * p[0] as f32;
+            sum_b[1] += b * p[1] as f32;
+            sum_b[2] += b * p[2] as f32;
+        }
+        let det = aa * bb - ab * ab;
+        if det <= 1e-4 {
+            break;
+        }
+        let inv_det = 1.0 / det;
+        let r0 = ((bb * sum_a[0] - ab * sum_b[0]) * inv_det).round().clamp(0.0, 255.0) as u8;
+        let g0 = ((bb * sum_a[1] - ab * sum_b[1]) * inv_det).round().clamp(0.0, 255.0) as u8;
+        let b0 = ((bb * sum_a[2] - ab * sum_b[2]) * inv_det).round().clamp(0.0, 255.0) as u8;
+        let r1 = ((aa * sum_b[0] - ab * sum_a[0]) * inv_det).round().clamp(0.0, 255.0) as u8;
+        let g1 = ((aa * sum_b[1] - ab * sum_a[1]) * inv_det).round().clamp(0.0, 255.0) as u8;
+        let b1 = ((aa * sum_b[2] - ab * sum_a[2]) * inv_det).round().clamp(0.0, 255.0) as u8;
+        let ls_c0 = rgb8_to_rgb565(r0, g0, b0);
+        let ls_c1 = rgb8_to_rgb565(r1, g1, b1);
+        if (ls_c0 == best.0 && ls_c1 == best.1) || (ls_c0 == best.1 && ls_c1 == best.0) {
+            break;
+        }
+        let cand = eval_dxt1_endpoints(block, mask_transparent, ls_c0, ls_c1);
+        if cand.3 < best.3 {
+            best = cand;
+        } else {
+            break;
+        }
+    }
+
+    out[0..2].copy_from_slice(&best.0.to_le_bytes());
+    out[2..4].copy_from_slice(&best.1.to_le_bytes());
+    out[4..8].copy_from_slice(&best.2.to_le_bytes());
     out
 }
 
 #[inline]
-fn sample_block_4x4(img: &RgbaImage, bx: usize, by: usize) -> ([[u8; 4]; 16], [u8; 3], [u8; 3], u8, u8) {
+fn sample_block_4x4(img: &RgbaImage, bx: usize, by: usize) -> ([[u8; 4]; 16], u8, u8) {
     let width = img.width();
     let height = img.height();
     let mut block = [[0u8; 4]; 16];
-    let mut min_rgb = [255u8; 3];
-    let mut max_rgb = [0u8; 3];
     let mut min_a = 255u8;
     let mut max_a = 0u8;
     for py in 0..4 {
@@ -272,18 +429,14 @@ fn sample_block_4x4(img: &RgbaImage, bx: usize, by: usize) -> ([[u8; 4]; 16], [u
             let x = ((bx * 4 + px) as u32).min(width.saturating_sub(1));
             let p = img.get_pixel(x, y).0;
             block[py * 4 + px] = p;
-            for c in 0..3 {
-                min_rgb[c] = min_rgb[c].min(p[c]);
-                max_rgb[c] = max_rgb[c].max(p[c]);
-            }
             min_a = min_a.min(p[3]);
             max_a = max_a.max(p[3]);
         }
     }
-    (block, min_rgb, max_rgb, min_a, max_a)
+    (block, min_a, max_a)
 }
 
-/// Fast pure-Rust BC1 (`DXT1`) block compressor for Custom Ball & opaque UPK mipmaps.
+/// High-quality pure-Rust BC1 (`DXT1`) PCA + least-squares block compressor for Skyboxes, Balls & opaque UPK mipmaps.
 pub fn encode_dxt1(img: &RgbaImage) -> Vec<u8> {
     let bw = ((img.width() + 3) / 4) as usize;
     let bh = ((img.height() + 3) / 4) as usize;
@@ -292,8 +445,8 @@ pub fn encode_dxt1(img: &RgbaImage) -> Vec<u8> {
         use rayon::prelude::*;
         out.par_chunks_mut(bw * 8).enumerate().for_each(|(by, row)| {
             for bx in 0..bw {
-                let (block, min_rgb, max_rgb, _, _) = sample_block_4x4(img, bx, by);
-                let enc = encode_dxt1_color_block(&block, min_rgb, max_rgb);
+                let (block, _, _) = sample_block_4x4(img, bx, by);
+                let enc = encode_dxt1_color_block(&block, false);
                 let off = bx * 8;
                 row[off..off + 8].copy_from_slice(&enc);
             }
@@ -301,9 +454,9 @@ pub fn encode_dxt1(img: &RgbaImage) -> Vec<u8> {
     } else {
         for by in 0..bh {
             for bx in 0..bw {
-                let (block, min_rgb, max_rgb, _, _) = sample_block_4x4(img, bx, by);
+                let (block, _, _) = sample_block_4x4(img, bx, by);
                 let off = (by * bw + bx) * 8;
-                let enc = encode_dxt1_color_block(&block, min_rgb, max_rgb);
+                let enc = encode_dxt1_color_block(&block, false);
                 out[off..off + 8].copy_from_slice(&enc);
             }
         }
@@ -311,7 +464,7 @@ pub fn encode_dxt1(img: &RgbaImage) -> Vec<u8> {
     out
 }
 
-/// Fast pure-Rust BC3 (`DXT5`) block compressor for Custom Decal & Custom Stadium Pitch mipmaps.
+/// High-quality pure-Rust BC3 (`DXT5`) PCA + least-squares block compressor with alpha-masked RGB endpoints.
 pub fn encode_dxt5(img: &RgbaImage) -> Vec<u8> {
     let bw = ((img.width() + 3) / 4) as usize;
     let bh = ((img.height() + 3) / 4) as usize;
@@ -319,7 +472,7 @@ pub fn encode_dxt5(img: &RgbaImage) -> Vec<u8> {
 
     let encode_row = |by: usize, row: &mut [u8]| {
         for bx in 0..bw {
-            let (block, min_rgb, max_rgb, min_a, max_a) = sample_block_4x4(img, bx, by);
+            let (block, min_a, max_a) = sample_block_4x4(img, bx, by);
             let off = bx * 16;
             row[off] = max_a;
             row[off + 1] = min_a;
@@ -340,7 +493,7 @@ pub fn encode_dxt5(img: &RgbaImage) -> Vec<u8> {
             for i in 0..6 {
                 row[off + 2 + i] = ((a_bits >> (i * 8)) & 0xFF) as u8;
             }
-            let c_blk = encode_dxt1_color_block(&block, min_rgb, max_rgb);
+            let c_blk = encode_dxt1_color_block(&block, true);
             row[off + 8..off + 16].copy_from_slice(&c_blk);
         }
     };
@@ -1028,7 +1181,7 @@ impl IconCacheManager {
                 } else {
                     imageops::resize(&extracted, nw, nh, FilterType::Lanczos3)
                 };
-                let _ = thumb.save(&disk_path);
+                save_png_atomic(&disk_path, &thumb);
                 self.insert_mem_cache(key, thumb.clone());
                 return (thumb, "upk");
             }
@@ -1051,12 +1204,12 @@ impl IconCacheManager {
                     } else {
                         imageops::resize(&scraped, nw, nh, FilterType::Lanczos3)
                     };
-                    let _ = thumb.save(&disk_path);
+                    save_png_atomic(&disk_path, &thumb);
                     let _ = fs::remove_file(&miss_path);
                     self.insert_mem_cache(key, thumb.clone());
                     return (thumb, "web");
                 }
-                let _ = fs::write(&miss_path, b"");
+                let _ = atomic_write_bytes(&miss_path, b"");
             }
         }
 
@@ -1066,7 +1219,8 @@ impl IconCacheManager {
         (proc_img, "procedural")
     }
 
-    /// Parallel bulk icon extractor & scraper (bounded worker concurrency for Wiki politeness).
+    /// Parallel bulk icon extractor & scraper (bounded worker concurrency for Wiki politeness,
+    /// deduplicated by cache key so concurrent workers never race on the same icon file).
     pub fn bulk_sync_category(
         &self,
         cooked_dir: &Path,
@@ -1074,16 +1228,29 @@ impl IconCacheManager {
         allow_online: bool,
     ) -> (usize, usize, usize) {
         self.index_cooked_dir(cooked_dir);
-        let run = || -> Vec<&'static str> {
-            items
+        let mut unique_items: Vec<&CatalogItem> = Vec::new();
+        let mut key_counts: HashMap<String, usize> = HashMap::new();
+        let mut unique_keys: Vec<String> = Vec::new();
+        for it in items {
+            let k = Self::cache_key(it);
+            let cnt = key_counts.entry(k.clone()).or_insert(0);
+            if *cnt == 0 {
+                unique_items.push(it);
+                unique_keys.push(k);
+            }
+            *cnt += 1;
+        }
+        let run = || -> Vec<(&'static str, usize)> {
+            unique_items
                 .par_iter()
-                .map(|it| {
+                .zip(unique_keys.par_iter())
+                .map(|(it, k)| {
                     let (_im, src) = self.get_icon_sync(cooked_dir, it, allow_online);
-                    src
+                    (src, *key_counts.get(k).unwrap_or(&1))
                 })
                 .collect()
         };
-        let results: Vec<&'static str> = if allow_online {
+        let results: Vec<(&'static str, usize)> = if allow_online {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(4)
                 .build()
@@ -1093,10 +1260,27 @@ impl IconCacheManager {
             run()
         };
 
-        let local = results.iter().filter(|&&s| s == "upk" || s == "disk" || s == "cache").count();
-        let web = results.iter().filter(|&&s| s == "web").count();
-        let proc_cnt = results.iter().filter(|&&s| s == "procedural").count();
+        let mut local = 0usize;
+        let mut web = 0usize;
+        let mut proc_cnt = 0usize;
+        for (s, cnt) in results {
+            match s {
+                "upk" | "disk" | "cache" => local += cnt,
+                "web" => web += cnt,
+                _ => proc_cnt += cnt,
+            }
+        }
         (local, web, proc_cnt)
+    }
+}
+
+fn save_png_atomic(path: &Path, img: &RgbaImage) {
+    let mut buf = Vec::new();
+    if img
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+        .is_ok()
+    {
+        let _ = atomic_write_bytes(path, &buf);
     }
 }
 
@@ -1141,5 +1325,71 @@ mod tests {
         assert_eq!(p.dimensions(), (8, 8));
         let comp = composite_icon_with_paint(&p, None, 4);
         assert_eq!(comp.dimensions(), (16, 16));
+    }
+
+    #[test]
+    fn dxt1_and_dxt5_pca_encoder_preserves_gradients_and_masks_transparent_rgb() {
+        assert_eq!(rgb8_to_rgb565(255, 255, 255), 0xFFFF);
+        assert_eq!(rgb8_to_rgb565(0, 0, 0), 0x0000);
+
+        // Smooth colorful gradient block round-trip via DXT1
+        let grad = RgbaImage::from_fn(32, 32, |x, y| {
+            Rgba([
+                ((x * 8) as u8).min(255),
+                ((y * 8) as u8).min(255),
+                (((x + y) * 4) as u8).min(255),
+                255,
+            ])
+        });
+        let dxt1 = encode_dxt1(&grad);
+        let dec1 = decode_dxt1(32, 32, &dxt1).unwrap();
+        let mut sq_err = 0u64;
+        for (a, b) in grad.pixels().zip(dec1.pixels()) {
+            for c in 0..3 {
+                let d = a[c] as i64 - b[c] as i64;
+                sq_err += (d * d) as u64;
+            }
+        }
+        let rmse = ((sq_err as f64) / (32.0 * 32.0 * 3.0)).sqrt();
+        assert!(rmse < 7.0, "PCA+LS DXT1 2D gradient RMSE too high: {rmse:.2}");
+
+        // Smooth 1D gradient block round-trip via DXT1 (must be near-exact)
+        let grad1d = RgbaImage::from_fn(32, 32, |x, _y| {
+            let t = (x * 8).min(255) as u8;
+            Rgba([t, (255 - t) / 2 + 64, t / 2 + 32, 255])
+        });
+        let dec1d = decode_dxt1(32, 32, &encode_dxt1(&grad1d)).unwrap();
+        let mut sq1 = 0u64;
+        for (a, b) in grad1d.pixels().zip(dec1d.pixels()) {
+            for c in 0..3 {
+                let d = a[c] as i64 - b[c] as i64;
+                sq1 += (d * d) as u64;
+            }
+        }
+        let rmse1 = ((sq1 as f64) / (32.0 * 32.0 * 3.0)).sqrt();
+        assert!(rmse1 < 3.0, "PCA+LS DXT1 1D gradient RMSE too high: {rmse1:.2}");
+
+        // DXT5 alpha-masked RGB: transparent black pixels must NOT drag opaque yellow toward black
+        let img = RgbaImage::from_fn(8, 8, |x, _y| {
+            if x < 4 {
+                Rgba([250, 215, 35, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let dxt5 = encode_dxt5(&img);
+        let dec5 = decode_dxt5(8, 8, &dxt5).unwrap();
+        for y in 0..8 {
+            for x in 0..4 {
+                let p = dec5.get_pixel(x, y).0;
+                assert!(
+                    (p[0] as i32 - 250).abs() <= 10
+                        && (p[1] as i32 - 215).abs() <= 10
+                        && (p[2] as i32 - 35).abs() <= 10
+                        && p[3] >= 250,
+                    "Opaque DXT5 pixel at ({x},{y}) degraded by transparent neighbor: {p:?}"
+                );
+            }
+        }
     }
 }

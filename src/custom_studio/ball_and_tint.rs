@@ -176,12 +176,13 @@ pub fn tint_rgba_luminance(src: &RgbaImage, target_rgb: [u8; 3]) -> RgbaImage {
 }
 
 /// Decodes diffuse `Texture2D` exports (`.tfc` or inline) of an item package, applies `color` tinting,
-/// and returns `(replacements, added_names)` using `NeverStream=1` + alpha-safe `PF_DXT5` inline blobs.
-pub fn build_tinted_texture_replacements_with_names(
+/// and appends any new FName entries directly into `added_names` so NameTable indices stay aligned.
+pub fn build_tinted_texture_replacements_into(
     upk: &UnpackedUpk,
     cooked_dir: &Path,
     color: &PaintColorSpec,
-) -> (Vec<(usize, Vec<u8>)>, Vec<String>) {
+    added_names: &mut Vec<String>,
+) -> Vec<(usize, Vec<u8>)> {
     let mut preferred = Vec::new();
     let mut secondary = Vec::new();
 
@@ -214,7 +215,6 @@ pub fn build_tinted_texture_replacements_with_names(
     let targets = if !preferred.is_empty() { preferred } else { secondary };
     let target_rgb = color.rgb8();
     let mut reps = Vec::new();
-    let mut added_names = Vec::new();
     for idx in targets {
         let Some(img) = decode_texture2d_export(upk, idx, Some(cooked_dir)) else {
             continue;
@@ -222,13 +222,24 @@ pub fn build_tinted_texture_replacements_with_names(
         let exp = &upk.exports[idx];
         let orig_serial = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
         let tinted = tint_rgba_luminance(&img, target_rgb);
-        let (tw, th) = scale_pow2_capped(img.width(), img.height(), 512);
+        let (tw, th) = scale_pow2_capped(img.width(), img.height(), 1024);
         if let Ok((new_ser, _, _)) =
-            build_inline_texture2d_serial_with_names(upk, orig_serial, &tinted, tw, th, false, &mut added_names)
+            build_inline_texture2d_serial_with_names(upk, orig_serial, &tinted, tw, th, false, added_names)
         {
             reps.push((idx, new_ser));
         }
     }
+    reps
+}
+
+/// Convenience wrapper allocating a fresh `added_names` vector.
+pub fn build_tinted_texture_replacements_with_names(
+    upk: &UnpackedUpk,
+    cooked_dir: &Path,
+    color: &PaintColorSpec,
+) -> (Vec<(usize, Vec<u8>)>, Vec<String>) {
+    let mut added_names = Vec::new();
+    let reps = build_tinted_texture_replacements_into(upk, cooked_dir, color, &mut added_names);
     (reps, added_names)
 }
 

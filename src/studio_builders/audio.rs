@@ -2154,8 +2154,10 @@ pub fn restore_bnk_wems_from_pristine(
 
     if all_vanilla {
         if !crate::upk_engine::restore_single_package(&target_live) {
-            atomic_write_bytes(&target_live, &pris_raw)
-                .map_err(|e| format!("Failed writing {}: {e}", target_bnk))?;
+            return Err(format!(
+                "Failed restoring {} from pristine backup (backup may be missing or locked)",
+                target_bnk
+            ));
         }
         Ok((
             format!("Restored {} completely to original vanilla audio", target_bnk),

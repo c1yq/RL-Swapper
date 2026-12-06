@@ -5,24 +5,15 @@ use crate::*;
 impl RLSwapperGui {
     pub(crate) fn ensure_replays_loaded(&mut self) {
         if self.replays_dirty {
-            let prev_path = self.replays_rename_path.clone();
-            let prev_idx = self.replays_selected_idx;
             self.replays_cache = list_all_replays();
             self.replays_dirty = false;
-            self.replays_selected_idx = if let Some(ref p) = prev_path {
-                self.replays_cache
-                    .iter()
-                    .position(|r| &r.path == p)
-                    .unwrap_or_else(|| prev_idx.min(self.replays_cache.len().saturating_sub(1)))
-            } else {
-                0
-            };
             self.replays_confirm_delete = None;
-            self.replays_rename_path = None;
         }
     }
 
     pub(crate) fn render_replays_tab(&mut self, ui: &mut egui::Ui) {
+        let was_dirty = self.replays_dirty;
+        let prev_selected_path = self.replays_rename_path.clone();
         self.ensure_replays_loaded();
 
         let q = self.replays_search.trim().to_ascii_lowercase();
@@ -41,8 +32,19 @@ impl RLSwapperGui {
             .map(|(i, _)| i)
             .collect();
 
+        if was_dirty {
+            if let Some(ref pp) = prev_selected_path {
+                if let Some(pos) = filtered_idxs
+                    .iter()
+                    .position(|&ri| self.replays_cache.get(ri).is_some_and(|r| &r.path == pp))
+                {
+                    self.replays_selected_idx = pos;
+                }
+            }
+            self.replays_rename_path = None;
+        }
         if self.replays_selected_idx >= filtered_idxs.len() {
-            self.replays_selected_idx = 0;
+            self.replays_selected_idx = filtered_idxs.len().saturating_sub(1);
         }
         let selected = filtered_idxs
             .get(self.replays_selected_idx)
@@ -262,6 +264,7 @@ impl RLSwapperGui {
                                             self.status_is_error = false;
                                             self.status_text = format!("Renamed replay & updated CRC-32");
                                             self.replays_dirty = true;
+                                            hui.ctx().request_repaint();
                                         }
                                         Err(e) => {
                                             self.status_is_error = true;
@@ -304,6 +307,7 @@ impl RLSwapperGui {
                                                 self.status_is_error = false;
                                                 self.status_text = format!("Deleted {}", r.filename);
                                                 self.replays_dirty = true;
+                                                hui.ctx().request_repaint();
                                             }
                                             Err(e) => {
                                                 self.status_is_error = true;

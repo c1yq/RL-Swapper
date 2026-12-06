@@ -158,6 +158,7 @@ impl RLSwapperGui {
                 );
                 wui.add_space(8.0);
 
+                let mut any_slider_changed = false;
                 wui.vertical(|rows_ui| {
                     rows_ui.spacing_mut().item_spacing.y = 8.0;
                     let mut slider_row = |lbl: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, fmt: &str, tip: &str| {
@@ -178,11 +179,16 @@ impl RLSwapperGui {
 
                             row.scope(|sui| {
                                 sui.spacing_mut().slider_width = 200.0;
-                                sui.add(
-                                    egui::Slider::new(val, range)
-                                        .step_by(step)
-                                        .show_value(false),
-                                );
+                                if sui
+                                    .add(
+                                        egui::Slider::new(val, range)
+                                            .step_by(step)
+                                            .show_value(false),
+                                    )
+                                    .changed()
+                                {
+                                    any_slider_changed = true;
+                                }
                             });
 
                             row.allocate_ui_with_layout(Vec2::new(64.0, 24.0), Layout::left_to_right(Align::Center), |vui| {
@@ -286,6 +292,9 @@ impl RLSwapperGui {
                         "Double-tap dodge timing window",
                     );
                 });
+                if any_slider_changed {
+                    self.inp_cfg.preset_label = "Custom Controls".into();
+                }
             });
 
             ui.add_space(10.0);
@@ -361,7 +370,8 @@ impl RLSwapperGui {
                 let can_save = !self.is_busy
                     && !self.rl_running
                     && self.coalesced_archive.is_some()
-                    && !cur_file.is_empty();
+                    && !cur_file.is_empty()
+                    && self.coalesced_dirty;
                 if white_cta_button(rui, can_save, "Apply Text", 112.0) {
                     if let Some(arc_cl) = self.coalesced_archive.clone() {
                         self.is_busy = true;
@@ -380,11 +390,13 @@ impl RLSwapperGui {
                                         if let Some(bf) = base_arc.files.iter().find(|bf| bf.filename.text.eq_ignore_ascii_case(&f.filename.text)) {
                                             for s in &f.sections {
                                                 if let Some(bs) = bf.sections.iter().find(|bs| bs.name.text.eq_ignore_ascii_case(&s.name.text)) {
-                                                    for kv in &s.entries {
-                                                        let changed = bs
+                                                    for (ei, kv) in s.entries.iter().enumerate() {
+                                                        let base_entry = bs
                                                             .entries
-                                                            .iter()
-                                                            .find(|bkv| bkv.key.text == kv.key.text)
+                                                            .get(ei)
+                                                            .filter(|bkv| bkv.key.text == kv.key.text)
+                                                            .or_else(|| bs.entries.iter().find(|bkv| bkv.key.text == kv.key.text));
+                                                        let changed = base_entry
                                                             .map_or(false, |bkv| bkv.value.text != kv.value.text);
                                                         if changed {
                                                             diffs.push(TextOverrideEntry {
@@ -392,6 +404,7 @@ impl RLSwapperGui {
                                                                 section: s.name.text.clone(),
                                                                 key: kv.key.text.clone(),
                                                                 value: kv.value.text.clone(),
+                                                                entry_index: Some(ei),
                                                             });
                                                         }
                                                     }

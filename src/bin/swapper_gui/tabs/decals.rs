@@ -88,9 +88,9 @@ impl RLSwapperGui {
                                         target_desc: dec.product,
                                         target_asset_path: dec.asset_path,
                                         preferred_donor_pkg: pref_donor,
-                                        skin_file: active_pack.skin_img.as_ref().and_then(|im| save_studio_png_file("decal_skin.png", im, 1024)),
-                                        diffuse_base_file: active_pack.diffuse_base_img.as_ref().and_then(|im| save_studio_png_file("decal_base.png", im, 1024)),
-                                        mask_file: active_pack.mask_img.as_ref().and_then(|im| save_studio_png_file("decal_mask.png", im, 1024)),
+                                        skin_file: active_pack.skin_img.as_ref().and_then(|im| save_studio_png_file("decal_skin.png", im, 2048)),
+                                        diffuse_base_file: active_pack.diffuse_base_img.as_ref().and_then(|im| save_studio_png_file("decal_base.png", im, 2048)),
+                                        mask_file: active_pack.mask_img.as_ref().and_then(|im| save_studio_png_file("decal_mask.png", im, 2048)),
                                         finish_id: fin_opt.map(|f| f.id().to_string()),
                                         cover_glass: glass_flag,
                                     };
@@ -428,7 +428,7 @@ impl RLSwapperGui {
                                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                                 wui.painter().image(tex.id(), r_vp, uv, Color32::WHITE);
                             }
-                            if self.decal_3d_mode {
+                            if self.decal_3d_mode && self.decal_meshes.contains_key(self.decal_car_label) {
                                 if vp_resp.dragged() {
                                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                                     let d = vp_resp.drag_delta();

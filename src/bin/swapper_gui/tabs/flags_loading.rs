@@ -76,7 +76,7 @@ impl RLSwapperGui {
                                         ..Default::default()
                                     };
                                     let mut sd = StudioStateDelta::default();
-                                    if let Some(f) = save_studio_png_file("flag.png", &img, 1024) {
+                                    if let Some(f) = save_studio_png_file("flag.png", &img, 2048) {
                                         sd.flag = Some(ActiveCustomFlagRef {
                                             antenna_pkg: ant.asset_package.clone(),
                                             antenna_desc: ant.product.clone(),
@@ -116,7 +116,7 @@ impl RLSwapperGui {
                             let img_ready = self
                                 .loading_custom_img
                                 .clone()
-                                .unwrap_or_else(|| generate_procedural_sky("Neon Synth Sunset", 1280, 720));
+                                .unwrap_or_else(|| generate_procedural_sky("Neon Synth Sunset", 2048, 1152));
                             self.is_busy = true;
                             let cdir = PathBuf::from(&self.cooked_dir);
                             self.spawn_op_with_repaint(move |tx| match inject_custom_loading_screen(&cdir, &pkg_or_all, &img_ready) {
@@ -150,7 +150,7 @@ impl RLSwapperGui {
                                         })
                                         .collect();
                                     let mut sd = StudioStateDelta::default();
-                                    if let Some(f) = save_studio_png_file("loading.png", &img_ready, 1280) {
+                                    if let Some(f) = save_studio_png_file("loading.png", &img_ready, 2048) {
                                         sd.loading = Some(ActiveCustomLoadingRef {
                                             target_pkg: pkg_or_all.clone(),
                                             target_desc: lbl,
@@ -181,13 +181,18 @@ impl RLSwapperGui {
                         if pkg == "__ALL_MAP_IMAGES__" {
                             let any_loading = self.state.active_swaps.values().any(|r| r.kind == "LOADING")
                                 || self.is_pkg_swapped("GFx_LoadingScreen_SF.upk");
-                            if any_loading && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset All", CORAL)).clicked() {
-                                let to_reset: Vec<String> = self
+                            if any_loading && rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Reset All", CORAL)).clicked() {
+                                let mut to_reset: Vec<String> = self
                                     .loading_targets
                                     .iter()
                                     .filter(|(_, p)| p != "__ALL_MAP_IMAGES__" && self.is_pkg_swapped(p))
                                     .map(|(_, p)| p.clone())
                                     .collect();
+                                for r in self.state.active_swaps.values().filter(|r| r.kind == "LOADING") {
+                                    if !to_reset.iter().any(|p| p.eq_ignore_ascii_case(&r.target_pkg)) {
+                                        to_reset.push(r.target_pkg.clone());
+                                    }
+                                }
                                 if !to_reset.is_empty() {
                                     let cdir = PathBuf::from(&self.cooked_dir);
                                     self.is_busy = true;
@@ -305,9 +310,15 @@ impl RLSwapperGui {
                             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
                             .pick_file()
                         {
-                            if let Ok(im) = image::open(&p) {
-                                let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                self.open_image_cropper(ctx, CropTarget::Flag, Some(p), im.to_rgba8(), fname);
+                            match image::open(&p) {
+                                Ok(im) => {
+                                    let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                    self.open_image_cropper(ctx, CropTarget::Flag, Some(p), im.to_rgba8(), fname);
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_text = format!("Could not load flag image: {e}");
+                                }
                             }
                         }
                     }
@@ -350,9 +361,15 @@ impl RLSwapperGui {
                             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
                             .pick_file()
                         {
-                            if let Ok(im) = image::open(&p) {
-                                let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                self.open_image_cropper(ctx, CropTarget::LoadingScreen, Some(p), im.to_rgba8(), fname);
+                            match image::open(&p) {
+                                Ok(im) => {
+                                    let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                    self.open_image_cropper(ctx, CropTarget::LoadingScreen, Some(p), im.to_rgba8(), fname);
+                                }
+                                Err(e) => {
+                                    self.status_is_error = true;
+                                    self.status_text = format!("Could not load loading screen image: {e}");
+                                }
                             }
                         }
                     }

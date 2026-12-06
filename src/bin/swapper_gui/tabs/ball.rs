@@ -55,11 +55,11 @@ impl RLSwapperGui {
                                     ..Default::default()
                                 })
                                 .collect();
-                            let ball_ref = save_studio_png_file("ball_diffuse.png", &pack.diffuse_img, 1024).map(|diff_file| ActiveCustomBallRef {
+                            let ball_ref = save_studio_png_file("ball_diffuse.png", &pack.diffuse_img, 2048).map(|diff_file| ActiveCustomBallRef {
                                 name: if pack.name.trim().is_empty() { "Custom Ball".into() } else { pack.name.clone() },
                                 diffuse_file: diff_file,
-                                normal_file: pack.normal_img.as_ref().and_then(|im| save_studio_png_file("ball_normal.png", im, 1024)),
-                                mask_file: pack.mask_img.as_ref().and_then(|im| save_studio_png_file("ball_mask.png", im, 1024)),
+                                normal_file: pack.normal_img.as_ref().and_then(|im| save_studio_png_file("ball_normal.png", im, 2048)),
+                                mask_file: pack.mask_img.as_ref().and_then(|im| save_studio_png_file("ball_mask.png", im, 2048)),
                                 include_mutators: inc_mut,
                             });
                             let mut sd = StudioStateDelta::default();
@@ -87,52 +87,73 @@ impl RLSwapperGui {
                     || self.is_pkg_swapped("Mutators_SF.upk")
                     || self.is_pkg_swapped("Mutators_Balls_SF.upk")
                     || self.state.active_swaps.values().any(|r| r.kind == "BALL");
-                if ball_swapped && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
-                    let mut to_restore: Vec<(String, String)> = self
-                        .state
-                        .active_swaps
-                        .values()
-                        .filter(|r| r.kind == "BALL")
-                        .map(|r| (r.target_pkg.clone(), r.target_desc.clone()))
-                        .collect();
-                    for (pkg, lbl) in [
-                        ("GameInfo_Soccar_SF.upk", "Match Ball"),
-                        ("Mutators_SF.upk", "Mutators Ball"),
-                        ("Mutators_Balls_SF.upk", "Mutator Balls"),
-                    ] {
-                        if self.is_pkg_swapped(pkg)
-                            && !to_restore.iter().any(|(p, _)| p.eq_ignore_ascii_case(pkg))
-                        {
-                            to_restore.push((pkg.into(), lbl.into()));
-                        }
-                    }
-                    // Also pick up any other swapped GameInfo_*_SF.upk mode packages (Hoops, Dropshot, Snow Day, etc.)
-                    if let Ok(entries) = fs::read_dir(&self.cooked_dir) {
-                        for e in entries.flatten() {
-                            let nm = e.file_name().to_string_lossy().to_string();
-                            let low = nm.to_ascii_lowercase();
-                            if low.starts_with("gameinfo_") && low.ends_with("_sf.upk.bak") {
-                                let base = nm[..nm.len() - 4].to_string();
-                                if !to_restore.iter().any(|(p, _)| p.eq_ignore_ascii_case(&base)) {
-                                    to_restore.push((base.clone(), base));
-                                }
+                if ball_swapped && rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Reset", CORAL)).clicked() {
+                    let cdir = PathBuf::from(&self.cooked_dir);
+                    if let Err(e) = ensure_rl_closed_for_write(&cdir) {
+                        self.status_is_error = true;
+                        self.status_text = e;
+                    } else {
+                        let mut to_restore: Vec<(String, String)> = self
+                            .state
+                            .active_swaps
+                            .values()
+                            .filter(|r| r.kind == "BALL")
+                            .map(|r| (r.target_pkg.clone(), r.target_desc.clone()))
+                            .collect();
+                        for (pkg, lbl) in [
+                            ("GameInfo_Soccar_SF.upk", "Match Ball"),
+                            ("Mutators_SF.upk", "Mutators Ball"),
+                            ("Mutators_Balls_SF.upk", "Mutator Balls"),
+                        ] {
+                            if self.is_pkg_swapped(pkg)
+                                && !to_restore.iter().any(|(p, _)| p.eq_ignore_ascii_case(pkg))
+                            {
+                                to_restore.push((pkg.into(), lbl.into()));
                             }
                         }
-                    }
-                    let total_cnt = to_restore.len();
-                    let mut first_err: Option<String> = None;
-                    for (pkg, lbl) in to_restore {
-                        self.restore_target_pkg(&pkg, &lbl);
-                        if self.status_is_error && first_err.is_none() {
-                            first_err = Some(self.status_text.clone());
-                        }
-                    }
-                    if let Some(err) = first_err {
-                        self.status_is_error = true;
-                        self.status_text = err;
-                    } else if total_cnt > 1 {
+                        self.is_busy = true;
                         self.status_is_error = false;
-                        self.status_text = format!("Restored {} Match Ball package(s) to vanilla", total_cnt);
+                        self.status_text = "Restoring Match Ball packages to vanilla...".into();
+                        self.spawn_op_with_repaint(move |tx| {
+                            if let Ok(entries) = fs::read_dir(&cdir) {
+                                for e in entries.flatten() {
+                                    let nm = e.file_name().to_string_lossy().to_string();
+                                    let low = nm.to_ascii_lowercase();
+                                    if low.starts_with("gameinfo_") && low.ends_with("_sf.upk.bak") {
+                                        let base = nm[..nm.len() - 4].to_string();
+                                        if !to_restore.iter().any(|(p, _)| p.eq_ignore_ascii_case(&base)) {
+                                            to_restore.push((base.clone(), base));
+                                        }
+                                    }
+                                }
+                            }
+                            let mut cleared_pkgs = Vec::new();
+                            let mut failed = Vec::new();
+                            for (pkg, lbl) in to_restore {
+                                let p = cdir.join(&pkg);
+                                let bak_ex = bak_path_for(&p).exists() || vault_backup_path(&p).exists();
+                                if restore_single_package(&p) || !bak_ex {
+                                    append_swap_history_log(&format!("RESTORE {} ({})", lbl, pkg));
+                                    cleared_pkgs.push(pkg);
+                                } else {
+                                    failed.push(lbl);
+                                }
+                            }
+                            clear_rl_texture_cache();
+                            let ok = failed.is_empty();
+                            let msg = if ok {
+                                format!("Restored {} Match Ball package(s) to vanilla", cleared_pkgs.len())
+                            } else {
+                                format!("Failed restoring {} — make sure Rocket League is closed", failed[0])
+                            };
+                            let _ = tx.send(WorkerEvent::OperationDone {
+                                success: ok,
+                                message: msg,
+                                swapped_pkgs: vec![],
+                                cleared_pkgs,
+                                studio_delta: None,
+                            });
+                        });
                     }
                 }
             });

@@ -321,7 +321,14 @@ fn deduplicate_and_collect_workshop_library() -> (usize, Vec<WorkshopMapEntry>) 
             .metadata()
             .and_then(|md| md.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let key = (sanitize_slug(&m.name), m.map_file_rel.to_lowercase());
+        let slug = sanitize_slug(&m.name);
+        // Never collapse unrelated non-ASCII map names (whose ASCII slug is empty) onto the same dedup key!
+        let dedup_name_key = if slug.is_empty() {
+            m.id.to_lowercase()
+        } else {
+            slug
+        };
+        let key = (dedup_name_key, m.map_file_rel.to_lowercase());
         by_key.entry(key).or_default().push((dir, m, mtime));
     }
 
@@ -1583,6 +1590,9 @@ mod tests {
     #[test]
     fn zip_importer_prefers_primary_udk_over_larger_texture_upk() {
         use std::io::Write;
+        let _g = crate::upk_engine::TEST_HUB_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join("rl_test_zip_primary_udk");
         let hub = tmp.join("hub");
         let _ = fs::remove_dir_all(&tmp);

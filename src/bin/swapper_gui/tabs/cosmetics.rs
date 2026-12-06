@@ -53,6 +53,7 @@ impl RLSwapperGui {
             let preview_key = want_item.as_ref().map(|w| {
                 Self::queue_item_icon(
                     &self.icon_job_tx,
+                    self.cooked_dir_gen,
                     &self.cooked_dir,
                     &self.gpu_icons,
                     &mut self.pending_icons,
@@ -523,6 +524,7 @@ impl RLSwapperGui {
             let mut new_have = None;
             let mut rclick_pin: Option<(String, String)> = None;
             let cooked_dir_str = self.cooked_dir.as_str();
+            let cooked_gen = self.cooked_dir_gen;
             let icon_job_tx = &self.icon_job_tx;
             let gpu_icons = &self.gpu_icons;
             let pending_icons = &mut self.pending_icons;
@@ -562,7 +564,7 @@ impl RLSwapperGui {
                                         let Some(&raw_idx) = self.cached_want_idxs.get(row_i) else { continue };
                                         let Some(it) = list.get(raw_idx) else { continue };
                                         let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
-                                        let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
+                                        let fk = Self::queue_item_icon(icon_job_tx, cooked_gen, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
                                         let tid = gpu_icons.get(&fk).map(|t| t.id());
                                         let hb = if is_fav && !is_body_now {
                                             Some(("*", LEMON))
@@ -617,7 +619,7 @@ impl RLSwapperGui {
                                         let Some(it) = list.get(raw_idx) else { continue };
                                         let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
                                         let swapped = is_pkg_swapped_cached(&it.asset_package, active_swaps, bak_set);
-                                        let fk = Self::queue_item_icon(icon_job_tx, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
+                                        let fk = Self::queue_item_icon(icon_job_tx, cooked_gen, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
                                         let tid = gpu_icons.get(&fk).map(|t| t.id());
                                         let tag = if swapped {
                                             Some(("SWAPPED", MINT))

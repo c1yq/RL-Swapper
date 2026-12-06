@@ -83,7 +83,7 @@ pub struct PaintColorSpec {
 impl PaintColorSpec {
     pub fn srgb_hex_to_linear(hex: &str) -> (String, (f32, f32, f32)) {
         let h = hex.trim().trim_start_matches('#');
-        let (r8, g8, b8) = if h.len() == 6 {
+        let (r8, g8, b8) = if h.is_ascii() && h.len() == 6 {
             (
                 u8::from_str_radix(&h[0..2], 16).unwrap_or(255),
                 u8::from_str_radix(&h[2..4], 16).unwrap_or(255),
@@ -118,7 +118,7 @@ impl PaintColorSpec {
 
     pub fn rgb8(&self) -> [u8; 3] {
         let h = self.hex_srgb.trim_start_matches('#');
-        if h.len() == 6 {
+        if h.is_ascii() && h.len() == 6 {
             [
                 u8::from_str_radix(&h[0..2], 16).unwrap_or(255),
                 u8::from_str_radix(&h[2..4], 16).unwrap_or(255),
@@ -1140,15 +1140,7 @@ pub fn inspect_upk_color_profile(upk: &UnpackedUpk, pkg_name: &str) -> ItemColor
 /// on success, or `None` if the package cannot currently be read/unpacked (avoiding permanent caching of transient I/O errors).
 pub fn inspect_item_color_profile_opt(cooked_dir: &Path, pkg_name: &str) -> Option<ItemColorProfile> {
     let live = cooked_dir.join(pkg_name);
-    let bak = bak_path_for(&live);
-    let vault = vault_backup_path(&live);
-    let src = if bak.is_file() {
-        bak
-    } else if vault.is_file() {
-        vault
-    } else {
-        live
-    };
+    let src = pristine_source_path_or_live(&live);
     let (upk, _) = unpack_upk_from_disk(&src).ok()?;
     Some(inspect_upk_color_profile(&upk, pkg_name))
 }

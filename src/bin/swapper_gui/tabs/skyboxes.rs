@@ -6,7 +6,7 @@ impl RLSwapperGui {
     pub(crate) fn render_skyboxes_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         if self.sky_custom_img.is_none() {
             let preset_nm = SKY_PRESETS.get(self.sky_preset_idx).copied().unwrap_or(SKY_PRESETS[0]);
-            self.sky_custom_img = Some(generate_procedural_sky(preset_nm, 1024, 512));
+            self.sky_custom_img = Some(generate_procedural_sky(preset_nm, 2048, 1024));
             self.sky_label = preset_nm.into();
             self.sky_preview_dirty = true;
         }
@@ -108,7 +108,7 @@ impl RLSwapperGui {
                     let sel = self.sky_preset_idx == i && self.sky_label == p;
                     if segmented_btn(hui, sel, p) {
                         self.sky_preset_idx = i;
-                        self.sky_custom_img = Some(generate_procedural_sky(p, 1024, 512));
+                        self.sky_custom_img = Some(generate_procedural_sky(p, 2048, 1024));
                         self.sky_label = p.into();
                         self.sky_preview_dirty = true;
                     }
@@ -118,14 +118,21 @@ impl RLSwapperGui {
                         .add_filter("Sky Panorama", &["png", "jpg", "jpeg", "webp"])
                         .pick_file()
                     {
-                        if let Ok(im) = image::open(&p) {
-                            let rgba = im.to_rgba8();
-                            let lbl = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Custom Sky").to_string();
-                            let _ = save_custom_image_to_library("Skies", &lbl, &rgba);
-                            self.saved_skies_at = None;
-                            self.sky_custom_img = Some(rgba);
-                            self.sky_label = lbl;
-                            self.sky_preview_dirty = true;
+                        match image::open(&p) {
+                            Ok(im) => {
+                                let rgba = im.to_rgba8();
+                                let lbl = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Custom Sky").to_string();
+                                let _ = save_custom_image_to_library("Skies", &lbl, &rgba);
+                                self.saved_skies_at = None;
+                                self.sky_custom_img = Some(rgba);
+                                self.sky_label = lbl;
+                                self.sky_preview_dirty = true;
+                                self.status_is_error = false;
+                            }
+                            Err(e) => {
+                                self.status_is_error = true;
+                                self.status_text = format!("Could not load sky image: {e}");
+                            }
                         }
                     }
                 }
@@ -279,29 +286,29 @@ impl RLSwapperGui {
                 self.spawn_op_with_repaint(move |tx| {
                     match inject_custom_sky_into_arena_with_options(&cdir, &pkg, &img, bright, hide, match_light) {
                         Ok((msg, mod_pkgs)) => {
-                            let recs: Vec<ActiveSwapRecord> = mod_pkgs
-                                .into_iter()
-                                .enumerate()
-                                .map(|(idx, mpkg)| {
-                                    let is_primary = idx == 0;
-                                    ActiveSwapRecord {
-                                        target_pkg: mpkg,
-                                        donor_desc: lbl.clone(),
-                                        target_desc: if is_primary {
-                                            title.clone()
-                                        } else {
-                                            format!("{} (Lighting)", title)
-                                        },
-                                        kind: "SKY".into(),
-                                        slot: if is_primary {
-                                            "Arena Skybox".into()
-                                        } else {
-                                            "Arena Lighting".into()
-                                        },
-                                        ..Default::default()
-                                    }
-                                })
-                                .collect();
+                            // Push companion lighting UPKs BEFORE primary skybox UPK so primary sits on top
+                            // of swap_history and Undo restores both skybox + companion lighting together.
+                            let mut recs: Vec<ActiveSwapRecord> = Vec::with_capacity(mod_pkgs.len());
+                            for mpkg in mod_pkgs.iter().skip(1) {
+                                recs.push(ActiveSwapRecord {
+                                    target_pkg: mpkg.clone(),
+                                    donor_desc: lbl.clone(),
+                                    target_desc: format!("{} (Lighting)", title),
+                                    kind: "SKY".into(),
+                                    slot: "Arena Lighting".into(),
+                                    ..Default::default()
+                                });
+                            }
+                            if let Some(primary_pkg) = mod_pkgs.first() {
+                                recs.push(ActiveSwapRecord {
+                                    target_pkg: primary_pkg.clone(),
+                                    donor_desc: lbl.clone(),
+                                    target_desc: title.clone(),
+                                    kind: "SKY".into(),
+                                    slot: "Arena Skybox".into(),
+                                    ..Default::default()
+                                });
+                            }
                             let mut cleared_pkgs = Vec::new();
                             if !match_light {
                                 if let Some(comp_pkg) = sky_owned_comp {
@@ -312,7 +319,7 @@ impl RLSwapperGui {
                                 }
                             }
                             let mut sd = StudioStateDelta::default();
-                            if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
+                            if let Some(f) = save_studio_png_file("sky.png", &img, 4096) {
                                 sd.sky = Some(ActiveCustomSkyRef {
                                     label: lbl,
                                     target_pkgs: vec![(title, pkg)],
@@ -363,17 +370,7 @@ impl RLSwapperGui {
                 self.spawn_op_with_repaint(move |tx| {
                     match inject_custom_sky_batch_with_options(&cdir, &arenas, &img, bright, hide, match_light, |_, _, _| {}) {
                         Ok((succ, companions, skips)) => {
-                            let mut recs: Vec<ActiveSwapRecord> = succ
-                                .iter()
-                                .map(|(title, pkg)| ActiveSwapRecord {
-                                    target_pkg: pkg.clone(),
-                                    donor_desc: lbl.clone(),
-                                    target_desc: title.clone(),
-                                    kind: "SKY".into(),
-                                    slot: "Arena Skybox".into(),
-                                    ..Default::default()
-                                })
-                                .collect();
+                            let mut recs: Vec<ActiveSwapRecord> = Vec::with_capacity(companions.len() + succ.len());
                             for (title, pkg) in &companions {
                                 recs.push(ActiveSwapRecord {
                                     target_pkg: pkg.clone(),
@@ -384,9 +381,19 @@ impl RLSwapperGui {
                                     ..Default::default()
                                 });
                             }
+                            for (title, pkg) in &succ {
+                                recs.push(ActiveSwapRecord {
+                                    target_pkg: pkg.clone(),
+                                    donor_desc: lbl.clone(),
+                                    target_desc: title.clone(),
+                                    kind: "SKY".into(),
+                                    slot: "Arena Skybox".into(),
+                                    ..Default::default()
+                                });
+                            }
                             let mut sd = StudioStateDelta::default();
                             if !succ.is_empty() {
-                                if let Some(f) = save_studio_png_file("sky.png", &img, 1024) {
+                                if let Some(f) = save_studio_png_file("sky.png", &img, 4096) {
                                     sd.sky = Some(ActiveCustomSkyRef {
                                         label: lbl,
                                         target_pkgs: succ.clone(),

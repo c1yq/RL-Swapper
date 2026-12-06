@@ -52,7 +52,7 @@ impl RLSwapperGui {
                                     ..Default::default()
                                 };
                                 let mut sd = StudioStateDelta::default();
-                                if let Some(f) = save_studio_png_file("pfp.png", &img, 512) {
+                                if let Some(f) = save_studio_png_file("pfp.png", &img, 1024) {
                                     sd.pfp = Some(ActiveCustomPfpRef {
                                         border_pkg: pkg,
                                         border_desc: lbl,
@@ -115,9 +115,15 @@ impl RLSwapperGui {
             ui.horizontal_wrapped(|ui| {
                 if ui.add(pill_button("Choose Picture", TEXT_PRIMARY)).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file() {
-                        if let Ok(im) = image::open(&p) {
-                            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            self.open_image_cropper(ctx, CropTarget::Pfp, Some(p), im.to_rgba8(), fname);
+                        match image::open(&p) {
+                            Ok(im) => {
+                                let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                self.open_image_cropper(ctx, CropTarget::Pfp, Some(p), im.to_rgba8(), fname);
+                            }
+                            Err(e) => {
+                                self.status_is_error = true;
+                                self.status_text = format!("Could not load avatar image: {e}");
+                            }
                         }
                     }
                 }
@@ -346,9 +352,15 @@ impl RLSwapperGui {
             ui.horizontal_wrapped(|ui| {
                 if ui.add(pill_button("Choose Image", TEXT_PRIMARY)).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file() {
-                        if let Ok(im) = image::open(&p) {
-                            let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            self.open_image_cropper(ctx, CropTarget::Banner, Some(p), im.to_rgba8(), fname);
+                        match image::open(&p) {
+                            Ok(im) => {
+                                let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                self.open_image_cropper(ctx, CropTarget::Banner, Some(p), im.to_rgba8(), fname);
+                            }
+                            Err(e) => {
+                                self.status_is_error = true;
+                                self.status_text = format!("Could not load banner image: {e}");
+                            }
                         }
                     }
                 }

@@ -718,18 +718,8 @@ pub(super) fn car_skin_prefix_for_target(target_pkg: &str) -> Option<String> {
 }
 
 pub(super) fn resolve_pristine_donor_path(p: &Path) -> Option<PathBuf> {
-    let vpath = vault_backup_path(p);
-    if vpath.is_file() {
-        return Some(vpath);
-    }
-    let bpath = bak_path_for(p);
-    if bpath.is_file() {
-        return Some(bpath);
-    }
-    if p.is_file() {
-        return Some(p.to_path_buf());
-    }
-    None
+    let src = pristine_source_path_or_live(p);
+    src.is_file().then_some(src)
 }
 
 pub(super) fn find_diffuse_donor_for_target(
@@ -1436,12 +1426,12 @@ pub fn inject_alphaconsole_decal_with_options(
     // Legacy single-image decals (texture-only package without MIC parameters)
     if replacements.is_empty() && added_exports.is_empty() {
         if let Some(ref s_img) = pack.skin_img.as_ref().or(pack.diffuse_base_img.as_ref()) {
-            let target_dim = if s_img.width() >= 768 { 1024 } else { 512 };
+            let target_dim = cap_studio_tex_dim(s_img, None);
             for idx in &chosen_tex_fallback {
                 let exp = &upk.exports[*idx];
                 let orig_serial = &upk.file_bytes[exp.serial_offset..exp.serial_offset + exp.serial_size];
                 let (_, fmt, _, _, _) = parse_tex2d_header_props(&upk, orig_serial);
-                let dim = if fmt == "PF_A8R8G8B8" { target_dim.min(512) } else { target_dim };
+                let dim = if fmt == "PF_A8R8G8B8" { target_dim.min(1024) } else { target_dim };
                 if let Ok((new_serial, _, _)) =
                     build_inline_texture2d_serial_with_names(&upk, orig_serial, s_img, dim, dim, false, &mut added_names)
                 {

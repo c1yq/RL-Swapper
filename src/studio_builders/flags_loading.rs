@@ -20,15 +20,15 @@ use super::ball_presets::*;
 /// - Bottom hem band: `y = 1843..2048` (`10.00%`)
 pub const RL_FLAG_ASPECT: f32 = 1464.0 / 1024.0;
 
-/// Composes a `512x1024` texture matching Rocket League's exact vanilla `CountryFlag_*_D` UV layout:
-/// - `y = 0..190`: dark pole sleeve (`rgb(41, 40, 41)`)
-/// - `y = 190..922` (`512x732`): flag artwork rotated 90° CW so horizontal `10:7` flags fly right-side up
-/// - `y = 922..1024`: bottom hem border (`rgb(41, 40, 41)`)
+/// Composes a native `1024x2048` texture matching Rocket League's exact vanilla `CountryFlag_*_D` UV layout:
+/// - `y = 0..379`: dark pole sleeve (`rgb(41, 40, 41)`)
+/// - `y = 379..1843` (`1024x1464`): flag artwork rotated 90° CW so horizontal `10:7` flags fly right-side up
+/// - `y = 1843..2048`: bottom hem border (`rgb(41, 40, 41)`)
 pub fn compose_rl_flag_uv_texture(flag_img: &RgbaImage) -> RgbaImage {
-    let mut canvas = RgbaImage::from_pixel(512, 1024, Rgba([41, 40, 41, 255]));
+    let mut canvas = RgbaImage::from_pixel(1024, 2048, Rgba([41, 40, 41, 255]));
     let rotated = imageops::rotate90(flag_img);
-    let fitted = imageops::resize(&rotated, 512, 732, FilterType::Lanczos3);
-    imageops::replace(&mut canvas, &fitted, 0, 190);
+    let fitted = imageops::resize(&rotated, 1024, 1464, FilterType::Lanczos3);
+    imageops::replace(&mut canvas, &fitted, 0, 379);
     canvas
 }
 
@@ -86,8 +86,8 @@ pub fn inject_custom_antenna_flag(
                 &donor_upk,
                 orig_ser,
                 &composed_flag,
-                512,
                 1024,
+                2048,
                 false,
                 &mut added_names,
             )?;
@@ -273,8 +273,8 @@ pub(super) fn patch_single_loading_pkg(
                     &upk,
                     orig_ser,
                     screen_img,
-                    tw.max(1024),
-                    th.max(512),
+                    tw.max(2048),
+                    th.max(1024),
                     false,
                     &mut added_names,
                     0,

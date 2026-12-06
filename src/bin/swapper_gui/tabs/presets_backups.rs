@@ -142,13 +142,15 @@ impl RLSwapperGui {
                                                 .on_hover_text("Export single-file shareable .rlpack (swaps + decals + ball + boost + graphics) for Discord")
                                                 .clicked()
                                             {
-                                                let default_nm = format!("{}.rlpack", pr.name.replace(' ', "_"));
+                                                let fresh = load_preset_from_folder(&preset_folder_for_name(&pr.name))
+                                                    .unwrap_or_else(|| pr.clone());
+                                                let default_nm = format!("{}.rlpack", sanitize_folder_label(&fresh.name));
                                                 if let Some(sp) = rfd::FileDialog::new()
                                                     .add_filter("RL Swapper Pack", &["rlpack"])
                                                     .set_file_name(&default_nm)
                                                     .save_file()
                                                 {
-                                                    match export_rlpack_file(pr, &sp) {
+                                                    match export_rlpack_file(&fresh, &sp) {
                                                         Ok(()) => {
                                                             self.status_is_error = false;
                                                             self.status_text = format!("Exported shareable pack {}", sp.display());
@@ -161,9 +163,22 @@ impl RLSwapperGui {
                                                 }
                                             }
                                             if rui.add(pill_button("JSON", TEXT_SECONDARY)).clicked() {
-                                                if let Some(sp) = rfd::FileDialog::new().set_file_name(&format!("{}.json", pr.name.replace(' ', "_"))).save_file() {
-                                                    if let Ok(js) = serde_json::to_string_pretty(pr) {
-                                                        let _ = fs::write(sp, js);
+                                                let fresh = load_preset_from_folder(&preset_folder_for_name(&pr.name))
+                                                    .unwrap_or_else(|| pr.clone());
+                                                let default_nm = format!("{}.json", sanitize_folder_label(&fresh.name));
+                                                if let Some(sp) = rfd::FileDialog::new().set_file_name(&default_nm).save_file() {
+                                                    match serde_json::to_string_pretty(&fresh)
+                                                        .map_err(|e| format!("Serialize error: {e}"))
+                                                        .and_then(|js| fs::write(&sp, js).map_err(|e| format!("Write failed: {e}")))
+                                                    {
+                                                        Ok(()) => {
+                                                            self.status_is_error = false;
+                                                            self.status_text = format!("Exported JSON {}", sp.display());
+                                                        }
+                                                        Err(e) => {
+                                                            self.status_is_error = true;
+                                                            self.status_text = e;
+                                                        }
                                                     }
                                                 }
                                             }
@@ -217,7 +232,17 @@ impl RLSwapperGui {
                 if white_cta_button(rui, !self.is_busy && !self.rl_running, "Restore All", 116.0) {
                     self.reset_all_swaps();
                 }
-                if rui.add_enabled(!self.is_busy, pill_button("Fix Issues", TEXT_PRIMARY)).clicked() {
+                if rui
+                    .add_enabled(
+                        !self.is_busy && !self.rl_running && self.has_active_loadout(),
+                        pill_button("Re-Apply All", MINT),
+                    )
+                    .on_hover_text("Re-apply all active swaps & studio mods onto current game files (ideal after a Rocket League update or Verify Files)")
+                    .clicked()
+                {
+                    self.reapply_all_active_swaps();
+                }
+                if rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Fix Issues", TEXT_PRIMARY)).clicked() {
                     let cdir = PathBuf::from(&self.cooked_dir);
                     if let Err(e) = ensure_rl_closed_for_write(&cdir) {
                         self.status_is_error = true;
@@ -264,12 +289,19 @@ impl RLSwapperGui {
                                 } else {
                                     (true, format!("Health check: {}", parts.join(" · ")))
                                 };
+                                let mut cleared_pkgs = sum.cleaned_stale_pkgs;
+                                cleared_pkgs.extend(sum.repaired_border_pkgs);
+                                let sd = StudioStateDelta {
+                                    pfp_preview_dirty: sum.repaired_borders > 0 || sum.healed_contaminated_baks > 0,
+                                    force_refresh_swaps: !cleared_pkgs.is_empty(),
+                                    ..Default::default()
+                                };
                                 let _ = tx.send(WorkerEvent::OperationDone {
                                     success: ok,
                                     message,
                                     swapped_pkgs: vec![],
-                                    cleared_pkgs: vec![],
-                                    studio_delta: None,
+                                    cleared_pkgs,
+                                    studio_delta: Some(sd),
                                 });
                             }
                             Err(e) => {

@@ -20,6 +20,7 @@ impl RLSwapperGui {
         let mut open = self.show_reset_modal && !scrim_clicked;
         let mut restore_k: Option<(String, String)> = None;
         let mut trigger_all = false;
+        let mut trigger_reapply_all = false;
         egui::Window::new("Active Changes")
             .order(egui::Order::Foreground)
             .fade_in(false)
@@ -77,6 +78,7 @@ impl RLSwapperGui {
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                             let can_restore = !self.is_busy
+                                                && !self.rl_restarting
                                                 && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS" | "WORKSHOP"));
                                             if rui.add_enabled(can_restore, pill_button("Restore", CORAL)).clicked() {
                                                 restore_k = Some((rec.target_pkg.clone(), rec.target_desc.clone()));
@@ -93,7 +95,7 @@ impl RLSwapperGui {
                                             lui.add(egui::Label::new(RichText::new("TAInput.ini backup").color(TEXT_SECONDARY)).truncate().selectable(false));
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                            if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                            if rui.add_enabled(!self.is_busy && !self.rl_restarting, pill_button("Restore", CORAL)).clicked() {
                                                 restore_k = Some(("TAInput.ini".into(), "Controls (TAInput.ini)".into()));
                                             }
                                         });
@@ -108,7 +110,7 @@ impl RLSwapperGui {
                                             lui.add(egui::Label::new(RichText::new("TASystemSettings.ini backup").color(TEXT_SECONDARY)).truncate().selectable(false));
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                            if rui.add_enabled(!self.is_busy, pill_button("Restore", CORAL)).clicked() {
+                                            if rui.add_enabled(!self.is_busy && !self.rl_restarting, pill_button("Restore", CORAL)).clicked() {
                                                 restore_k = Some(("TASystemSettings.ini".into(), "Graphics (TASystemSettings.ini)".into()));
                                             }
                                         });
@@ -128,7 +130,7 @@ impl RLSwapperGui {
                                                 );
                                             });
                                             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                                if rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore", CORAL)).clicked() {
+                                                if rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Restore", CORAL)).clicked() {
                                                     restore_k = Some((pkg.clone(), pkg.clone()));
                                                 }
                                             });
@@ -138,15 +140,41 @@ impl RLSwapperGui {
                             });
                     });
                     ui.add_space(10.0);
-                    let w = ui.available_width().max(160.0);
-                    if white_cta_button(ui, !self.is_busy && !self.rl_running, "Restore Everything", w) {
-                        trigger_all = true;
-                    }
+                    ui.horizontal(|hui| {
+                        let gap = 8.0;
+                        let half = ((hui.available_width() - gap) * 0.5).max(110.0);
+                        if hui
+                            .add_enabled(
+                                !self.is_busy && !self.rl_running && !self.rl_restarting && self.has_active_loadout(),
+                                egui::Button::new(
+                                    RichText::new("Re-Apply All Swaps")
+                                        .font(FontId::monospace(11.0))
+                                        .color(MINT)
+                                        .strong(),
+                                )
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0_f32, MINT))
+                                .rounding(Rounding::ZERO)
+                                .min_size(Vec2::new(half, 30.0)),
+                            )
+                            .on_hover_text("Re-apply all active swaps & studio mods onto current game files (e.g. after a Rocket League update)")
+                            .clicked()
+                        {
+                            trigger_reapply_all = true;
+                        }
+                        if white_cta_button(hui, !self.is_busy && !self.rl_running && !self.rl_restarting, "Restore Everything", half) {
+                            trigger_all = true;
+                        }
+                    });
                 }
             });
         self.show_reset_modal = open;
         if let Some((pkg, lbl)) = restore_k {
             self.restore_target_pkg(&pkg, &lbl);
+        }
+        if trigger_reapply_all {
+            self.show_reset_modal = false;
+            self.reapply_all_active_swaps();
         }
         if trigger_all {
             self.reset_all_swaps();
@@ -288,7 +316,7 @@ impl RLSwapperGui {
                         } else {
                             "OPEN RELEASE"
                         };
-                        if white_cta_button(rui, !self.update_downloading, cta, 152.0) {
+                        if white_cta_button(rui, !self.update_downloading && !self.is_busy, cta, 152.0) {
                             if has_dl {
                                 do_install = true;
                             } else {
@@ -336,7 +364,7 @@ impl RLSwapperGui {
 
         let title = match modal.target {
             CropTarget::Pfp => "Cut Profile Picture (1:1)",
-            CropTarget::Banner => "Cut Player Banner (14:3)",
+            CropTarget::Banner => "Cut Player Banner (21:5)",
             CropTarget::Flag => "Cut Antenna Flag (10:7)",
             CropTarget::LoadingScreen => "Cut Loading Screen (16:9)",
             CropTarget::Splash => "Cut Startup Splash (512x512)",
@@ -361,6 +389,7 @@ impl RLSwapperGui {
             )
             .fixed_size(Vec2::new(580.0, 448.0))
             .show(ctx, |ui| {
+                let kb_busy_before = ctx.wants_keyboard_input();
                 let (sw, sh) = modal.source_img.dimensions();
                 let (rx, ry, rw, rh) = compute_crop_rect(sw, sh, aspect, modal.zoom, modal.pan_x, modal.pan_y);
                 let (out_w, out_h) = modal.target.output_dims(rw);
@@ -510,7 +539,7 @@ impl RLSwapperGui {
                         apply_cut = Some((modal.target, stretched, modal.filename.clone(), modal.source_path.clone()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        let enter_apply = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                        let enter_apply = !kb_busy_before && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
                         if white_cta_button(rui, true, "Apply Cut", 104.0) || enter_apply {
                             let cut = crop_and_resize_rgba(
                                 &modal.source_img,
@@ -607,6 +636,7 @@ impl RLSwapperGui {
             )
             .fixed_size(Vec2::new(620.0, 344.0))
             .show(ctx, |ui| {
+                let kb_busy_before = ctx.wants_keyboard_input();
                 ui.horizontal(|hui| {
                     hui.label(
                         RichText::new("SLIDE LEFT / RIGHT HANDLES TO CUT  ·  DRAG CENTER TO MOVE")
@@ -875,7 +905,7 @@ impl RLSwapperGui {
                             .strong(),
                     );
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        let space_play = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
+                        let space_play = !kb_busy_before && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
                         if rui
                             .add(pill_button(
                                 if is_preview_playing { "■ Stop" } else { "▶ Preview Cut" },
@@ -932,7 +962,7 @@ impl RLSwapperGui {
                         stop_preview_now = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        let enter_apply = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                        let enter_apply = !kb_busy_before && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
                         if white_cta_button(rui, true, "Apply Cut", 104.0) || enter_apply {
                             apply_payload = Some((
                                 modal.raw_pcm.clone(),

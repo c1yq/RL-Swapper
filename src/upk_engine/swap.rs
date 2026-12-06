@@ -843,7 +843,12 @@ pub fn build_surgically_rewired_upk_with_guid(
     let old_gap_start = name_off + enc_aligned;
     let old_gap_end = pfx.total_header_size;
     let new_gap_target_len = (old_gap_end as isize - old_gap_start as isize + (extra_file_shift - size_growth)).max(0) as usize;
-    let existing_gap = &donor_data[old_gap_start..old_gap_end.min(donor_data.len())];
+    let clamped_gap_end = old_gap_end.min(donor_data.len());
+    let existing_gap = if old_gap_start < clamped_gap_end {
+        &donor_data[old_gap_start..clamped_gap_end]
+    } else {
+        &[]
+    };
     if new_gap_target_len <= existing_gap.len() {
         output.extend_from_slice(&existing_gap[..new_gap_target_len]);
     } else {
@@ -957,18 +962,27 @@ pub fn ensure_rl_closed_for_write(cooked_dir: &Path) -> Result<(), String> {
 /// Redirects `ProductAttribute_PaintSettings_TA` (`PaintParameterName`, `MaterialName`) and `ProductOverride_*`
 /// paint parameter names to `"RLSwapperNoPaint"` so Rocket League's inventory paint attribute is completely ignored,
 /// rendering an owned painted item cleanly unpainted.
+/// Lazily inserts `"RLSwapperNoPaint"` into `added_names` ONLY when at least one NameProperty is actually rewritten.
 pub fn strip_paint_settings_in_upk(
     upk: &UnpackedUpk,
     buf: &mut [u8],
     added_names: &mut Vec<String>,
 ) -> usize {
-    let no_paint_idx = if let Some(id) = upk.find_name_index("RLSwapperNoPaint") {
+    let mut cached_no_paint_idx: Option<i32> = None;
+    let mut get_no_paint_idx = |added: &mut Vec<String>| -> i32 {
+        if let Some(id) = cached_no_paint_idx {
+            return id;
+        }
+        let id = if let Some(id) = upk.find_name_index("RLSwapperNoPaint") {
+            id
+        } else if let Some(pos) = added.iter().position(|n| n.eq_ignore_ascii_case("RLSwapperNoPaint")) {
+            (upk.names.len() + pos) as i32
+        } else {
+            added.push("RLSwapperNoPaint".to_string());
+            (upk.names.len() + added.len() - 1) as i32
+        };
+        cached_no_paint_idx = Some(id);
         id
-    } else if let Some(pos) = added_names.iter().position(|n| n.eq_ignore_ascii_case("RLSwapperNoPaint")) {
-        (upk.names.len() + pos) as i32
-    } else {
-        added_names.push("RLSwapperNoPaint".to_string());
-        (upk.names.len() + added_names.len() - 1) as i32
     };
 
     let mut edits = 0usize;
@@ -989,6 +1003,7 @@ pub fn strip_paint_settings_in_upk(
                         "PaintParameterName" | "MaterialName" | "PaintFinishParameterName"
                     )
                 {
+                    let no_paint_idx = get_no_paint_idx(added_names);
                     write_i32_le(buf, abs, no_paint_idx);
                     write_i32_le(buf, abs + 4, 0);
                     edits += 1;
@@ -1020,6 +1035,7 @@ pub fn strip_paint_settings_in_upk(
                             if ep.name == "PaintParameterName" && ep.tag_type == "NameProperty" && ep.size == 8 {
                                 let abs = arr_abs + ep.value_offset;
                                 if abs + 8 <= buf.len() {
+                                    let no_paint_idx = get_no_paint_idx(added_names);
                                     write_i32_le(buf, abs, no_paint_idx);
                                     write_i32_le(buf, abs + 4, 0);
                                     edits += 1;
@@ -1057,6 +1073,12 @@ pub fn swap_item_packages_with_options(
         let mut mod_bytes = upk.file_bytes.clone();
         let mut added_names = Vec::new();
         let edits = strip_paint_settings_in_upk(&upk, &mut mod_bytes, &mut added_names);
+        if edits == 0 {
+            return Ok(format!(
+                "{} has no paintable attributes to strip (left untouched)",
+                target_item.product
+            ));
+        }
         let built = rebuild_upk_with_mod_resized_added_and_names_to_vec(
             &orig_raw,
             &upk,
@@ -1206,14 +1228,13 @@ pub fn swap_item_packages_with_paint_options(
         let built = if !paint_reps.is_empty() || !all_added_names.is_empty() {
             let extra_reps = if paint_reps.is_empty() && color_edits == 0 {
                 if let Some(ref prim) = paint_opts.primary {
-                    let (tex_reps, tex_added_names) =
-                        crate::custom_studio::build_tinted_texture_replacements_with_names(&donor_upk, cooked_dir, prim);
+                    let tex_reps = crate::custom_studio::build_tinted_texture_replacements_into(
+                        &donor_upk,
+                        cooked_dir,
+                        prim,
+                        &mut all_added_names,
+                    );
                     tex_tints = tex_reps.len();
-                    for nm in tex_added_names {
-                        if !all_added_names.iter().any(|x| x.eq_ignore_ascii_case(&nm)) {
-                            all_added_names.push(nm);
-                        }
-                    }
                     tex_reps
                 } else {
                     Vec::new()
@@ -1349,8 +1370,9 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
     let low_p = product.to_lowercase();
     let low_f = asset_package.to_lowercase();
 
-    // Merc Hitbox
-    if low_p.contains("merc")
+    // Merc Hitbox (avoid matching "mercedes" as "merc"!)
+    if ((low_p == "merc" || low_p.starts_with("merc ") || low_p.contains(" merc") || low_f.contains("body_merc"))
+        && !low_p.contains("mercedes"))
         || low_p.contains("battle bus")
         || low_p.contains("nomad")
         || low_p.contains("sweet tooth")
@@ -1492,6 +1514,8 @@ pub struct HealthRepairSummary {
     pub unrecoverable_contaminated: Vec<String>,
     pub cleaned_stale_baks: usize,
     pub cleaned_temp_files: usize,
+    pub cleaned_stale_pkgs: Vec<String>,
+    pub repaired_border_pkgs: Vec<String>,
 }
 
 /// Scans `cooked_dir`, scoped `Pristine Vault`, and the RL texture cache to report integrity & contamination.
@@ -1518,8 +1542,8 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
             let low = nm.to_lowercase();
             if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
                 rep.total_bak_files += 1;
-                let base_pkg = nm[..nm.len() - 4].to_string();
-                let base_low = low[..low.len() - 4].to_string();
+                let base_pkg = strip_bak_suffix_ci(&nm).to_string();
+                let base_low = base_pkg.to_lowercase();
                 if base_pkg.eq_ignore_ascii_case("Labs_Underpass_P.upk") {
                     rep.underpass_swapped = true;
                 }
@@ -1565,11 +1589,27 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
                         .ok()
                         .zip(fs::metadata(&live_p).ok())
                         .is_some_and(|(a, b)| a.len() == b.len() && a.len() > 0);
-                    if same_size {
+                    let live_eq_bak = if same_size {
                         match (sha256_file_meta(&bak_p), sha256_file_meta(&live_p)) {
-                            (Ok((h1, _, _)), Ok((h2, _, _))) if h1 == h2 => Some(base_pkg),
-                            _ => None,
+                            (Ok((h1, _, _)), Ok((h2, _, _))) => h1 == h2,
+                            _ => false,
                         }
+                    } else {
+                        false
+                    };
+                    // Also flag `.bak` stale if RL updated/verified `live_p` to clean newer official bytes
+                    // (live has no contamination markers and differs from our recorded `modded_sha256`).
+                    let live_updated_to_new_vanilla = if !live_eq_bak
+                        && detect_file_contamination(&live_p, Some(&live_p)).is_none()
+                    {
+                        get_manifest_record(&live_p)
+                            .and_then(|r| r.modded_sha256)
+                            .is_some_and(|msha| sha256_file_meta(&live_p).is_ok_and(|(lh, _, _)| lh != msha))
+                    } else {
+                        false
+                    };
+                    if live_eq_bak || live_updated_to_new_vanilla {
+                        Some(base_pkg)
                     } else {
                         None
                     }
@@ -1697,18 +1737,35 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
         }
     }
 
-    // 3. Remove stale `.bak` files where live game file is already byte-identical to clean `.bak`
+    // 3. Remove stale `.bak` files where live game file is already clean vanilla (either byte-identical
+    //    to `.bak` or updated by an official RL patch), refreshing Pristine Vault from the live file if newer.
     for pkg in &rep.stale_vanilla_baks {
         let live_p = resolve_live_path(pkg);
         let bak = bak_path_for(&live_p);
         let vpath = vault_backup_path(&live_p);
         if bak.is_file() && detect_file_contamination(&bak, Some(&live_p)).is_none() {
-            if !vpath.is_file() && validate_backup_file_integrity(&bak) {
+            if live_p.is_file()
+                && validate_backup_file_integrity(&live_p)
+                && detect_file_contamination(&live_p, Some(&live_p)).is_none()
+            {
+                let live_differs_from_vault = !vpath.is_file()
+                    || sha256_file_meta(&live_p)
+                        .ok()
+                        .zip(sha256_file_meta(&vpath).ok())
+                        .is_some_and(|((lh, _, _), (vh, _, _))| lh != vh);
+                if live_differs_from_vault {
+                    let _ = atomic_copy_file(&live_p, &vpath);
+                }
+                if let Ok((sha, sz, mt)) = sha256_file_meta(&live_p) {
+                    record_manifest_pristine(&live_p, sha, sz, mt);
+                }
+            } else if !vpath.is_file() && validate_backup_file_integrity(&bak) {
                 let _ = atomic_copy_file(&bak, &vpath);
             }
             if remove_file_checked(&bak).is_ok() {
                 clear_manifest_modded(&live_p);
                 sum.cleaned_stale_baks += 1;
+                sum.cleaned_stale_pkgs.push(pkg.clone());
             }
         }
     }
@@ -1724,9 +1781,11 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
             invalidate_avatar_border_cache(&live_p);
             clear_manifest_modded(&live_p);
             sum.repaired_borders += 1;
+            sum.repaired_border_pkgs.push(nm.clone());
         } else if repair_avatar_border_upk(&live_p) {
             clear_manifest_modded(&live_p);
             sum.repaired_borders += 1;
+            sum.repaired_border_pkgs.push(nm.clone());
         }
     }
 
@@ -2293,6 +2352,12 @@ mod health_tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mercedes_amg_gt_r_is_not_classified_as_merc_hitbox() {
+        assert_ne!(body_hitbox_for_item("Mercedes-AMG GT R", "Body_AMG_SF.upk"), CarHitbox::Merc);
+        assert_eq!(body_hitbox_for_item("Merc", "Body_Merc_SF.upk"), CarHitbox::Merc);
     }
 }
 

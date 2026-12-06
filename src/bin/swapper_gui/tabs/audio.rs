@@ -284,11 +284,28 @@ impl RLSwapperGui {
         } else {
             return;
         };
-        if self.audio_player.playing_key.as_deref() == Some(key.as_str()) {
+        let alt_bnk_key = if bnk_filename.filter(|s| !s.is_empty()).is_none() {
+            upk_pkg
+                .filter(|s| !s.is_empty())
+                .and_then(|u| self.audio_pkg_bnk_cache.get(&u.to_ascii_lowercase()))
+                .and_then(|opt| opt.as_deref())
+                .map(|b| format!("{}#{}", b.to_ascii_lowercase(), stream_idx))
+        } else {
+            None
+        };
+        let is_playing_this = self.audio_player.playing_key.as_deref() == Some(key.as_str())
+            || alt_bnk_key
+                .as_deref()
+                .is_some_and(|ak| self.audio_player.playing_key.as_deref() == Some(ak));
+        if is_playing_this {
             self.stop_audio_preview();
             return;
         }
-        if self.audio_loading_preview_key.as_deref() == Some(key.as_str()) {
+        let is_loading_this = self.audio_loading_preview_key.as_deref() == Some(key.as_str())
+            || alt_bnk_key
+                .as_deref()
+                .is_some_and(|ak| self.audio_loading_preview_key.as_deref() == Some(ak));
+        if is_loading_this {
             self.stop_audio_preview();
             return;
         }

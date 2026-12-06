@@ -36,17 +36,10 @@ pub fn load_pristine_vanilla_ball_1024(cooked_dir: &Path) -> Option<RgbaImage> {
         }
     }
     let soc_path = cooked_dir.join("GameInfo_Soccar_SF.upk");
-    let vpath = vault_backup_path(&soc_path);
-    let bpath = bak_path_for(&soc_path);
-    let src = if vpath.is_file() {
-        vpath
-    } else if bpath.is_file() {
-        bpath
-    } else if soc_path.is_file() {
-        soc_path
-    } else {
+    let src = pristine_source_path_or_live(&soc_path);
+    if !src.is_file() {
         return None;
-    };
+    }
     let (upk, _) = unpack_upk_from_disk(&src).ok()?;
     let idx = upk.exports.iter().position(|e| {
         upk.export_class_name(e) == "Texture2D"
@@ -246,9 +239,9 @@ pub fn inject_custom_ball_all_modes(
         .diffuse_img
         .width()
         .max(pack.diffuse_img.height())
-        .clamp(512, 1024)
+        .clamp(512, 2048)
         .next_power_of_two()
-        .min(1024);
+        .min(2048);
 
     let mut extra_pkgs: Vec<String> = Vec::new();
     // Always include Mutators_SF.upk because Rocket League loads it right after GameInfo_Soccar_SF.upk

@@ -40,7 +40,7 @@ pub(crate) use rl_swapper::mesh_3d::{
     DecalPaintFinish, StickerProjectionView,
 };
 pub(crate) use rl_swapper::studio_builders::{
-    analyze_sky_lighting_palette, build_custom_hud, build_custom_hud_with_legacy,
+    analyze_sky_lighting_palette, build_custom_hud_with_legacy,
     build_playable_stereo_wav, decode_user_audio_file, export_decal_project,
     extract_and_decode_item_or_bnk_preview, format_duration_short,
     generate_builtin_ball_look_for_cooked, generate_procedural_sky, import_decal_project,
@@ -407,6 +407,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) preset_clean_apply: bool,
     pub(crate) health_report: Option<CookedHealthReport>,
     pub(crate) health_bak_set: HashSet<String>,
+    pub(crate) health_scan_gen: u64,
     pub(crate) cooked_dir_exists: bool,
     pub(crate) swaps_revision: u64,
     pub(crate) show_reset_modal: bool,
@@ -423,8 +424,6 @@ pub(crate) struct RLSwapperGui {
     pub(crate) dwm_blackout_applied: bool,
     pub(crate) intro_small_icon_hidden: bool,
     pub(crate) owned_hicons: Vec<isize>,
-    pub(crate) pre_patch_snapshot: Option<LoadoutPreset>,
-    pub(crate) applying_pre_patch: bool,
     #[allow(dead_code)]
     pub(crate) snap_state: Option<(PathBuf, String, usize, u8)>,
 }
@@ -487,6 +486,7 @@ impl RLSwapperGui {
                     let (base_im, _) = mgr.get_icon_sync(&j.cooked_dir, &j.item, j.sz >= 48);
                     let comp = composite_icon_with_paint(&base_im, j.paint.as_ref(), j.sz);
                     let _ = tx_w.send(WorkerEvent::IconReady {
+                        cooked_dir_gen: j.cooked_dir_gen,
                         cache_key: j.cache_key,
                         rgba: comp,
                     });
@@ -832,6 +832,7 @@ impl RLSwapperGui {
             preset_clean_apply: true,
             health_report: None,
             health_bak_set: HashSet::new(),
+            health_scan_gen: 0,
             cooked_dir_exists,
             swaps_revision: 1,
             show_reset_modal: false,
@@ -848,19 +849,14 @@ impl RLSwapperGui {
             dwm_blackout_applied: false,
             intro_small_icon_hidden: false,
             owned_hicons: Vec::new(),
-            pre_patch_snapshot: load_pre_patch_snapshot(),
-            applying_pre_patch: false,
             snap_state: std::env::var_os("RL_SWAPPER_SCREENSHOT_DIR").map(|d| {
                 let pfx = std::env::var("RL_SWAPPER_SCREENSHOT_PREFIX").unwrap_or_else(|_| "ui".into());
                 (PathBuf::from(d), pfx, 0usize, 0u8)
             }),
         };
-        app.sync_rl_exe_patch_guard();
+        let _ = is_snap_mode;
         app.refresh_health_report();
         app.sync_studio_from_active(false);
-        if !is_snap_mode {
-            app.trigger_update_check(false);
-        }
         app
     }
 
@@ -881,7 +877,7 @@ impl RLSwapperGui {
     }
 
     fn trigger_update_download(&mut self, ctx: &egui::Context) {
-        if self.update_downloading {
+        if self.update_downloading || self.is_busy {
             return;
         }
         let Some(info) = self.update_available.clone() else {
@@ -895,17 +891,20 @@ impl RLSwapperGui {
         let tx = self.tx.clone();
         let ctx_cl = ctx.clone();
         thread::spawn(move || {
-            let mut last_sent = 0u64;
-            let res = download_update_binary_with_progress(&info, |dl, tot| {
-                if dl == 0 || dl.saturating_sub(last_sent) >= 65536 {
-                    last_sent = dl;
-                    let _ = tx.send(WorkerEvent::UpdateDownloadProgress {
-                        downloaded: dl,
-                        total: tot,
-                    });
-                    ctx_cl.request_repaint();
-                }
-            });
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut last_sent = 0u64;
+                download_update_binary_with_progress(&info, |dl, tot| {
+                    if dl == 0 || dl.saturating_sub(last_sent) >= 65536 {
+                        last_sent = dl;
+                        let _ = tx.send(WorkerEvent::UpdateDownloadProgress {
+                            downloaded: dl,
+                            total: tot,
+                        });
+                        ctx_cl.request_repaint();
+                    }
+                })
+            }))
+            .unwrap_or_else(|_| Err("Update download encountered an unexpected error".into()));
             let _ = tx.send(WorkerEvent::UpdateDownloadDone(res));
             ctx_cl.request_repaint();
         });
@@ -1162,7 +1161,10 @@ impl eframe::App for RLSwapperGui {
         // Drain worker events
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                WorkerEvent::HealthReady(rep) => {
+                WorkerEvent::HealthReady { gen, report: rep } => {
+                    if gen != self.health_scan_gen {
+                        continue;
+                    }
                     let new_set: HashSet<String> = rep
                         .bak_filenames
                         .iter()
@@ -1211,6 +1213,7 @@ impl eframe::App for RLSwapperGui {
                                 normalized_key =
                                     format!("{}#{}", bnk_n.to_ascii_lowercase(), stream_idx);
                                 self.audio_pkg_bnk_cache.insert(pkg_k, Some(bnk_n));
+                                self.rebuild_audio_item_bnk_map();
                             }
                             if gen == self.audio_preview_gen && self.active_tab == ActiveTab::Audio {
                                 if let Err(e) = self.audio_player.play_wav(normalized_key, wav, dur) {
@@ -1244,7 +1247,13 @@ impl eframe::App for RLSwapperGui {
                             };
                             self.audio_custom_wav = Some(wav);
                             self.audio_custom_duration = dur;
-                            self.open_audio_trim_modal_from_current();
+                            if self.active_tab == ActiveTab::Audio
+                                && self.crop_modal.is_none()
+                                && !self.show_reset_modal
+                                && !self.show_update_modal
+                            {
+                                self.open_audio_trim_modal_from_current();
+                            }
                             self.status_is_error = false;
                             self.status_text = format!(
                                 "Loaded '{}' ({}) — slide handles to cut or click Apply Cut",
@@ -1266,8 +1275,11 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
-                WorkerEvent::IconReady { cache_key, rgba } => {
+                WorkerEvent::IconReady { cooked_dir_gen, cache_key, rgba } => {
                     self.pending_icons.remove(&cache_key);
+                    if cooked_dir_gen != self.cooked_dir_gen {
+                        continue;
+                    }
                     let tex = ctx.load_texture(&cache_key, rgba_to_egui_image(&rgba), TextureOptions::LINEAR);
                     evict_fifo_insert(
                         &mut self.gpu_icons,
@@ -1331,6 +1343,7 @@ impl eframe::App for RLSwapperGui {
                             if let Some(pos) = self.workshop_library.iter().position(|e| e.id == entry.id) {
                                 self.workshop_selected_idx = pos;
                             }
+                            self.workshop_selected_online_idx = None;
                             self.workshop_missing_deps = deps;
                             self.workshop_local_thumb = (String::new(), None);
                             self.status_is_error = false;
@@ -1469,10 +1482,20 @@ impl eframe::App for RLSwapperGui {
                     let mut changed = false;
                     let mut cosmetic_pairs: Vec<(String, String)> = Vec::new();
                     let no_swapped_pkgs = swapped_pkgs.is_empty();
+                    let sd_has_decal = studio_delta.as_ref().is_some_and(|s| s.decal.is_some());
+                    let sd_has_pfp = studio_delta.as_ref().is_some_and(|s| s.pfp.is_some());
+                    let sd_has_banner = studio_delta.as_ref().is_some_and(|s| s.banner.is_some());
+                    let sd_has_flag = studio_delta.as_ref().is_some_and(|s| s.flag.is_some());
+                    let sd_has_custom_audio = studio_delta.as_ref().is_some_and(|s| !s.custom_audio_add.is_empty());
+                    let sd_has_loading = studio_delta.as_ref().is_some_and(|s| s.loading.is_some());
+                    let sd_has_sky = studio_delta.as_ref().is_some_and(|s| s.sky.is_some());
                     for pkg in cleared_pkgs {
                         let key = pkg.to_lowercase();
                         self.color_profile_cache.remove(&key);
                         self.health_bak_set.remove(&key);
+                        if let Some(ref mut rep) = self.health_report {
+                            rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case(&pkg));
+                        }
                         if self.state.active_swaps.remove(&key).is_some() {
                             self.state.swap_history.retain(|x| x != &key);
                         }
@@ -1484,6 +1507,44 @@ impl eframe::App for RLSwapperGui {
                         self.color_profile_cache.remove(&tk);
                         if !matches!(tk.as_str(), "tainput.ini" | "tasystemsettings.ini") {
                             self.health_bak_set.insert(tk);
+                        }
+                        // Clear conflicting active_studio entries overwritten by another swap kind
+                        if !sd_has_decal
+                            && self.state.active_studio.decal.as_ref().is_some_and(|d| d.target_pkg.eq_ignore_ascii_case(&rec.target_pkg))
+                        {
+                            self.state.active_studio.decal = None;
+                        }
+                        if !sd_has_pfp
+                            && self.state.active_studio.pfp.as_ref().is_some_and(|p| p.border_pkg.eq_ignore_ascii_case(&rec.target_pkg))
+                        {
+                            self.state.active_studio.pfp = None;
+                            self.pfp_preview_dirty = true;
+                        }
+                        if !sd_has_banner
+                            && self.state.active_studio.banner.as_ref().is_some_and(|b| b.banner_pkg.eq_ignore_ascii_case(&rec.target_pkg))
+                        {
+                            self.state.active_studio.banner = None;
+                        }
+                        if !sd_has_flag
+                            && self.state.active_studio.flag.as_ref().is_some_and(|f| f.antenna_pkg.eq_ignore_ascii_case(&rec.target_pkg))
+                        {
+                            self.state.active_studio.flag = None;
+                        }
+                        if !sd_has_custom_audio {
+                            self.state.active_studio.custom_audio.retain(|ca| !ca.target_bnk.eq_ignore_ascii_case(&rec.target_pkg));
+                        }
+                        if !sd_has_loading
+                            && self.state.active_studio.loading.as_ref().is_some_and(|l| l.target_pkg.eq_ignore_ascii_case(&rec.target_pkg))
+                        {
+                            self.state.active_studio.loading = None;
+                        }
+                        if !sd_has_sky {
+                            if let Some(ref mut sky) = self.state.active_studio.sky {
+                                sky.target_pkgs.retain(|(_, p)| !p.eq_ignore_ascii_case(&rec.target_pkg));
+                                if sky.target_pkgs.is_empty() {
+                                    self.state.active_studio.sky = None;
+                                }
+                            }
                         }
                         if rec.kind == "ITEM" || rec.kind == "PAINT" {
                             cosmetic_pairs.push((rec.donor_pkg.clone(), rec.target_pkg.clone()));
@@ -1587,7 +1648,7 @@ impl eframe::App for RLSwapperGui {
                                         return true;
                                     }
                                     if x.target_wem_ids.is_empty() {
-                                        return false;
+                                        return x.stream_index.is_some();
                                     }
                                     x.target_wem_ids.retain(|id| !rm_wems.contains(id));
                                     !x.target_wem_ids.is_empty()
@@ -1703,6 +1764,15 @@ impl eframe::App for RLSwapperGui {
                                 changed = true;
                             }
                         }
+                        if let Some(apn) = sd.active_preset_name {
+                            if success {
+                                self.state.active_preset_name = Some(apn);
+                                changed = true;
+                            }
+                        }
+                        if sd.pfp_preview_dirty {
+                            self.pfp_preview_dirty = true;
+                        }
                         if had_studio {
                             self.sync_studio_from_active(false);
                         }
@@ -1710,13 +1780,6 @@ impl eframe::App for RLSwapperGui {
                     if changed {
                         self.bump_swaps_revision();
                         self.save_state();
-                    }
-                    if self.applying_pre_patch {
-                        self.applying_pre_patch = false;
-                        if success {
-                            self.pre_patch_snapshot = None;
-                            clear_pre_patch_snapshot();
-                        }
                     }
                     if success && !cosmetic_pairs.is_empty() {
                         self.reset_cosmetic_after_swap(&cosmetic_pairs);
@@ -1746,6 +1809,7 @@ impl eframe::App for RLSwapperGui {
                 && !self.show_reset_modal
                 && !self.show_update_modal
                 && !self.is_busy
+                && !self.rl_restarting
                 && self.peek_next_undo_rec().is_some()
                 && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z))
             {
@@ -1949,7 +2013,7 @@ impl eframe::App for RLSwapperGui {
                             .unwrap_or_else(|| "Nothing to undo (Ctrl+Z)".into());
                         if hui
                             .add_enabled(
-                                self.peek_next_undo_rec().is_some() && !self.is_busy,
+                                self.peek_next_undo_rec().is_some() && !self.is_busy && !self.rl_restarting,
                                 egui::Button::new(RichText::new("UNDO").font(FontId::monospace(10.5)).color(TEXT_SECONDARY))
                                     .fill(BG_CARD)
                                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -2104,9 +2168,9 @@ impl eframe::App for RLSwapperGui {
                             }
                         }
                     });
-                    if req_open_upd {
+                    if req_open_upd && !self.is_busy {
                         self.show_update_modal = true;
-                    } else if req_manual_upd {
+                    } else if req_manual_upd && !self.is_busy {
                         self.trigger_update_check(true);
                     }
                 });
@@ -2158,68 +2222,6 @@ impl eframe::App for RLSwapperGui {
                             );
                         });
                     ui.add_space(6.0);
-                }
-                if let Some(snap) = self.pre_patch_snapshot.as_ref() {
-                    let mut action: u8 = 0; // 1 = re-apply, 2 = save preset, 3 = dismiss
-                    egui::Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 12))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(MINT.r(), MINT.g(), MINT.b(), 110)))
-                        .rounding(Rounding::ZERO)
-                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
-                        .show(ui, |bui| {
-                            bui.horizontal(|hui| {
-                                let sum = format_preset_summary(snap);
-                                let tw = (hui.available_width() - 290.0).max(120.0);
-                                hui.allocate_ui(Vec2::new(tw, 24.0), |tui| {
-                                    tui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("RL UPDATED // PREVIOUS LOADOUT SAVED ({})", sum))
-                                                .font(FontId::monospace(10.4))
-                                                .color(MINT),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
-                                hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                    if rui.add_enabled(!self.is_busy, pill_button("Dismiss", TEXT_MUTED)).clicked() {
-                                        action = 3;
-                                    }
-                                    if rui.add_enabled(!self.is_busy, pill_button("Save Preset", TEXT_PRIMARY)).clicked() {
-                                        action = 2;
-                                    }
-                                    if white_cta_button(rui, !self.is_busy && !self.rl_running, "Re-Apply Now", 110.0) {
-                                        action = 1;
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(6.0);
-                    match action {
-                        1 => {
-                            if let Some(snap) = self.pre_patch_snapshot.clone() {
-                                self.applying_pre_patch = true;
-                                self.apply_preset(snap, false);
-                            }
-                        }
-                        2 => {
-                            if let Some(mut saved) = self.pre_patch_snapshot.take() {
-                                if self.presets.iter().any(|p| p.name.eq_ignore_ascii_case(&saved.name)) {
-                                    saved.name = format!("Pre-Patch {}", saved.created_at.replace(':', "-"));
-                                }
-                                let _ = save_preset_to_folder(&saved);
-                                self.presets.push(saved);
-                                self.save_presets();
-                                clear_pre_patch_snapshot();
-                                self.status_is_error = false;
-                                self.status_text = "Saved pre-patch loadout into Presets".into();
-                            }
-                        }
-                        3 => {
-                            self.pre_patch_snapshot = None;
-                            clear_pre_patch_snapshot();
-                        }
-                        _ => {}
-                    }
                 }
                 self.render_group_subtabs(ui, swap_cnt);
                 match self.active_tab {
@@ -2328,35 +2330,37 @@ impl RLSwapperGui {
         ui.add_space(6.0);
 
         if let Some(t) = next_tab {
-            match t {
-                ActiveTab::Graphics => {
-                    self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
-                    if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
-                        self.gfx_ini_dark_now = cfg.dark_lighting;
-                        self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
-                        self.gfx_ini_readonly_now = ro;
-                        self.gfx_has_backup = bak;
+            if t != self.active_tab {
+                match t {
+                    ActiveTab::Graphics => {
+                        self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
+                        if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                            self.gfx_ini_dark_now = cfg.dark_lighting;
+                            self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                            self.gfx_ini_readonly_now = ro;
+                            self.gfx_has_backup = bak;
+                        }
+                        self.gfx_diff_cache_dirty = true;
                     }
-                    self.gfx_diff_cache_dirty = true;
-                }
-                ActiveTab::Controls => {
-                    self.inp_config_dir_cache = ta_input_ini_path().and_then(|f| f.parent().map(|d| d.to_path_buf()));
-                    if let Some((cfg, ro, bak)) = read_current_input_settings() {
-                        self.inp_cfg = cfg;
-                        self.inp_ini_readonly_now = ro;
-                        self.inp_has_backup = bak;
-                        self.inp_ini_exists = true;
-                    } else {
-                        self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
-                        self.inp_has_backup = false;
-                        self.inp_ini_readonly_now = false;
+                    ActiveTab::Controls => {
+                        self.inp_config_dir_cache = ta_input_ini_path().and_then(|f| f.parent().map(|d| d.to_path_buf()));
+                        if let Some((cfg, ro, bak)) = read_current_input_settings() {
+                            self.inp_cfg = cfg;
+                            self.inp_ini_readonly_now = ro;
+                            self.inp_has_backup = bak;
+                            self.inp_ini_exists = true;
+                        } else {
+                            self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
+                            self.inp_has_backup = false;
+                            self.inp_ini_readonly_now = false;
+                        }
                     }
+                    ActiveTab::Health => self.refresh_health_report(),
+                    ActiveTab::Replays => self.replays_dirty = true,
+                    _ => {}
                 }
-                ActiveTab::Health => self.refresh_health_report(),
-                ActiveTab::Replays => self.replays_dirty = true,
-                _ => {}
+                self.active_tab = t;
             }
-            self.active_tab = t;
         }
     }
 
@@ -2977,6 +2981,7 @@ mod tests {
             preset_clean_apply: true,
             health_report: None,
             health_bak_set: HashSet::new(),
+            health_scan_gen: 0,
             cooked_dir_exists: false,
             swaps_revision: 1,
             show_reset_modal: false,
@@ -2993,8 +2998,6 @@ mod tests {
             dwm_blackout_applied: true,
             intro_small_icon_hidden: true,
             owned_hicons: Vec::new(),
-            pre_patch_snapshot: None,
-            applying_pre_patch: false,
             snap_state: None,
         }
     }
@@ -3273,7 +3276,7 @@ mod tests {
         let (pw, ph) = CropTarget::Pfp.output_dims(rw_p);
         let pfp_cut = crop_and_resize_rgba(&src, CropTarget::Pfp.aspect(), 1.5, 0.25, -0.25, pw, ph);
         assert_eq!(pfp_cut.dimensions().0, pfp_cut.dimensions().1);
-        assert!((128..=512).contains(&pfp_cut.dimensions().0));
+        assert!((128..=1024).contains(&pfp_cut.dimensions().0));
 
         let (_, _, rw_b, _) = compute_crop_rect(src.width(), src.height(), CropTarget::Banner.aspect(), 1.0, 0.0, 0.0);
         let (bw, bh) = CropTarget::Banner.output_dims(rw_b);
@@ -3283,9 +3286,10 @@ mod tests {
 
         let (_, _, rw_f, _) = compute_crop_rect(src.width(), src.height(), CropTarget::Flag.aspect(), 1.0, 0.0, 0.0);
         let (fw, fh) = CropTarget::Flag.output_dims(rw_f);
-        assert_eq!((fw, fh), (732, 512));
+        assert_eq!((fw, fh), (1464, 1024));
         let flag_cut = crop_and_resize_rgba(&src, CropTarget::Flag.aspect(), 1.0, 0.0, 0.0, fw, fh);
-        assert_eq!(flag_cut.dimensions(), (732, 512));
+        assert_eq!(flag_cut.dimensions(), (1464, 1024));
+        assert_eq!(CropTarget::LoadingScreen.output_dims(1920), (2048, 1152));
 
         let mut app = make_test_gui(&dir);
         app.apply_crop_result(CropTarget::Pfp, pfp_cut, "test_crop_avatar.png".into(), None);
@@ -3525,74 +3529,18 @@ mod tests {
     }
 
     #[test]
-    fn patch_guard_saves_pre_patch_snapshot_and_clears_stale_backups() {
-        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_snap = fs::read(pre_patch_snapshot_path()).ok();
-
-        let root = std::env::temp_dir().join("rl_gui_test_patch_guard_snap");
+    fn reapply_backup_reconciliation_refreshes_updated_files_and_keeps_untouched_modded_backups() {
+        let root = std::env::temp_dir().join("rl_gui_test_reapply_reconcile");
         let _ = fs::remove_dir_all(&root);
         let cooked = root.join("TAGame").join("CookedPCConsole");
-        let bin_dir = root.join("Binaries").join("Win64");
         fs::create_dir_all(&cooked).unwrap();
-        fs::create_dir_all(&bin_dir).unwrap();
-        let rl_exe = bin_dir.join("RocketLeague.exe");
-        fs::write(&rl_exe, vec![0x4Du8; 1024]).unwrap();
-        let bak_file = bak_path_for(&cooked.join("Body_Octane_SF.upk"));
-        fs::write(&bak_file, b"old_bak").unwrap();
 
-        let mut app = make_test_gui(&cooked);
-        app.state.rl_exe_size = 512; // differs from 1024 -> triggers RL update path
-        app.state.active_swaps.insert(
-            "body_octane_sf.upk".into(),
-            ActiveSwapRecord {
-                target_pkg: "Body_Octane_SF.upk".into(),
-                donor_desc: "Fennec".into(),
-                target_desc: "Octane".into(),
-                kind: "ITEM".into(),
-                slot: "Body".into(),
-                donor_pkg: "body_grain_SF.upk".into(),
-                paint_name: Some("Titanium White".into()),
-                paint_hex: Some("FFFFFF".into()),
-                ..Default::default()
-            },
-        );
-
-        app.sync_rl_exe_patch_guard();
-        assert!(!bak_file.exists(), "Stale .bak must be deleted after RL patch");
-        assert!(app.state.active_swaps.is_empty(), "Active swaps must be cleared");
-        let snap = app.pre_patch_snapshot.clone().expect("Pre-patch loadout snapshot must be saved");
-        assert_eq!(snap.item_swaps.len(), 1);
-        assert_eq!(snap.item_swaps[0].donor_desc, "Fennec");
-        assert!(pre_patch_snapshot_path().is_file(), "Snapshot file must persist to disk");
-
-        // Restore pre-existing AppData snapshot state so real user environment stays untouched
-        clear_pre_patch_snapshot();
-        if let Some(bytes) = prev_snap {
-            let _ = fs::write(pre_patch_snapshot_path(), bytes);
-        }
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn patch_guard_preserves_untouched_modded_files_and_clears_readonly_updated_files() {
-        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_snap = fs::read(pre_patch_snapshot_path()).ok();
-
-        let root = std::env::temp_dir().join("rl_gui_test_delta_patch_guard");
-        let _ = fs::remove_dir_all(&root);
-        let cooked = root.join("TAGame").join("CookedPCConsole");
-        let bin_dir = root.join("Binaries").join("Win64");
-        fs::create_dir_all(&cooked).unwrap();
-        fs::create_dir_all(&bin_dir).unwrap();
-        let rl_exe = bin_dir.join("RocketLeague.exe");
-        fs::write(&rl_exe, vec![0x4Du8; 2048]).unwrap();
-
-        // File A: swapped & UNTOUCHED by delta patch -> must keep .bak, Pristine Vault, and active swap!
+        // File A: swapped & UNTOUCHED -> keep .bak & Pristine Vault!
         let file_a = cooked.join("Park_P.upk");
         fs::write(&file_a, b"PARK_VANILLA_ORIGINAL").unwrap();
         rl_swapper::upk_engine::commit_swapped_bytes(&file_a, b"PARK_CUSTOM_SKYBOX").unwrap();
 
-        // File B: swapped, then .bak marked read-only AND RL overwrites live with new post-patch vanilla!
+        // File B: swapped, then .bak marked read-only & RL overwrites live with new post-patch vanilla!
         let file_b = cooked.join("Body_Octane_SF.upk");
         fs::write(&file_b, b"OCTANE_OLD_VANILLA").unwrap();
         rl_swapper::upk_engine::commit_swapped_bytes(&file_b, b"OCTANE_MODDED_FENNEC").unwrap();
@@ -3608,49 +3556,17 @@ mod tests {
         rl_swapper::upk_engine::commit_swapped_bytes(&file_c, b"BOOST_ALPHA_MOD").unwrap();
         fs::write(&file_c, b"BOOST_VANILLA_ORIGINAL").unwrap();
 
-        let mut app = make_test_gui(&cooked);
-        app.state.rl_exe_size = 1024; // triggers patch guard
-        for (k, pkg, kind) in [
-            ("park_p.upk", "Park_P.upk", "SKY"),
-            ("body_octane_sf.upk", "Body_Octane_SF.upk", "ITEM"),
-            ("boost_standard_sf.upk", "Boost_Standard_SF.upk", "ITEM"),
-        ] {
-            app.state.active_swaps.insert(
-                k.into(),
-                ActiveSwapRecord {
-                    target_pkg: pkg.into(),
-                    donor_desc: "Donor".into(),
-                    target_desc: pkg.into(),
-                    kind: kind.into(),
-                    ..Default::default()
-                },
-            );
-        }
+        let (preserved, refreshed) = ops::reconcile_stale_backups_before_reapply(&cooked);
+        assert_eq!(preserved, 1);
+        assert_eq!(refreshed, 2);
 
-        app.sync_rl_exe_patch_guard();
-
-        // File A untouched -> preserved!
         assert!(bak_path_for(&file_a).is_file(), "Untouched modded file .bak MUST be preserved");
         assert!(vault_backup_path(&file_a).is_file(), "Untouched modded file Vault MUST be preserved");
-        assert!(app.state.active_swaps.contains_key("park_p.upk"), "Untouched active swap MUST remain tracked");
-
-        // File B genuinely updated by RL -> stale read-only .bak and stale vault MUST be cleared!
-        assert!(!bak_b.exists(), "Updated file's read-only .bak MUST be deleted");
-        assert!(!vault_backup_path(&file_b).exists(), "Updated file's stale Vault MUST be deleted");
-        assert!(!app.state.active_swaps.contains_key("body_octane_sf.upk"));
-
-        // File C verified back to identical vanilla -> .bak deleted, clean vault preserved!
-        assert!(!bak_path_for(&file_c).exists(), "Reset-to-vanilla .bak MUST be deleted");
+        assert!(!bak_b.exists(), "Updated file's read-only .bak MUST be removed before re-apply");
+        assert!(!vault_backup_path(&file_b).exists(), "Updated file's stale Vault MUST be removed before re-apply");
+        assert!(!bak_path_for(&file_c).exists(), "Verified-vanilla .bak MUST be removed before re-apply");
         assert!(vault_backup_path(&file_c).is_file(), "Identical vanilla Vault copy should be preserved");
-        assert!(!app.state.active_swaps.contains_key("boost_standard_sf.upk"));
 
-        // Pre-patch snapshot saved because B & C were overwritten
-        assert!(app.pre_patch_snapshot.is_some());
-
-        clear_pre_patch_snapshot();
-        if let Some(bytes) = prev_snap {
-            let _ = fs::write(pre_patch_snapshot_path(), bytes);
-        }
         let _ = fs::remove_dir_all(&root);
     }
 

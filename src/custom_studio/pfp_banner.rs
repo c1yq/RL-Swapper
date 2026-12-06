@@ -367,15 +367,7 @@ pub fn compose_pfp_with_border_preview(
     user_img: Option<&RgbaImage>,
 ) -> Option<RgbaImage> {
     let raw_p = cooked_dir.join(border_pkg);
-    let bak = bak_path_for(&raw_p);
-    let vpath = vault_backup_path(&raw_p);
-    let src_p = if vpath.is_file() {
-        vpath
-    } else if bak.is_file() {
-        bak
-    } else {
-        raw_p
-    };
+    let src_p = pristine_source_path_or_live(&raw_p);
     let (upk, _) = unpack_upk_from_disk(&src_p).ok()?;
 
     let layers = select_avatar_border_frame_exports(&upk, Some(cooked_dir));

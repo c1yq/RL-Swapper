@@ -321,9 +321,12 @@ pub fn append_swap_history_log(action: &str) {
     }
 }
 
-/// Strips a trailing `.bak` suffix case-insensitively.
+/// Strips a trailing `.bak` suffix case-insensitively (UTF-8 char-boundary safe).
 pub fn strip_bak_suffix_ci(name: &str) -> &str {
-    if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".bak") {
+    if name.len() >= 4
+        && name.is_char_boundary(name.len() - 4)
+        && name[name.len() - 4..].eq_ignore_ascii_case(".bak")
+    {
         &name[..name.len() - 4]
     } else {
         name
@@ -572,7 +575,9 @@ fn resolve_vault_dir_for_root(inst_root: &str, path_is_temp: bool) -> PathBuf {
 
     if path_is_temp && !hub_overridden {
         let tag = &sha256_bytes(inst_root.as_bytes())[..8];
-        let dir = hub.join("Backups").join(format!("Pristine Vault_{}", tag));
+        let dir = std::env::temp_dir()
+            .join("rl_swapper_test_vaults")
+            .join(format!("Pristine Vault_{}", tag));
         let _ = fs::create_dir_all(&dir);
         return dir;
     }
@@ -622,7 +627,10 @@ pub fn vault_backup_path(upk_path: &Path) -> PathBuf {
 
 pub fn bak_path_for(upk_path: &Path) -> PathBuf {
     let s = upk_path.to_string_lossy();
-    if s.len() >= 4 && s[s.len() - 4..].eq_ignore_ascii_case(".bak") {
+    if s.len() >= 4
+        && s.is_char_boundary(s.len() - 4)
+        && s[s.len() - 4..].eq_ignore_ascii_case(".bak")
+    {
         upk_path.to_path_buf()
     } else {
         PathBuf::from(format!("{}.bak", s))
@@ -1121,6 +1129,29 @@ pub fn pristine_source_path_for_swap(target_path: &Path) -> Result<PathBuf, Stri
     }
 
     if vpath.is_file() && detect_file_contamination(&vpath, Some(target_path)).is_none() {
+        // Distinguish "RL updated a previously-restored vanilla file" from "live is still modded while .bak went missing":
+        // If manifest says this file is NOT currently modded (`modded_sha256.is_none()`) and live has NO
+        // contamination markers, prefer the live file when it differs from the older vault copy!
+        let live_is_clean_newer_vanilla = if target_path.is_file()
+            && detect_file_contamination(target_path, Some(target_path)).is_none()
+        {
+            let is_actively_modded_in_manifest = get_manifest_record(target_path)
+                .and_then(|r| r.modded_sha256)
+                .is_some();
+            if !is_actively_modded_in_manifest {
+                match (sha256_file_meta(target_path), sha256_file_meta(&vpath)) {
+                    (Ok((lh, _, _)), Ok((vh, _, _))) => lh != vh,
+                    _ => false,
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if live_is_clean_newer_vanilla {
+            return Ok(target_path.to_path_buf());
+        }
         return Ok(vpath);
     }
 
@@ -1245,8 +1276,44 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
         });
     }
 
-    // Case 3: `!bak.exists()` AND `vpath.exists()` (CRITICAL FIX: NEVER overwrite clean Pristine Vault!)
+    // Case 3: `!bak.exists()` AND `vpath.exists()`
+    // - If live is actively modded (manifest `modded_sha256.is_some()` or contamination markers present),
+    //   NEVER overwrite clean Pristine Vault — recreate `.bak` from `vpath`!
+    // - If live is NOT modded (`modded_sha256.is_none()` and no contamination markers) and live differs from
+    //   an older vault copy (e.g. Rocket League updated a previously restored file), refresh `vpath` & `.bak`
+    //   from the fresh clean live file so we never back up / restore stale pre-patch files!
     if vpath_exists && vpath_contam.is_none() {
+        let live_is_clean_newer_vanilla = if target_path.is_file()
+            && detect_file_contamination(target_path, Some(target_path)).is_none()
+        {
+            let is_actively_modded_in_manifest = get_manifest_record(target_path)
+                .and_then(|r| r.modded_sha256)
+                .is_some();
+            if !is_actively_modded_in_manifest {
+                match (sha256_file_meta(target_path), sha256_file_meta(&vpath)) {
+                    (Ok((lh, _, _)), Ok((vh, _, _))) => lh != vh,
+                    _ => false,
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if live_is_clean_newer_vanilla {
+            let (sha, sz, mt) = sha256_file_meta(target_path)?;
+            if sz > 0 {
+                let _ = atomic_copy_file(target_path, &vpath);
+            }
+            atomic_copy_file(target_path, &bak)?;
+            record_manifest_pristine(target_path, sha, sz, mt);
+            return Ok(BackupEnsureOutcome {
+                bak_path: bak,
+                created_bak_now: true,
+            });
+        }
+
         atomic_copy_file(&vpath, &bak)?;
         if get_manifest_record(target_path)
             .and_then(|r| r.pristine_sha256)
@@ -1360,13 +1427,18 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
     let bak_clean = bak.is_file() && detect_file_contamination(&bak, Some(upk_path)).is_none();
     let vpath_clean = vpath.is_file() && detect_file_contamination(&vpath, Some(upk_path)).is_none();
 
+    // When `.bak` is absent, only restore from `Pristine Vault` if the live file is missing,
+    // flagged as contaminated, or still tracked as modded in `BackupManifest` — never overwrite
+    // a clean, newer post-update vanilla file with an older vault copy!
+    let allow_vault_without_bak = !upk_path.is_file()
+        || detect_file_contamination(upk_path, Some(upk_path)).is_some()
+        || get_manifest_record(upk_path).and_then(|r| r.modded_sha256).is_some();
+
+    // NEVER copy a contaminated `.bak`/vault over the live file and falsely delete `.bak`!
+    // (Avatar borders with contaminated backups fall through to self-healing cutout repair below.)
     let use_src = if bak_clean {
         Some(&bak)
-    } else if vpath_clean {
-        Some(&vpath)
-    } else if bak.is_file() {
-        Some(&bak)
-    } else if vpath.is_file() {
+    } else if vpath_clean && (bak.is_file() || allow_vault_without_bak) {
         Some(&vpath)
     } else {
         None
@@ -1389,6 +1461,9 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
     }
 
     if upk_path.is_file() && is_avatar_border_modified(upk_path) && repair_avatar_border_upk(upk_path) {
+        if bak.is_file() && is_avatar_border_modified(&bak) {
+            let _ = remove_file_checked(&bak);
+        }
         clear_manifest_modded(upk_path);
         restored = true;
     }
@@ -1396,15 +1471,22 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_HUB_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod backup_system_tests {
     use super::*;
 
-    fn make_isolated_root(tag: &str) -> (PathBuf, PathBuf) {
+    fn make_isolated_root(tag: &str) -> (PathBuf, PathBuf, std::sync::MutexGuard<'static, ()>) {
+        let guard = TEST_HUB_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("rl_test_backup_{}", tag));
         let _ = fs::remove_dir_all(&root);
         let cooked = root.join("TAGame").join("CookedPCConsole");
         fs::create_dir_all(&cooked).unwrap();
-        (root, cooked)
+        let vdir = vault_dir_for_cooked(&cooked);
+        let _ = fs::remove_dir_all(&vdir);
+        let _ = fs::create_dir_all(&vdir);
+        (root, cooked, guard)
     }
 
     #[test]
@@ -1417,7 +1499,7 @@ mod backup_system_tests {
             sha256_bytes(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        let (root, cooked) = make_isolated_root("sha256_stream");
+        let (root, cooked, _g) = make_isolated_root("sha256_stream");
         let payload: Vec<u8> = (0..150_000u32).map(|i| (i.wrapping_mul(31) & 0xFF) as u8).collect();
         let p = cooked.join("stream_test.bin");
         fs::write(&p, &payload).unwrap();
@@ -1429,7 +1511,7 @@ mod backup_system_tests {
 
     #[test]
     fn bug1_never_overwrites_clean_pristine_vault_when_bak_missing() {
-        let (root, cooked) = make_isolated_root("bug1_vault_protect");
+        let (root, cooked, _g) = make_isolated_root("bug1_vault_protect");
         let target = cooked.join("Park_P.upk");
         let vanilla = b"VANILLA_ORIGINAL_PARK_DATA_1234567890";
         let modded_v1 = b"MODDED_SKYBOX_VERSION_1_ABCDEFGHIJKLM";
@@ -1467,7 +1549,7 @@ mod backup_system_tests {
 
     #[test]
     fn bug1_refuses_to_backup_already_modified_file_when_no_clean_backup_exists() {
-        let (root, cooked) = make_isolated_root("bug1_refuse_contam");
+        let (root, cooked, _g) = make_isolated_root("bug1_refuse_contam");
         let target = cooked.join("Stadium_P.upk");
         let vanilla = b"VANILLA_STADIUM_BYTES_0001";
         let modded = b"MODDED_STADIUM_BYTES_9999";
@@ -1525,7 +1607,7 @@ mod backup_system_tests {
 
     #[test]
     fn bug3_readonly_flags_do_not_break_first_swap_reswap_or_restore() {
-        let (root, cooked) = make_isolated_root("bug3_readonly");
+        let (root, cooked, _g) = make_isolated_root("bug3_readonly");
         let target = cooked.join("Boost_Standard_SF.upk");
         let vanilla = b"VANILLA_BOOST_DATA";
         let mod1 = b"MOD1_BOOST_DATA";
@@ -1568,6 +1650,7 @@ mod backup_system_tests {
 
     #[test]
     fn bug7_per_install_vault_isolation_and_case_insensitive_bak_strip() {
+        let _g = TEST_HUB_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root_a = std::env::temp_dir().join("rl_test_backup_bug7_install_a");
         let root_b = std::env::temp_dir().join("rl_test_backup_bug7_install_b");
         let _ = fs::remove_dir_all(&root_a);
@@ -1606,7 +1689,7 @@ mod backup_system_tests {
 
     #[test]
     fn bug6_concurrent_commits_same_path_stay_consistent() {
-        let (root, cooked) = make_isolated_root("bug6_concurrent");
+        let (root, cooked, _g) = make_isolated_root("bug6_concurrent");
         let target = cooked.join("EuroStadium_P.upk");
         let vanilla = b"VANILLA_EURO_STADIUM_ORIGINAL";
         fs::write(&target, vanilla).unwrap();
@@ -1628,7 +1711,7 @@ mod backup_system_tests {
 
     #[test]
     fn bug9_health_inspect_and_repair_heals_contaminated_bak_and_cleans_stale_bak() {
-        let (root, cooked) = make_isolated_root("bug9_health_heal");
+        let (root, cooked, _g) = make_isolated_root("bug9_health_heal");
         let target = cooked.join("Farm_P.upk");
         let vanilla = b"VANILLA_FARM_BYTES_11111111111111111111111111111111";
         let modded = b"MODDED_FARM_BYTES_999999999999999999999999999999999";
@@ -1666,5 +1749,43 @@ mod backup_system_tests {
         assert!(!bak_path_for(&verified_pkg).exists(), "Stale verified-vanilla .bak must be removed");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_vault_does_not_override_newer_post_update_vanilla_file() {
+        let (root, cooked, _g) = make_isolated_root("stale_vault_post_update");
+        let target = cooked.join("Boost_Alpha_SF.upk");
+        let v1 = b"OFFICIAL_RL_VANILLA_VERSION_1_0000000000000000000000";
+        let mod1 = b"MODDED_RL_SWAPPER_BYTES_0000000000000000000000000000";
+        let v2 = b"OFFICIAL_RL_VANILLA_VERSION_2_NEW_PATCH_BYTES_111111";
+
+        fs::write(&target, v1).unwrap();
+        commit_swapped_bytes(&target, mod1).unwrap();
+        // Restore once so `.bak` is gone and `modded_sha256` is cleared, leaving v1 in Pristine Vault
+        assert!(restore_single_package(&target));
+        assert!(vault_backup_path(&target).is_file());
+
+        // Simulate Rocket League updating live file to v2 while no `.bak` exists
+        fs::write(&target, v2).unwrap();
+
+        let src = pristine_source_path_for_swap(&target).unwrap();
+        assert_eq!(
+            fs::read(&src).unwrap(),
+            v2,
+            "pristine_source_path_for_swap must use newer post-update vanilla v2, not stale vault v1"
+        );
+        commit_swapped_bytes(&target, mod1).unwrap();
+        assert_eq!(fs::read(bak_path_for(&target)).unwrap(), v2);
+        assert_eq!(fs::read(vault_backup_path(&target)).unwrap(), v2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_bak_suffix_ci_handles_multibyte_utf8_safely() {
+        assert_eq!(strip_bak_suffix_ci("äöü.bak"), "äöü");
+        assert_eq!(strip_bak_suffix_ci("🚀"), "🚀");
+        assert_eq!(strip_bak_suffix_ci("a"), "a");
+        assert_eq!(strip_bak_suffix_ci("Test.UPK.BAK"), "Test.UPK");
     }
 }

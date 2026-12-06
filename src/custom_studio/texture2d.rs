@@ -244,7 +244,7 @@ impl EncodedTextureBatchCache {
             let encoded = if w == target_w && h == target_h {
                 encode_single_level_for_fmt(base_img, fmt).unwrap_or_else(|_| encode_dxt5(base_img))
             } else {
-                let lvl = imageops::resize(base_img, w, h, FilterType::Triangle);
+                let lvl = imageops::resize(base_img, w, h, FilterType::Lanczos3);
                 encode_single_level_for_fmt(&lvl, fmt).unwrap_or_else(|_| encode_dxt5(&lvl))
             };
             mips_data.push((w, h, encoded));
@@ -543,6 +543,12 @@ pub(super) fn build_inline_texture2d_inner(
         } else {
             orig_fmt
         }
+    } else if force_single_mip && !force_dxt5 && !has_alpha {
+        if upk.find_name_index("PF_DXT1").is_some() || added_names.is_some() {
+            "PF_DXT1".to_string()
+        } else {
+            orig_fmt
+        }
     } else if orig_fmt == "PF_DXT1" || orig_fmt == "PF_DXT5" {
         orig_fmt
     } else if upk.find_name_index("PF_DXT5").is_some() || added_names.is_some() {
@@ -579,12 +585,28 @@ pub(super) fn build_inline_texture2d_inner(
             continue;
         }
         // Native inline NeverStream textures omit TFC streaming properties completely.
+        // Single-mip synthesized textures (e.g. Path B Sky_D) must also strip template sampler/color
+        // properties (`AddressX`/`AddressY`/`LODGroup`/`Adjust*`) so clamping/effects groups never leak.
         if p.name == "TextureFileCacheName"
             || p.name == "FirstResourceMemMip"
             || (force_single_mip
                 && matches!(
                     p.name.as_str(),
-                    "LODBias" | "CompressionSettings" | "InternalFormatLODBias" | "UnpackMin" | "UnpackMax"
+                    "LODBias"
+                        | "CompressionSettings"
+                        | "InternalFormatLODBias"
+                        | "UnpackMin"
+                        | "UnpackMax"
+                        | "AddressX"
+                        | "AddressY"
+                        | "Filter"
+                        | "LODGroup"
+                        | "AdjustBrightness"
+                        | "AdjustBrightnessCurve"
+                        | "AdjustVibrance"
+                        | "AdjustSaturation"
+                        | "AdjustHue"
+                        | "AdjustRGBCurve"
                 ))
             || (force_single_mip && !force_dxt5 && p.name == "SRGB")
         {
@@ -690,7 +712,7 @@ pub(super) fn build_inline_texture2d_inner(
             let encoded = if w == target_w && h == target_h {
                 encode_single_level_for_fmt(&base_img_arc, &fmt).unwrap_or_else(|_| encode_dxt5(&base_img_arc))
             } else {
-                let lvl = imageops::resize(&*base_img_arc, w, h, FilterType::Triangle);
+                let lvl = imageops::resize(&*base_img_arc, w, h, FilterType::Lanczos3);
                 encode_single_level_for_fmt(&lvl, &fmt).unwrap_or_else(|_| encode_dxt5(&lvl))
             };
             v.push((w, h, encoded));

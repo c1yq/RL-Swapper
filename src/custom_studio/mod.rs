@@ -5,14 +5,14 @@ use crate::icon_system::{
     decode_bgra8, decode_dxt1, decode_dxt5, encode_bgra8, encode_dxt1, encode_dxt5,
 };
 use crate::upk_engine::{
-    bak_path_for, build_surgically_rewired_upk_with_guid, clear_rl_texture_cache,
-    commit_swapped_bytes, decompress_chunk_payload, decrypt_upk_header, ensure_rl_closed_for_write,
-    extract_package_guid, extract_target_fnames_from_upk, find_export_properties,
-    load_catalog_items, parse_property_stream, parse_upk_prefix, pristine_source_path_for_swap,
-    read_i32_le, read_i64_le, read_u32_le, rebuild_upk_selective_chunks_to_vec,
-    rebuild_upk_with_mod_resized_added_and_names_to_vec, unpack_upk_from_disk, unpack_upk_from_raw,
-    vault_backup_path, verify_written_upk, write_i32_le, CatalogItem, PaintColorSpec, UnpackedUpk,
-    PACKAGE_FILE_TAG,
+    build_surgically_rewired_upk_with_guid, clear_rl_texture_cache, commit_swapped_bytes,
+    decompress_chunk_payload, decrypt_upk_header, ensure_rl_closed_for_write, extract_package_guid,
+    extract_target_fnames_from_upk, find_export_properties, load_catalog_items,
+    parse_property_stream, parse_upk_prefix, pristine_source_path_for_swap,
+    pristine_source_path_or_live, read_i32_le, read_i64_le, read_u32_le,
+    rebuild_upk_selective_chunks_to_vec, rebuild_upk_with_mod_resized_added_and_names_to_vec,
+    unpack_upk_from_disk, unpack_upk_from_raw, verify_written_upk, write_i32_le, CatalogItem,
+    PaintColorSpec, UnpackedUpk, PACKAGE_FILE_TAG,
 };
 use image::{imageops, imageops::FilterType, Rgba, RgbaImage};
 use std::collections::{HashMap, HashSet};
@@ -33,14 +33,14 @@ pub use ball_and_tint::*;
 
 fn cap_studio_tex_dim(img: &RgbaImage, orig_fmt: Option<&str>) -> u32 {
     let m = img.width().max(img.height());
-    let d = if m >= 2048 {
+    let d = if m >= 1536 {
         2048
-    } else if m >= 1024 {
+    } else if m >= 768 {
         1024
     } else {
         512
     };
-    if orig_fmt == Some("PF_A8R8G8B8") { d.min(512) } else { d }
+    if orig_fmt == Some("PF_A8R8G8B8") { d.min(1024) } else { d }
 }
 
 

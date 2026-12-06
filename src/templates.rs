@@ -3,7 +3,7 @@
 
 use crate::custom_studio::decode_texture2d_export;
 use crate::icon_system::extract_ball_texture_preview;
-use crate::upk_engine::{bak_path_for, detect_car_uv_label, get_appdata_dir, unpack_upk_from_disk, vault_backup_path};
+use crate::upk_engine::{detect_car_uv_label, get_appdata_dir, pristine_source_path_or_live, unpack_upk_from_disk};
 use image::{imageops, imageops::FilterType, Rgba, RgbaImage};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -159,15 +159,7 @@ fn extract_real_car_uv_from_game(car_name: &str, cooked_dir: &Path) -> Option<Rg
     };
 
     let live_p = cooked_dir.join(pkg);
-    let vault_p = vault_backup_path(&live_p);
-    let bak_p = bak_path_for(&live_p);
-    let upk_p = if vault_p.is_file() {
-        vault_p
-    } else if bak_p.is_file() {
-        bak_p
-    } else {
-        live_p
-    };
+    let upk_p = pristine_source_path_or_live(&live_p);
     if !upk_p.is_file() {
         return None;
     }
