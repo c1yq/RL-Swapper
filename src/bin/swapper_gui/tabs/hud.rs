@@ -133,6 +133,7 @@ impl RLSwapperGui {
                     .selected_text(RichText::new(&self.hud_cfg.preset_name).color(TEXT_PRIMARY))
                     .width(156.0)
                     .show_ui(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for &p in &HudStudioConfig::PRESETS {
                             if ui.selectable_label(self.hud_cfg.preset_name == p, p).clicked() {
                                 picked_preset = Some(p);

@@ -98,10 +98,22 @@ pub(crate) fn configure_minimal_black_style(ctx: &egui::Context) {
     v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     v.widgets.active.rounding = Rounding::ZERO;
 
+    v.widgets.open.bg_fill = BG_SELECTED;
+    v.widgets.open.weak_bg_fill = BG_SELECTED;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDER_ACTIVE);
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    v.widgets.open.rounding = Rounding::ZERO;
+
     v.selection.bg_fill = BG_SELECTED;
     v.selection.stroke = Stroke::new(1.0_f32, BORDER_ACTIVE);
 
     style.visuals = v;
+    // Lock theme preference to Dark AND install the OLED pitch-black style for BOTH
+    // egui::Theme::Dark and egui::Theme::Light so Windows Light Mode (or live OS theme
+    // switches) can never turn ComboBoxes, inputs, or popups white/light-gray.
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style.clone());
     ctx.set_style(style);
 }
 
@@ -267,7 +279,13 @@ pub(crate) fn sidebar_nav_item(
 }
 
 pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> bool {
-    let w = (label.len() as f32 * 7.4 + 20.0).clamp(48.0, 152.0);
+    let font = FontId::monospace(11.0);
+    let measured_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), TEXT_PRIMARY)
+        .size()
+        .x;
+    let w = (measured_w + 20.0).max(48.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 25.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -282,7 +300,9 @@ pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> boo
         };
         ui.painter().rect_filled(rect, Rounding::ZERO, fill);
         ui.painter().rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, stroke));
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::monospace(11.0), tc);
+        ui.painter()
+            .with_clip_rect(rect)
+            .text(rect.center(), egui::Align2::CENTER_CENTER, label, font, tc);
     }
     let clicked = resp.clicked();
     if clicked {
@@ -293,7 +313,13 @@ pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> boo
 
 pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min_w: f32) -> bool {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let est_w = (text.len() as f32 * 7.8 + 22.0).max(min_w).max(84.0);
+    let font = FontId::monospace(11.5);
+    let measured_w = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), WHITE_CTA_FG)
+        .size()
+        .x;
+    let est_w = (measured_w + 22.0).max(min_w).max(84.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(est_w, 28.0), sense);
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -310,13 +336,9 @@ pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min
         };
         ui.painter().rect_filled(rect, Rounding::ZERO, fill);
         ui.painter().rect_stroke(rect, Rounding::ZERO, stroke);
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            text,
-            FontId::monospace(11.5),
-            tc,
-        );
+        ui.painter()
+            .with_clip_rect(rect)
+            .text(rect.center(), egui::Align2::CENTER_CENTER, text, font, tc);
     }
     let clicked = enabled && resp.clicked();
     if clicked {
@@ -621,9 +643,15 @@ pub(crate) fn minimal_row(
 }
 
 /// Renders a dropdown menu row with a sharp 10x10 paint color swatch indicator.
+/// Measures exact label width so ComboBox popups expand cleanly without text overflowing the border.
 pub(crate) fn paint_swatch_row(ui: &mut egui::Ui, selected: bool, label: &str, rgb: Option<[u8; 3]>) -> bool {
-    let avail_w = ui.available_width().max(110.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 22.0), Sense::click());
+    let text_col = if selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::monospace(11.0), text_col);
+    let needed_w = (6.0 + 10.0 + 7.0 + galley.size().x + 12.0).max(110.0);
+    let row_w = ui.available_width().max(needed_w);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -642,15 +670,16 @@ pub(crate) fn paint_swatch_row(ui: &mut egui::Ui, selected: bool, label: &str, r
             ui.painter().rect_filled(sw, Rounding::ZERO, BG_WELL);
             ui.painter().rect_stroke(sw, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
         }
-        ui.painter().text(
-            egui::pos2(sw.right() + 7.0, inner.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            FontId::monospace(11.0),
-            if selected { TEXT_PRIMARY } else { TEXT_SECONDARY },
-        );
+        let text_pos = egui::pos2(sw.right() + 7.0, inner.center().y - galley.size().y * 0.5);
+        ui.painter()
+            .with_clip_rect(rect)
+            .galley(text_pos, galley, text_col);
     }
-    resp.clicked()
+    let clicked = resp.clicked();
+    if clicked {
+        crate::ui_sound::play_ui_click();
+    }
+    clicked
 }
 
 pub(crate) fn paint_empty_preview(ui: &mut egui::Ui, size: Vec2, title: &str, subtitle: &str) {

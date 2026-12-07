@@ -298,6 +298,7 @@ impl RLSwapperGui {
                             .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                             .width(108.0)
                             .show_ui(ui, |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 for (nm, p) in &self.saved_flags_cache {
                                     if ui.selectable_label(false, nm).clicked() {
                                         picked = Some((nm.clone(), p.clone()));
@@ -348,6 +349,7 @@ impl RLSwapperGui {
                             .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                             .width(108.0)
                             .show_ui(ui, |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 for (nm, p) in &self.saved_loads_cache {
                                     if ui.selectable_label(false, nm).clicked() {
                                         picked = Some((nm.clone(), p.clone()));

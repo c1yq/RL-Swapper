@@ -336,6 +336,7 @@ impl RLSwapperGui {
                         .selected_text(RichText::new(src_lbl).font(FontId::monospace(10.2)).color(TEXT_PRIMARY))
                         .width(74.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (sid, lbl) in [(0usize, "All Sources"), (1, "BakkesPlugins"), (2, "Lethamyr"), (3, "Steam")] {
                                 if ui.selectable_label(self.workshop_source_filter == sid, lbl).clicked() {
                                     self.workshop_source_filter = sid;
@@ -351,6 +352,7 @@ impl RLSwapperGui {
                         .selected_text(RichText::new(sort_lbl).font(FontId::monospace(10.2)).color(TEXT_PRIMARY))
                         .width(70.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (mid, lbl) in [(0usize, "Featured"), (1, "Most Downloaded"), (2, "Name A-Z")] {
                                 if ui.selectable_label(self.workshop_sort_mode == mid, lbl).clicked() {
                                     self.workshop_sort_mode = mid;

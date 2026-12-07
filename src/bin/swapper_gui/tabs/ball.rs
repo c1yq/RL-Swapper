@@ -200,6 +200,7 @@ impl RLSwapperGui {
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(104.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (nm, dir) in &self.saved_balls_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_saved_ball = Some(dir.clone());
@@ -221,6 +222,7 @@ impl RLSwapperGui {
                         .selected_text(cur_nm)
                         .width(164.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (i, p) in self.ac_ball_packs.iter().enumerate() {
                                 if ui.selectable_label(self.ac_ball_idx == i, &p.name).clicked() {
                                     picked = Some(i);

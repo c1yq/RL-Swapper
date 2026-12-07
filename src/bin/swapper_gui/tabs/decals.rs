@@ -140,6 +140,7 @@ impl RLSwapperGui {
                     .selected_text(RichText::new(self.decal_car_label).color(TEXT_PRIMARY))
                     .width(96.0)
                     .show_ui(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for label in ["Octane", "Fennec", "Dominus"] {
                             if ui.selectable_label(self.decal_car_label == label, label).clicked() {
                                 next_car = Some(label);
@@ -180,6 +181,7 @@ impl RLSwapperGui {
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(108.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (nm, dir) in &self.saved_decals_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_saved = Some(dir.clone());
@@ -201,6 +203,7 @@ impl RLSwapperGui {
                         .selected_text(cur_nm)
                         .width(136.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (i, p) in self.ac_decal_packs.iter().enumerate() {
                                 if ui.selectable_label(self.ac_decal_idx == i, &p.name).clicked() {
                                     picked = Some(i);
@@ -278,6 +281,7 @@ impl RLSwapperGui {
                             .selected_text(RichText::new(self.decal_sticker_view.label()).color(TEXT_SECONDARY))
                             .width(106.0)
                             .show_ui(ui, |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 for v in StickerProjectionView::ALL {
                                     if ui.selectable_label(self.decal_sticker_view == v, v.label()).clicked() {
                                         self.decal_sticker_view = v;

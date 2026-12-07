@@ -163,6 +163,7 @@ impl RLSwapperGui {
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(108.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (nm, p) in &self.saved_pfps_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_pfp = Some((nm.clone(), p.clone()));
@@ -390,6 +391,7 @@ impl RLSwapperGui {
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(108.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (nm, p) in &self.saved_banners_cache {
                                 if ui.selectable_label(false, nm).clicked() {
                                     picked_ban_img = Some((nm.clone(), p.clone()));

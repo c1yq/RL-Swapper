@@ -1127,6 +1127,9 @@ fn destroy_win32_hicons(handles: &mut Vec<isize>) {
 impl eframe::App for RLSwapperGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         begin_ui_sound_frame();
+        if ctx.style().visuals.window_fill != BG_SURFACE || !ctx.style().visuals.dark_mode {
+            configure_minimal_black_style(ctx);
+        }
         if self.egui_ctx.is_none() {
             self.egui_ctx = Some(ctx.clone());
         }
@@ -3799,5 +3802,37 @@ mod tests {
         // Tail must fade smoothly to zero (no pop)
         assert!(pcm[pcm.len() - 1].unsigned_abs() < 80);
         assert!(pcm[pcm.len() - 2].unsigned_abs() < 80);
+    }
+
+    #[test]
+    fn oled_theme_stays_pitch_black_under_windows_light_mode_and_swatch_row_fits_label() {
+        let ctx = egui::Context::default();
+        configure_minimal_black_style(&ctx);
+
+        // Simulate Windows Light Mode system theme switch
+        let light_input = egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 300.0))),
+            ..Default::default()
+        };
+        let mut swatch_w = 0.0f32;
+        let _ = ctx.run(light_input, |c| {
+            assert_eq!(c.style().visuals.window_fill, BG_SURFACE);
+            assert_eq!(c.style().visuals.widgets.inactive.bg_fill, BG_CARD);
+            assert_eq!(c.style().visuals.widgets.open.bg_fill, BG_SELECTED);
+            assert!(c.style().visuals.dark_mode);
+
+            egui::CentralPanel::default().show(c, |ui| {
+                // Constrain available width to 156px (same as closed Color ComboBox)
+                ui.set_max_width(156.0);
+                let x0 = ui.cursor().left();
+                let _ = paint_swatch_row(ui, false, "Remove Paint (Unpainted)", Some([52, 211, 153]));
+                swatch_w = ui.min_rect().right() - x0;
+            });
+        });
+        assert!(
+            swatch_w > 175.0,
+            "paint_swatch_row must expand wider than 156px button to fit 'Remove Paint (Unpainted)', got {swatch_w}"
+        );
     }
 }

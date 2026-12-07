@@ -149,6 +149,7 @@ impl RLSwapperGui {
                         .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
                         .width(110.0)
                         .show_ui(hui, |dui| {
+                            dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for (nm, p) in &self.saved_skies_cache {
                                 if dui.selectable_label(false, nm).clicked() {
                                     picked = Some((nm.clone(), p.clone()));

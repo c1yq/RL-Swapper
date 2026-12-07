@@ -285,8 +285,9 @@ impl RLSwapperGui {
                 let mut next_slot_idx = None;
                 egui::ComboBox::from_id_salt("cosmetic_slot_dd")
                     .selected_text(RichText::new(slot).color(TEXT_PRIMARY))
-                    .width(136.0)
+                    .width(142.0)
                     .show_ui(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for (idx, &s) in ORDERED_SLOTS.iter().enumerate() {
                             let cnt = self.items_by_slot.get(s).map(|v| v.len()).unwrap_or(0);
                             if ui.selectable_label(cur_slot_idx == idx, format!("{}  ({})", s, cnt)).clicked() {
@@ -305,8 +306,9 @@ impl RLSwapperGui {
                     let hb_lbl = self.body_hitbox_filter.map(|h| h.label()).unwrap_or("All");
                     egui::ComboBox::from_id_salt("cosmetic_hb_dd")
                         .selected_text(RichText::new(hb_lbl).color(TEXT_PRIMARY))
-                        .width(100.0)
+                        .width(104.0)
                         .show_ui(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             if ui.selectable_label(self.body_hitbox_filter.is_none(), "All Hitboxes").clicked() {
                                 self.body_hitbox_filter = None;
                                 filters_changed = true;

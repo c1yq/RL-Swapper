@@ -543,6 +543,7 @@ impl RLSwapperGui {
                     .selected_text(RichText::new(&self.coalesced_selected_file).color(TEXT_PRIMARY))
                     .width(152.0)
                     .show_ui(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for l in &langs {
                             if ui.selectable_label(l == &self.coalesced_selected_file, l).clicked() {
                                 next_lang = Some(l.clone());

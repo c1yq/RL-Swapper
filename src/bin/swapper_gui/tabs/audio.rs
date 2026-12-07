@@ -590,6 +590,7 @@ impl RLSwapperGui {
                                     .selected_text(RichText::new("Saved Sounds").color(TEXT_SECONDARY))
                                     .width(140.0)
                                     .show_ui(hui, |dui| {
+                                        dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                         for (nm, p) in &self.saved_custom_audio_cache {
                                             if dui.selectable_label(false, nm).clicked() {
                                                 pick_saved = Some(p.clone());
@@ -1274,6 +1275,7 @@ impl RLSwapperGui {
                                     .selected_text(RichText::new("Saved Sounds").color(TEXT_SECONDARY))
                                     .width(128.0)
                                     .show_ui(hui, |dui| {
+                                        dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                         for (nm, p) in &self.saved_custom_audio_cache {
                                             if dui.selectable_label(false, nm).clicked() {
                                                 pick_saved = Some(p.clone());
