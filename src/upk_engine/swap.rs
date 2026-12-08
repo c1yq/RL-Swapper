@@ -468,8 +468,12 @@ pub(super) fn rewire_header_surgical(
         })
     });
 
-    // Walk donor PA's root Package export (`out_i == 0`) so single-depth content packages rename
-    // cleanly in place instead of spawning a second overlapping Package export at the same offset.
+    // Walk donor PA's root Package export (`out_i == 0`). Only rename it in-place when it owns
+    // `donor_pa_pos` exclusively (no sibling exports or cross-package imports).
+    // Preserving a shared donor root Package (e.g. `Package body_grain` when swapping Octane -> Fennec)
+    // keeps `body_grain.FXActor`, `body_grain.Body_Grain_SK`, and `IMP: body_grain.Body_Grain_BoostConeMesh_SM`
+    // at their exact native paths so `Startup.upk`'s `Parent_Boost_Mesh` matches `CarTypePath = 'body_grain.FXActor'`
+    // instead of wrongly applying `Body_Octane.FXActor`'s single right-side boost cone override onto the Fennec.
     let mut donor_root_pos: Option<usize> = None;
     {
         let mut cur = exps[donor_pa_pos].out_i;
@@ -490,7 +494,13 @@ pub(super) fn rewire_header_surgical(
                     .unwrap_or("")
                     .to_lowercase();
                 if (d_root_nm == d_stem_base || d_root_nm == d_pa_top) && !d_root_nm.is_empty() {
-                    donor_root_pos = Some(pos);
+                    let ridx1 = exps[pos].idx1;
+                    let donor_pa_idx1 = exps[donor_pa_pos].idx1;
+                    let has_other_exp = exps.iter().any(|e| e.idx1 != donor_pa_idx1 && e.out_i == ridx1);
+                    let has_any_imp = (0..new_imp_count).any(|k| read_i32_le(&imp_blob, k * 28 + 16) == ridx1);
+                    if !has_other_exp && !has_any_imp {
+                        donor_root_pos = Some(pos);
+                    }
                 }
                 break;
             }
@@ -2468,13 +2478,17 @@ mod health_tests {
     }
 
     #[test]
-    fn rewire_header_surgical_preserves_boost_cone_import_outer_chain() {
+    fn rewire_header_surgical_preserves_donor_fxactor_and_boost_cone_paths() {
         // Synthetic UPK header matching Fennec (`body_grain_SF.upk`):
         // - EXP[1]: Core.Package `body_grain` (outer=0)
         // - EXP[2]: ProductAsset_Body_TA `Body_Grain` (outer=+1)
+        // - EXP[3]: FXActor_TA `FXActor` (outer=+1 -> `body_grain.FXActor`)
+        // - EXP[4]: Core.Package `body_grain_SF` (outer=0)
         // - IMP[-1]: Core.Class `Package`
         // - IMP[-2]: Core.Class `ProductAsset_Body_TA`
-        // - IMP[-3]: Engine.StaticMesh `Body_Grain_BoostConeMesh_SM` (outer=+1 -> EXP[1] `body_grain`!)
+        // - IMP[-3]: Engine.StaticMesh `Body_Grain_BoostConeMesh_SM` (outer=+1 -> EXP[1] `body_grain`)
+        // - IMP[-4]: Core.Class `FXActor_TA`
+        // - IMP[-5]: Engine.StaticMesh `SF_Outer_Test` (outer=+4 -> EXP[4] `body_grain_SF`)
         let mut hdr = Vec::new();
         let names = [
             "Core",
@@ -2486,6 +2500,10 @@ mod health_tests {
             "body_grain",
             "Body_Grain",
             "Body_Grain_BoostConeMesh_SM",
+            "FXActor_TA",
+            "FXActor",
+            "body_grain_SF",
+            "SF_Outer_Test",
         ];
         for n in &names {
             hdr.extend_from_slice(&serialize_name_entry(n, 0x0007_0010_0000_0000));
@@ -2499,9 +2517,11 @@ mod health_tests {
             write_i32_le(&mut r, 20, on);
             buf.extend_from_slice(&r);
         };
-        push_imp(&mut hdr, 0, 1, 0, 2); // IMP[-1]: Core.Class Package
-        push_imp(&mut hdr, 0, 1, 0, 5); // IMP[-2]: Core.Class ProductAsset_Body_TA
-        push_imp(&mut hdr, 3, 4, 1, 8); // IMP[-3]: Engine.StaticMesh Body_Grain_BoostConeMesh_SM (outer=+1 -> EXP[1]!)
+        push_imp(&mut hdr, 0, 1, 0, 2);   // IMP[-1]: Core.Class Package
+        push_imp(&mut hdr, 0, 1, 0, 5);   // IMP[-2]: Core.Class ProductAsset_Body_TA
+        push_imp(&mut hdr, 3, 4, 1, 8);   // IMP[-3]: Engine.StaticMesh Body_Grain_BoostConeMesh_SM (outer=+1)
+        push_imp(&mut hdr, 0, 1, 0, 9);   // IMP[-4]: Core.Class FXActor_TA
+        push_imp(&mut hdr, 3, 4, 4, 12);  // IMP[-5]: Engine.StaticMesh SF_Outer_Test (outer=+4 -> body_grain_SF)
 
         let export_off = hdr.len();
         let mut exp1 = vec![0u8; 72];
@@ -2520,21 +2540,37 @@ mod health_tests {
         write_i64_le(&mut exp2, 36, 4108);
         hdr.extend_from_slice(&exp2);
 
+        let mut exp3 = vec![0u8; 72];
+        write_i32_le(&mut exp3, 0, -4);  // FXActor_TA
+        write_i32_le(&mut exp3, 8, 1);   // outer=+1
+        write_i32_le(&mut exp3, 12, 10); // FXActor
+        write_i32_le(&mut exp3, 32, 64);
+        write_i64_le(&mut exp3, 36, 4236);
+        hdr.extend_from_slice(&exp3);
+
+        let mut exp4 = vec![0u8; 72];
+        write_i32_le(&mut exp4, 0, -1);  // Core.Package
+        write_i32_le(&mut exp4, 8, 0);   // outer=0
+        write_i32_le(&mut exp4, 12, 11); // body_grain_SF
+        write_i32_le(&mut exp4, 32, 12);
+        write_i64_le(&mut exp4, 36, 4300);
+        hdr.extend_from_slice(&exp4);
+
         let depends_off = hdr.len();
-        hdr.extend_from_slice(&[0u8; 8]); // empty DependsTable (2 exports)
+        hdr.extend_from_slice(&[0u8; 16]);
         let chunks_off = hdr.len();
-        hdr.extend_from_slice(&0i32.to_le_bytes()); // 0 chunks
+        hdr.extend_from_slice(&0i32.to_le_bytes());
 
         let target_chain = vec![("Body_Octane".to_string(), 0), ("Body_Octane".to_string(), 0)];
         let target_sf = ("Body_Octane_SF".to_string(), 0);
-        let (new_hdr, _delta, new_nc, new_ic, _new_ec, new_ioff, new_eoff, _new_doff) = rewire_header_surgical(
+        let (new_hdr, _delta, new_nc, new_ic, new_ec, new_ioff, new_eoff, _new_doff) = rewire_header_surgical(
             &hdr,
             import_off,
             export_off,
             depends_off,
             names.len(),
-            3,
-            2,
+            5,
+            4,
             chunks_off,
             "body_grain.Body_Grain",
             "body_grain_SF",
@@ -2544,9 +2580,10 @@ mod health_tests {
         )
         .expect("rewire must succeed");
 
-        assert_eq!(new_ic, 4, "Must append preserved Core.Package 'body_grain' import at IMP[-4]");
-        assert_eq!(new_eoff - new_ioff, 4 * 28);
-        // Walk new NameTable
+        assert_eq!(new_ec, 5, "Must append dedicated Core.Package 'Body_Octane' at EXP[5] while keeping EXP[1] 'body_grain'");
+        assert_eq!(new_ic, 6, "Must append preserved Core.Package 'body_grain_SF' import at IMP[-6]");
+        assert_eq!(new_eoff - new_ioff, 6 * 28);
+
         let mut new_names = Vec::new();
         let mut p = 0usize;
         for _ in 0..new_nc {
@@ -2554,18 +2591,22 @@ mod health_tests {
             new_names.push(s);
             p = np + 8;
         }
-        // IMP[-3] (index 2) must now point to IMP[-4] (outer == -4), NOT EXP[+1] (now Body_Octane)!
-        let imp3_outer = read_i32_le(&new_hdr, new_ioff + 2 * 28 + 16);
-        assert_eq!(imp3_outer, -4, "Boost cone import must reparent to preserved Core.Package import");
-        // IMP[-4] (index 3) must be Core.Package 'body_grain' with outer == 0
-        let imp4_cp = read_i32_le(&new_hdr, new_ioff + 3 * 28) as usize;
-        let imp4_cn = read_i32_le(&new_hdr, new_ioff + 3 * 28 + 8) as usize;
-        let imp4_out = read_i32_le(&new_hdr, new_ioff + 3 * 28 + 16);
-        let imp4_on = read_i32_le(&new_hdr, new_ioff + 3 * 28 + 20) as usize;
-        assert_eq!(new_names[imp4_cp], "Core");
-        assert_eq!(new_names[imp4_cn], "Package");
-        assert_eq!(imp4_out, 0);
-        assert_eq!(new_names[imp4_on], "body_grain");
+        // EXP[1] must stay 'body_grain' so EXP[3] stays 'body_grain.FXActor' and IMP[-3] stays 'body_grain.Body_Grain_BoostConeMesh_SM'
+        assert_eq!(new_names[read_i32_le(&new_hdr, new_eoff + 12) as usize], "body_grain");
+        // EXP[2] (ProductAsset_Body_TA) must move under EXP[5] ('Body_Octane') and be named 'Body_Octane'
+        assert_eq!(read_i32_le(&new_hdr, new_eoff + 72 + 8), 5);
+        assert_eq!(new_names[read_i32_le(&new_hdr, new_eoff + 72 + 12) as usize], "Body_Octane");
+        // EXP[3] (FXActor) must keep outer=+1 ('body_grain')
+        assert_eq!(read_i32_le(&new_hdr, new_eoff + 144 + 8), 1);
+        assert_eq!(new_names[read_i32_le(&new_hdr, new_eoff + 144 + 12) as usize], "FXActor");
+        // EXP[5] must be Core.Package 'Body_Octane' (outer=0)
+        assert_eq!(read_i32_le(&new_hdr, new_eoff + 288 + 8), 0);
+        assert_eq!(new_names[read_i32_le(&new_hdr, new_eoff + 288 + 12) as usize], "Body_Octane");
+        // IMP[-3] (BoostConeMesh) stays outer=+1 ('body_grain')
+        assert_eq!(read_i32_le(&new_hdr, new_ioff + 2 * 28 + 16), 1);
+        // IMP[-5] (under renamed body_grain_SF) reparented to IMP[-6] (Core.Package 'body_grain_SF')
+        assert_eq!(read_i32_le(&new_hdr, new_ioff + 4 * 28 + 16), -6);
+        assert_eq!(new_names[read_i32_le(&new_hdr, new_ioff + 5 * 28 + 20) as usize], "body_grain_SF");
 
         // Live read-only check on real Fennec -> Octane if Rocket League is installed locally
         if let Some(inst) = discover_rl_installations().into_iter().next() {
@@ -2604,23 +2645,43 @@ mod health_tests {
                             .map(|n| n.name.as_str())
                             .unwrap_or("")
                     };
+                    // 1. FXActor MUST remain `body_grain.FXActor` so `Parent_Boost_Mesh` matches Fennec (not Octane!)
+                    let has_fennec_fxactor = unpacked.exports.iter().any(|e| {
+                        unpacked.export_class_name(e) == "FXActor_TA"
+                            && unpacked.full_export_path(e.index).eq_ignore_ascii_case("body_grain.FXActor")
+                    });
+                    assert!(
+                        has_fennec_fxactor,
+                        "Fennec FXActor must stay 'body_grain.FXActor' (never 'Body_Octane.FXActor')"
+                    );
+                    let has_octane_fxactor = unpacked.exports.iter().any(|e| {
+                        unpacked.export_class_name(e) == "FXActor_TA"
+                            && unpacked.full_export_path(e.index).eq_ignore_ascii_case("Body_Octane.FXActor")
+                    });
+                    assert!(!has_octane_fxactor, "Must NOT emit 'Body_Octane.FXActor' on swapped Fennec");
+                    // 2. Boost cone import outer MUST resolve to `body_grain`
                     let boost_imp = unpacked
                         .imports
                         .iter()
                         .find(|im| imp_name(im.object_name).eq_ignore_ascii_case("Body_Grain_BoostConeMesh_SM"))
                         .expect("Fennec boost cone import must remain present");
-                    assert!(
-                        boost_imp.outer_index < 0,
-                        "Boost cone outer_index must be negative Core.Package import, got {}",
-                        boost_imp.outer_index
-                    );
-                    let outer_imp = &unpacked.imports[(boost_imp.outer_index.unsigned_abs() - 1) as usize];
-                    let outer_nm = imp_name(outer_imp.object_name);
+                    let outer_nm = if boost_imp.outer_index > 0 {
+                        unpacked.full_export_path(boost_imp.outer_index as usize)
+                    } else if boost_imp.outer_index < 0 {
+                        imp_name(unpacked.imports[(boost_imp.outer_index.unsigned_abs() - 1) as usize].object_name).to_string()
+                    } else {
+                        String::new()
+                    };
                     assert!(
                         outer_nm.eq_ignore_ascii_case("body_grain"),
                         "Boost cone outer must stay 'body_grain' (not Body_Octane), got '{}'",
                         outer_nm
                     );
+                    // 3. Fennec skeletal mesh stays under `body_grain.Body_Grain_SK`
+                    let has_fennec_sk = unpacked.exports.iter().any(|e| {
+                        unpacked.full_export_path(e.index).eq_ignore_ascii_case("body_grain.Body_Grain_SK")
+                    });
+                    assert!(has_fennec_sk, "Fennec SkeletalMesh must stay 'body_grain.Body_Grain_SK'");
                 }
             }
         }
