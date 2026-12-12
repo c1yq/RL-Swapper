@@ -14,7 +14,7 @@
 ![Discord](https://img.shields.io/badge/discord-c1ya-262626?style=flat-square&labelColor=111111)
 [![License](https://img.shields.io/badge/license-MIT-262626?style=flat-square&labelColor=111111)](LICENSE)
 
-[Features](#what-rl-swapper-can-do) &nbsp;·&nbsp; [Quick Start](#quick-start) &nbsp;·&nbsp; [Downloads Hub & Presets](#downloadsrl-swapper-hub--presets) &nbsp;·&nbsp; [Building](#building-from-source) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [Credits](#acknowledgments--open-source-credits)
+[Features](#what-rl-swapper-can-do) &nbsp;·&nbsp; [Quick Start](#quick-start) &nbsp;·&nbsp; [Local Hub & Presets](#localappdata-hub--presets) &nbsp;·&nbsp; [Building](#building-from-source) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [Credits](#acknowledgments--open-source-credits)
 
 </div>
 
@@ -45,23 +45,29 @@
 2. RL Swapper automatically finds your Epic Games or Steam Rocket League folder (or click **DIR** in the sidebar to choose it manually).
 3. Close Rocket League before applying swaps, pick your changes from the sidebar, and click **RESTART RL** when ready.
 
-> **Extra AES Keys:** Need to support newly released Rocket League packages? Drop an optional `keys.txt` (Base64 or 64-char Hex keys, one per line) next to `RL Swapper.exe` or inside `Downloads\RL Swapper\` — RL Swapper loads it automatically on startup.
+> **Extra AES Keys:** Need to support newly released Rocket League packages? Drop an optional `keys.txt` (Base64 or 64-char Hex keys, one per line) next to `RL Swapper.exe` or inside `%LOCALAPPDATA%\RL Swapper\Config\` — RL Swapper loads it automatically on startup.
 
 ---
 
-## `Downloads\RL Swapper\` Hub & Presets
+## LocalAppData Hub & Presets
 
-Click **Open Hub** in the sidebar at any time to view `C:\Users\<you>\Downloads\RL Swapper\` in Windows Explorer:
+Click **HUB** in the sidebar at any time to view `%LOCALAPPDATA%\RL Swapper\` in Windows Explorer (existing `Downloads\RL Swapper\` and `EpicAccountSwitcher\` data is migrated automatically on first launch):
 
 ```text
-Downloads/RL Swapper/
+%LOCALAPPDATA%\RL Swapper\
+├── Accounts/                   # DPAPI-encrypted Epic Games Launcher v2 profiles
+├── Active Studio/              # Currently applied Studio assets
+├── Backups/
+│   ├── Pristine Vault/         # Untouched vanilla game backups
+│   └── Replays/                # Backed-up match replays
+├── Cache/                      # Icons, meshes, map previews, templates & thumbnails
+├── Config/                     # state.json, swap_history.log & optional keys.txt
+├── Custom Items/               # Saved audio, decals, avatars, banners, balls, flags & skies
 ├── Presets/
 │   └── <Preset Name>/          # Each preset saves its swaps + editable PNGs in its own folder
-├── Custom Items/               # Saved decals, avatars, banners, balls, flags & screens
-├── Workshop Maps/              # Downloaded & imported custom Workshop maps
-├── Workshop Textures/          # Shared Workshop texture packages
-├── Backups/Pristine Vault/     # Untouched vanilla game backups
-└── swap_history.log            # Timestamped history log
+└── Workshop/
+    ├── Maps/                   # Downloaded & imported custom Workshop maps
+    └── Textures/               # Shared Workshop texture packages
 ```
 
 ---

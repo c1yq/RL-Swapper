@@ -1457,7 +1457,11 @@ pub(crate) fn detect_default_cooked_dir() -> String {
         .unwrap_or_else(|| r"C:\Program Files\Epic Games\rocketleague\TAGame\CookedPCConsole".to_string())
 }
 
+pub(crate) fn state_file_path() -> PathBuf {
+    get_config_dir().join("state.json")
+}
+
 pub(crate) fn presets_file_path() -> PathBuf {
-    get_appdata_dir().join("presets_v4.json")
+    get_config_dir().join("presets_v4.json")
 }
 

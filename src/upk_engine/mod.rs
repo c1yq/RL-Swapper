@@ -247,11 +247,14 @@ pub fn get_key_db() -> &'static KeyDatabase {
             }
         }
 
-        // Also append any user-supplied extra AES keys from `Downloads\RL Swapper\keys.txt`
-        // or `<exe_dir>\keys.txt` so newly dumped community keys work immediately without rebuilding.
+        // Also append any user-supplied extra AES keys from `%LOCALAPPDATA%\RL Swapper\Config\keys.txt`
+        // (or legacy root `keys.txt` / `<exe_dir>\keys.txt`) so newly dumped community keys work immediately.
         let mut seen: std::collections::HashSet<[u8; 32]> = keys_list.iter().copied().collect();
         let mut external_keys_loaded = 0usize;
-        let mut ext_candidates = vec![get_swapper_hub_dir().join("keys.txt")];
+        let mut ext_candidates = vec![
+            get_config_dir().join("keys.txt"),
+            get_swapper_hub_dir().join("keys.txt"),
+        ];
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 ext_candidates.push(dir.join("keys.txt"));

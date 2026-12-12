@@ -2201,7 +2201,11 @@ pub fn discover_rl_installations() -> Vec<RlInstallation> {
         if !cooked.is_dir() {
             continue;
         }
-        let key = cooked.to_string_lossy().to_lowercase();
+        let key = cooked
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
         if seen.insert(key) {
             let exe = root.join("Binaries").join("Win64").join("RocketLeague.exe");
             out.push(RlInstallation {

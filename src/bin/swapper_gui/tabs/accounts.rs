@@ -168,7 +168,10 @@ impl RLSwapperGui {
                     }
                     rui.add_space(6.0);
                     if rui
-                        .add_enabled(!self.is_busy, pill_button("+ Add New Account", MINT))
+                        .add_enabled(
+                            !self.is_busy && self.epic_eglv2_detected,
+                            pill_button("+ Add New Account", MINT),
+                        )
                         .on_hover_text(
                             "Closes Epic, clears the active session, and reopens Epic at the login screen",
                         )
@@ -257,7 +260,7 @@ impl RLSwapperGui {
                                     BG_SURFACE
                                 };
 
-                                let resp = egui::Frame::none()
+                                egui::Frame::none()
                                     .fill(fill_col)
                                     .stroke(Stroke::new(1.0_f32, stroke_col))
                                     .rounding(Rounding::same(3.0))
@@ -265,7 +268,7 @@ impl RLSwapperGui {
                                     .show(sui, |rui| {
                                         rui.set_min_width(rui.available_width());
                                         rui.horizontal(|hui| {
-                                            // Initial badge
+                                            // Initial badge + info (double-click to switch without stealing clicks from action buttons)
                                             let initial = prof
                                                 .display_name
                                                 .chars()
@@ -273,10 +276,13 @@ impl RLSwapperGui {
                                                 .unwrap_or('E')
                                                 .to_ascii_uppercase()
                                                 .to_string();
-                                            let (badge_rect, _) = hui.allocate_exact_size(
+                                            let (badge_rect, badge_resp) = hui.allocate_exact_size(
                                                 Vec2::splat(30.0),
-                                                Sense::hover(),
+                                                Sense::click(),
                                             );
+                                            if !self.is_busy && badge_resp.double_clicked() {
+                                                switch_target = Some(prof.clone());
+                                            }
                                             hui.painter().rect_filled(
                                                 badge_rect,
                                                 Rounding::same(3.0),
@@ -300,44 +306,53 @@ impl RLSwapperGui {
                                             );
 
                                             hui.add_space(6.0);
-                                            hui.vertical(|vui| {
-                                                vui.horizontal(|top| {
-                                                    top.label(
-                                                        RichText::new(&prof.display_name)
-                                                            .font(FontId::monospace(13.0))
-                                                            .color(TEXT_PRIMARY)
-                                                            .strong(),
-                                                    );
-                                                    if is_active {
-                                                        top.add_space(4.0);
+                                            let info_resp = hui
+                                                .vertical(|vui| {
+                                                    vui.horizontal(|top| {
                                                         top.label(
-                                                            RichText::new("[ACTIVE]")
-                                                                .font(FontId::monospace(9.5))
-                                                                .color(MINT)
+                                                            RichText::new(&prof.display_name)
+                                                                .font(FontId::monospace(13.0))
+                                                                .color(TEXT_PRIMARY)
                                                                 .strong(),
                                                         );
-                                                    }
-                                                });
-                                                let meta_line = if !prof.email.is_empty()
-                                                    && !prof.saved_at_label.is_empty()
-                                                {
-                                                    format!(
-                                                        "{}  ·  Saved {}",
-                                                        prof.email, prof.saved_at_label
-                                                    )
-                                                } else if !prof.email.is_empty() {
-                                                    prof.email.clone()
-                                                } else if !prof.saved_at_label.is_empty() {
-                                                    format!("Saved {}", prof.saved_at_label)
-                                                } else {
-                                                    prof.folder_name.clone()
-                                                };
-                                                vui.label(
-                                                    RichText::new(meta_line)
-                                                        .font(FontId::monospace(9.8))
-                                                        .color(TEXT_MUTED),
-                                                );
-                                            });
+                                                        if is_active {
+                                                            top.add_space(4.0);
+                                                            top.label(
+                                                                RichText::new("[ACTIVE]")
+                                                                    .font(FontId::monospace(9.5))
+                                                                    .color(MINT)
+                                                                    .strong(),
+                                                            );
+                                                        }
+                                                    });
+                                                    let meta_line = if !prof.email.is_empty()
+                                                        && !prof.saved_at_label.is_empty()
+                                                    {
+                                                        format!(
+                                                            "{}  ·  Saved {}",
+                                                            prof.email, prof.saved_at_label
+                                                        )
+                                                    } else if !prof.email.is_empty() {
+                                                        prof.email.clone()
+                                                    } else if !prof.saved_at_label.is_empty() {
+                                                        format!("Saved {}", prof.saved_at_label)
+                                                    } else {
+                                                        prof.folder_name.clone()
+                                                    };
+                                                    vui.label(
+                                                        RichText::new(meta_line)
+                                                            .font(FontId::monospace(9.8))
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                })
+                                                .response;
+                                            if !self.is_busy
+                                                && info_resp
+                                                    .interact(Sense::click())
+                                                    .double_clicked()
+                                            {
+                                                switch_target = Some(prof.clone());
+                                            }
 
                                             hui.with_layout(
                                                 Layout::right_to_left(Align::Center),
@@ -401,23 +416,12 @@ impl RLSwapperGui {
                                                 },
                                             );
                                         });
-                                    })
-                                    .response;
-
-                                if !self.is_busy
-                                    && resp.interact(Sense::click()).double_clicked()
-                                {
-                                    switch_target = Some(prof.clone());
-                                }
+                                    });
                             }
                         });
                 }
             });
 
-            if let Some(prof) = switch_target {
-                let label = format!("Switching Epic Games Launcher to {}...", prof.display_name);
-                self.spawn_epic_account_op(&label, move || switch_to_profile(&prof));
-            }
             if let Some(prof) = delete_target {
                 match delete_profile(&prof) {
                     Ok(msg) => {
@@ -430,12 +434,15 @@ impl RLSwapperGui {
                         self.status_text = e;
                     }
                 }
+            } else if let Some(prof) = switch_target {
+                let label = format!("Switching Epic Games Launcher to {}...", prof.display_name);
+                self.spawn_epic_account_op(&label, move || switch_to_profile(&prof));
             }
 
             ui.add_space(6.0);
             ui.label(
                 RichText::new(format!(
-                    "Profiles stored DPAPI-encrypted (CurrentUser) in {} — shared with standalone EpicAccountSwitcher.",
+                    "Profiles stored DPAPI-encrypted (CurrentUser) in {}",
                     accounts_root_dir().display()
                 ))
                 .font(FontId::monospace(9.0))

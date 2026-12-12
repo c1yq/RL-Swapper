@@ -89,27 +89,33 @@ pub fn epic_launcher_exe_path() -> PathBuf {
     if eglv2.is_file() {
         return eglv2;
     }
-    if let Some(pf86) = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
-        let win64 = pf86.join(r"Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe");
-        if win64.is_file() {
-            return win64;
-        }
-        let win32 = pf86.join(r"Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe");
-        if win32.is_file() {
-            return win32;
+    for env_key in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(pf) = std::env::var_os(env_key).map(PathBuf::from) {
+            let win64 = pf.join(r"Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe");
+            if win64.is_file() {
+                return win64;
+            }
+            let win32 = pf.join(r"Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe");
+            if win32.is_file() {
+                return win32;
+            }
         }
     }
     eglv2
 }
 
 pub fn accounts_root_dir() -> PathBuf {
-    local_app_data_dir()
-        .join("EpicAccountSwitcher")
-        .join("accounts")
+    crate::upk_engine::get_accounts_dir()
 }
 
 pub fn is_eglv2_detected() -> bool {
-    local_app_data_dir().join("com.epicgames.eglv2").is_dir() || epic_launcher_exe_path().is_file()
+    let local = local_app_data_dir();
+    local.join("com.epicgames.eglv2").is_dir()
+        || local
+            .join("Epic Games")
+            .join("Launcher")
+            .join("EpicGamesLauncher.exe")
+            .is_file()
 }
 
 // ── Windows Credential Manager + DPAPI FFI ───────────────────────────────────
@@ -456,9 +462,13 @@ pub fn sanitize_folder_name(name: &str) -> String {
         out.push(if invalid { '_' } else { ch });
     }
     let trimmed = out.trim_matches(|c| c == '.' || c == ' ').to_string();
-    let upper = trimmed.to_ascii_uppercase();
+    let stem_upper = trimmed
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
     let reserved = matches!(
-        upper.as_str(),
+        stem_upper.as_str(),
         "CON"
             | "PRN"
             | "AUX"
@@ -658,7 +668,16 @@ pub fn save_current_account() -> Result<EpicAccountProfile, String> {
                 || p.display_name.eq_ignore_ascii_case(&display_name)
         })
         .map(|p| p.folder_path.clone())
-        .unwrap_or_else(|| root.join(sanitize_folder_name(&display_name)));
+        .unwrap_or_else(|| {
+            let base = sanitize_folder_name(&display_name);
+            let mut candidate = root.join(&base);
+            let mut suffix = 2u32;
+            while candidate.exists() {
+                candidate = root.join(format!("{}_{}", base, suffix));
+                suffix += 1;
+            }
+            candidate
+        });
 
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed creating profile directory: {}", e))?;
@@ -760,6 +779,13 @@ pub fn switch_to_profile(profile: &EpicAccountProfile) -> Result<String, String>
 }
 
 pub fn sign_out_and_add_new() -> Result<String, String> {
+    let exe = epic_launcher_exe_path();
+    if !exe.is_file() {
+        return Err(format!(
+            "Epic Games Launcher executable not found at {}",
+            exe.display()
+        ));
+    }
     close_epic_launcher();
     win_native::delete_windows_credential(EPIC_CRED_TARGET)?;
 
@@ -782,7 +808,7 @@ pub fn delete_profile_in(root: &Path, profile_dir: &Path) -> Result<(), String> 
     let canon_target = fs::canonicalize(profile_dir)
         .map_err(|e| format!("Profile directory not found: {}", e))?;
     if canon_target.parent() != Some(canon_root.as_path()) {
-        return Err("Refusing to delete path outside EpicAccountSwitcher accounts directory.".into());
+        return Err("Refusing to delete path outside RL Swapper Accounts directory.".into());
     }
     fs::remove_dir_all(&canon_target)
         .map_err(|e| format!("Failed deleting profile folder: {}", e))
@@ -820,6 +846,8 @@ mod tests {
         assert_eq!(sanitize_folder_name("  C1yq:Main/Alt* "), "C1yq_Main_Alt_");
         assert_eq!(sanitize_folder_name("CON"), "_CON");
         assert_eq!(sanitize_folder_name("nul"), "_nul");
+        assert_eq!(sanitize_folder_name("NUL.gg"), "_NUL.gg");
+        assert_eq!(sanitize_folder_name("con.1"), "_con.1");
         assert!(sanitize_folder_name("...   ").starts_with("account_"));
     }
 

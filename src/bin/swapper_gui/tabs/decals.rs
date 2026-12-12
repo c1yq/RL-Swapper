@@ -515,7 +515,7 @@ impl RLSwapperGui {
             if let Some((idx, prod, pkg)) = next_target {
                 self.decal_target_idx = idx;
                 if let Some(car) = detect_car_uv_label(&format!("{} {}", prod, pkg)) {
-                    if self.decal_car_label != car {
+                    if matches!(car, "Octane" | "Fennec" | "Dominus") && self.decal_car_label != car {
                         self.decal_car_label = car;
                         if self.decal_custom_path.ends_with("UV") {
                             self.decal_custom_img = Some(generate_decal_template_for_car(car, Some(Path::new(&self.cooked_dir))));

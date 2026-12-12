@@ -75,7 +75,8 @@ pub(crate) use rl_swapper::templates::{
 pub(crate) use rl_swapper::upk_engine::{
     append_swap_history_log, bak_path_for, body_hitbox_for_item, cleanup_orphan_temp_files,
     clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label, detect_file_contamination,
-    discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_custom_items_dir,
+    discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_config_dir,
+    get_custom_items_dir,
     get_manifest_record, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
     load_catalog_items, official_paints, package_needs_restore, remove_file_checked, remove_manifest_record,
@@ -450,8 +451,10 @@ impl RLSwapperGui {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_minimal_black_style(&cc.egui_ctx);
 
-        let state_path = get_appdata_dir().join("swapper_state_v4.json");
+        let state_path = state_file_path();
+        let legacy_state_path = get_appdata_dir().join("swapper_state_v4.json");
         let mut state: AppPersistentState = fs::read_to_string(&state_path)
+            .or_else(|_| fs::read_to_string(&legacy_state_path))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();

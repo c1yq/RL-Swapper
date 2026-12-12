@@ -214,73 +214,126 @@ pub(super) fn copy_dir_non_destructive(src: &Path, dst: &Path) {
     }
 }
 
-pub(super) fn ensure_hub_subdirs_and_migrate(hub: &Path) {
+pub(super) fn ensure_hub_subdirs_and_migrate(hub: &Path, run_legacy_migration: bool) {
     for sub in [
-        "Presets",
-        "Custom Items/Decals",
-        "Custom Items/PFP",
-        "Custom Items/Banners",
-        "Custom Items/Balls",
-        "Custom Items/HUD",
-        "Custom Items/Skies",
-        "Custom Items/Flags",
-        "Custom Items/Loading Screens",
-        "Workshop Maps",
-        "Workshop Textures",
-        "Backups/Pristine Vault",
+        "Accounts",
         "Active Studio",
+        "Backups/Pristine Vault",
+        "Backups/Replays",
         "Cache/Icons",
+        "Cache/Map Previews",
         "Cache/Meshes",
+        "Cache/Templates",
         "Cache/Workshop Thumbs",
+        "Config",
+        "Custom Items/Audio",
+        "Custom Items/Balls",
+        "Custom Items/Banners",
+        "Custom Items/Decals",
+        "Custom Items/Flags",
+        "Custom Items/HUD",
+        "Custom Items/Loading Screens",
+        "Custom Items/PFP",
+        "Custom Items/Skies",
+        "Presets",
+        "Workshop/Maps",
+        "Workshop/Textures",
     ] {
         let _ = fs::create_dir_all(hub.join(sub));
     }
 
-    let marker = hub.join("_migrated_v8.marker");
+    if !run_legacy_migration {
+        return;
+    }
+
+    let marker = hub.join("Config").join("_migrated_v9_local.marker");
     if marker.exists() {
         return;
     }
 
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        let legacy = PathBuf::from(local_app).join("RLSwapper");
-        if legacy.is_dir() && legacy != hub {
-            copy_dir_non_destructive(&legacy.join("pristine_backups"), &hub.join("Backups/Pristine Vault"));
-            copy_dir_non_destructive(&legacy.join("active_studio"), &hub.join("Active Studio"));
-            copy_dir_non_destructive(&legacy.join("icon_cache"), &hub.join("Cache/Icons"));
-            copy_dir_non_destructive(&legacy.join("workshop_maps"), &hub.join("Workshop Maps"));
-            for fname in ["swapper_state_v4.json", "presets_v4.json"] {
-                let s = legacy.join(fname);
-                let d = hub.join(fname);
+    // 1. Non-destructively migrate from previous `Downloads\RL Swapper` hub
+    if let Ok(user_prof) = std::env::var("USERPROFILE") {
+        let dl_hub = PathBuf::from(user_prof).join("Downloads").join("RL Swapper");
+        if dl_hub.is_dir() && dl_hub != hub {
+            copy_dir_non_destructive(&dl_hub.join("Backups"), &hub.join("Backups"));
+            copy_dir_non_destructive(&dl_hub.join("Presets"), &hub.join("Presets"));
+            copy_dir_non_destructive(&dl_hub.join("Active Studio"), &hub.join("Active Studio"));
+            copy_dir_non_destructive(&dl_hub.join("Custom Items"), &hub.join("Custom Items"));
+            copy_dir_non_destructive(&dl_hub.join("Workshop Maps"), &hub.join("Workshop/Maps"));
+            copy_dir_non_destructive(&dl_hub.join("Workshop Textures"), &hub.join("Workshop/Textures"));
+            copy_dir_non_destructive(&dl_hub.join("Cache"), &hub.join("Cache"));
+            copy_dir_non_destructive(&dl_hub.join("templates"), &hub.join("Cache/Templates"));
+            copy_dir_non_destructive(&dl_hub.join("map_preview_cache"), &hub.join("Cache/Map Previews"));
+            for (src_name, dst_name) in [
+                ("swapper_state_v4.json", "state.json"),
+                ("presets_v4.json", "presets_v4.json"),
+                ("swap_history.log", "swap_history.log"),
+                ("keys.txt", "keys.txt"),
+            ] {
+                let s = dl_hub.join(src_name);
+                let d = hub.join("Config").join(dst_name);
                 if s.is_file() && !d.exists() {
                     let _ = fs::copy(&s, &d);
                 }
             }
         }
     }
-    let _ = fs::write(&marker, b"RL Swapper v8 Downloads Hub initialized\n");
+
+    // 2. Non-destructively migrate from older `%LOCALAPPDATA%\RLSwapper` and `%LOCALAPPDATA%\EpicAccountSwitcher`
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let local_root = PathBuf::from(&local_app);
+        let legacy = local_root.join("RLSwapper");
+        if legacy.is_dir() && legacy != hub {
+            copy_dir_non_destructive(&legacy.join("pristine_backups"), &hub.join("Backups/Pristine Vault"));
+            copy_dir_non_destructive(&legacy.join("active_studio"), &hub.join("Active Studio"));
+            copy_dir_non_destructive(&legacy.join("icon_cache"), &hub.join("Cache/Icons"));
+            copy_dir_non_destructive(&legacy.join("workshop_maps"), &hub.join("Workshop/Maps"));
+            for (src_name, dst_name) in [
+                ("swapper_state_v4.json", "state.json"),
+                ("presets_v4.json", "presets_v4.json"),
+            ] {
+                let s = legacy.join(src_name);
+                let d = hub.join("Config").join(dst_name);
+                if s.is_file() && !d.exists() {
+                    let _ = fs::copy(&s, &d);
+                }
+            }
+        }
+        let legacy_epic = local_root.join("EpicAccountSwitcher").join("accounts");
+        if legacy_epic.is_dir() && legacy_epic != hub.join("Accounts") {
+            copy_dir_non_destructive(&legacy_epic, &hub.join("Accounts"));
+        }
+    }
+
+    let _ = fs::write(&marker, b"RL Swapper v9 LocalAppData Hub initialized\n");
 }
 
-/// Returns the user-visible `Downloads\RL Swapper` hub directory (or `RL_SWAPPER_HUB_OVERRIDE` in tests),
-/// automatically creating its subfolder hierarchy and migrating legacy `%LOCALAPPDATA%\RLSwapper` data once.
+/// Returns the unified `%LOCALAPPDATA%\RL Swapper` hub directory (or `RL_SWAPPER_HUB_OVERRIDE` in tests),
+/// automatically creating its organized subfolder hierarchy and migrating legacy data once.
 pub fn get_swapper_hub_dir() -> PathBuf {
     if let Ok(ovr) = std::env::var("RL_SWAPPER_HUB_OVERRIDE") {
         if !ovr.trim().is_empty() {
             let p = PathBuf::from(ovr);
-            ensure_hub_subdirs_and_migrate(&p);
+            ensure_hub_subdirs_and_migrate(&p, false);
             return p;
         }
     }
     static HUB_DIR: OnceLock<PathBuf> = OnceLock::new();
     HUB_DIR
         .get_or_init(|| {
-            let base = std::env::var("USERPROFILE")
-                .map(|u| PathBuf::from(u).join("Downloads"))
+            let base = std::env::var("LOCALAPPDATA")
                 .ok()
-                .filter(|d| d.is_dir())
-                .or_else(|| std::env::var("LOCALAPPDATA").ok().map(PathBuf::from))
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .or_else(dirs::data_local_dir)
+                .or_else(|| {
+                    std::env::var("USERPROFILE")
+                        .ok()
+                        .map(|u| PathBuf::from(u).join("AppData").join("Local"))
+                })
                 .unwrap_or_else(|| PathBuf::from("."));
             let p = base.join("RL Swapper");
-            ensure_hub_subdirs_and_migrate(&p);
+            ensure_hub_subdirs_and_migrate(&p, true);
             p
         })
         .clone()
@@ -288,6 +341,18 @@ pub fn get_swapper_hub_dir() -> PathBuf {
 
 pub fn get_appdata_dir() -> PathBuf {
     get_swapper_hub_dir()
+}
+
+pub fn get_config_dir() -> PathBuf {
+    let p = get_swapper_hub_dir().join("Config");
+    let _ = fs::create_dir_all(&p);
+    p
+}
+
+pub fn get_accounts_dir() -> PathBuf {
+    let p = get_swapper_hub_dir().join("Accounts");
+    let _ = fs::create_dir_all(&p);
+    p
 }
 
 pub fn get_presets_dir() -> PathBuf {
@@ -308,10 +373,10 @@ pub fn get_pristine_vault_dir() -> PathBuf {
     p
 }
 
-/// Appends a human-readable entry to `Downloads\RL Swapper\swap_history.log`.
+/// Appends a human-readable entry to `%LOCALAPPDATA%\RL Swapper\Config\swap_history.log`.
 pub fn append_swap_history_log(action: &str) {
     use std::io::Write;
-    let log_path = get_swapper_hub_dir().join("swap_history.log");
+    let log_path = get_config_dir().join("swap_history.log");
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

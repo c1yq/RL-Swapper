@@ -37,13 +37,13 @@ pub const WORKSHOP_TEXTURES_CDN_FALLBACK_URL: &str =
     "https://cdn.bakkesplugins.com/uploads/bda9556fe79d4359afb8e000ac7ec63e-96_1.0.0_6858564db4de4cba8ce31032563a0c44.zip";
 
 pub fn get_workshop_library_dir() -> PathBuf {
-    let p = get_appdata_dir().join("Workshop Maps");
+    let p = get_appdata_dir().join("Workshop").join("Maps");
     let _ = fs::create_dir_all(&p);
     p
 }
 
 pub fn get_workshop_textures_dir() -> PathBuf {
-    let p = get_appdata_dir().join("Workshop Textures");
+    let p = get_appdata_dir().join("Workshop").join("Textures");
     let _ = fs::create_dir_all(&p);
     p
 }

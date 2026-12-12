@@ -200,27 +200,34 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
     let mut saw_section = false;
     let mut wrote = [false; 7];
 
-    let flush_missing = |lines: &mut Vec<String>, wrote: &[bool; 7]| {
+    let flush_missing = |lines: &mut Vec<String>, wrote: &mut [bool; 7]| {
         if !wrote[0] {
             lines.push(format!("GamepadDeadzone={}", fmt_f32_clean(cfg.gamepad_deadzone)));
+            wrote[0] = true;
         }
         if !wrote[1] {
             lines.push(format!("GamepadFreeLookDeadzone={}", fmt_f32_clean(cfg.freelook_deadzone)));
+            wrote[1] = true;
         }
         if !wrote[2] {
             lines.push(format!("GamepadLookScale={}", fmt_f32_clean(cfg.look_scale)));
+            wrote[2] = true;
         }
         if !wrote[3] {
             lines.push(format!("KeyboardAxisBlendTime={}", fmt_f32_clean(cfg.kbm_axis_blend)));
+            wrote[3] = true;
         }
         if !wrote[4] {
             lines.push(format!("MouseSensitivity={}", fmt_f32_clean(cfg.mouse_sensitivity)));
+            wrote[4] = true;
         }
         if !wrote[5] {
             lines.push(format!("TapTime={}", fmt_f32_clean(cfg.tap_time)));
+            wrote[5] = true;
         }
         if !wrote[6] {
             lines.push(format!("DoubleTapTime={}", fmt_f32_clean(cfg.double_tap_time)));
+            wrote[6] = true;
         }
     };
 
@@ -228,7 +235,7 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
         let t = raw_line.trim();
         if t.starts_with('[') && t.ends_with(']') {
             if in_player_input {
-                flush_missing(&mut out_lines, &wrote);
+                flush_missing(&mut out_lines, &mut wrote);
             }
             in_player_input = t.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]");
             in_scaleform_gm = t.eq_ignore_ascii_case("[Scaleform.GamepadMouse]");
@@ -299,10 +306,11 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
         out_lines.push(raw_line.to_string());
     }
     if in_player_input {
-        flush_missing(&mut out_lines, &wrote);
+        flush_missing(&mut out_lines, &mut wrote);
     } else if !saw_section {
         out_lines.push("[TAGame.PlayerInput_TA]".into());
-        flush_missing(&mut out_lines, &[false; 7]);
+        let mut fresh = [false; 7];
+        flush_missing(&mut out_lines, &mut fresh);
     }
     let mut joined = out_lines.join(eol);
     joined.push_str(eol);

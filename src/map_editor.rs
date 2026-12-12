@@ -143,7 +143,7 @@ pub fn is_default_size_map_name(filename: &str) -> bool {
 }
 
 pub fn get_map_preview_cache_dir() -> PathBuf {
-    let p = get_appdata_dir().join("map_preview_cache");
+    let p = get_appdata_dir().join("Cache").join("Map Previews");
     let _ = fs::create_dir_all(&p);
     p
 }

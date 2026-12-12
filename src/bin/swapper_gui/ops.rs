@@ -121,7 +121,7 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn save_state(&self) {
-        let state_path = get_appdata_dir().join("swapper_state_v4.json");
+        let state_path = state_file_path();
         if let Ok(json) = serde_json::to_string_pretty(&self.state) {
             let _ = fs::write(state_path, json);
         }

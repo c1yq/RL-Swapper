@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn get_templates_dir() -> PathBuf {
-    let p = get_appdata_dir().join("templates");
+    let p = get_appdata_dir().join("Cache").join("Templates");
     let _ = fs::create_dir_all(&p);
     p
 }
