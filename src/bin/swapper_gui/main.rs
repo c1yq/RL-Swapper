@@ -15,6 +15,11 @@ pub(crate) use rl_swapper::replays::{
     backup_all_replays_to_hub, discover_replay_dirs, export_replay_copy, list_all_replays,
     rename_replay_in_place, ReplaySummary,
 };
+pub(crate) use rl_swapper::epic_accounts::{
+    accounts_root_dir, delete_profile, epic_launcher_exe_path, get_active_account,
+    is_eglv2_detected, load_profiles, save_current_account, sign_out_and_add_new,
+    switch_to_profile, EpicAccountProfile, EpicAuthInfo,
+};
 pub(crate) use rl_swapper::custom_studio::{
     compose_pfp_with_border_preview, inject_alphaconsole_decal_with_options, inject_custom_banner,
     inject_custom_pfp, list_avatar_border_packages_with_catalog,
@@ -370,6 +375,14 @@ pub(crate) struct RLSwapperGui {
     pub(crate) replays_rename_buf: String,
     pub(crate) replays_rename_path: Option<PathBuf>,
     pub(crate) replays_confirm_delete: Option<PathBuf>,
+
+    // Epic Games Launcher v2 Account Switcher
+    pub(crate) epic_active_account: Option<EpicAuthInfo>,
+    pub(crate) epic_profiles: Vec<EpicAccountProfile>,
+    pub(crate) epic_accounts_dirty: bool,
+    pub(crate) epic_eglv2_detected: bool,
+    pub(crate) epic_confirm_delete: Option<PathBuf>,
+    pub(crate) epic_window_was_focused: bool,
 
     // Interactive Image Cutter Modal (PFP 1:1, Banner 14:3, Flag 10:7, Loading 16:9)
     pub(crate) crop_modal: Option<ImageCropModal>,
@@ -843,6 +856,12 @@ impl RLSwapperGui {
             rl_running_flag,
             rl_restarting: false,
             rl_platform,
+            epic_active_account: None,
+            epic_profiles: load_profiles(),
+            epic_accounts_dirty: true,
+            epic_eglv2_detected: is_eglv2_detected(),
+            epic_confirm_delete: None,
+            epic_window_was_focused: true,
             dwm_blackout_applied: false,
             intro_small_icon_hidden: false,
             owned_hicons: Vec::new(),
@@ -1435,6 +1454,21 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
+                WorkerEvent::EpicAccountOpDone(res) => {
+                    self.is_busy = false;
+                    self.op_progress = None;
+                    self.refresh_epic_accounts();
+                    match res {
+                        Ok(msg) => {
+                            self.status_is_error = false;
+                            self.status_text = msg;
+                        }
+                        Err(e) => {
+                            self.status_is_error = true;
+                            self.status_text = e;
+                        }
+                    }
+                }
                 WorkerEvent::UpdateCheckDone { manual, res } => {
                     self.update_checking = false;
                     match res {
@@ -1493,6 +1527,7 @@ impl eframe::App for RLSwapperGui {
                     self.update_checking = false;
                     self.update_downloading = false;
                     self.update_dl_progress = None;
+                    self.workshop_dl_progress = None;
                     self.audio_bnk_scanning = false;
                     self.gameplay_sfx_scanning = false;
                     self.workshop_online_loading = false;
@@ -1866,6 +1901,13 @@ impl eframe::App for RLSwapperGui {
 
         self.rl_running = self.rl_running_flag.load(Ordering::Relaxed) || self.rl_restarting;
 
+        // Auto-refresh Epic accounts when window regains focus while viewing Accounts tab
+        let focused_now = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        if focused_now && !self.epic_window_was_focused && self.active_tab == ActiveTab::Accounts {
+            self.epic_accounts_dirty = true;
+        }
+        self.epic_window_was_focused = focused_now;
+
         let mut swap_cnt = self.state.active_swaps.len();
         if let Some(ref rep) = self.health_report {
             for pkg in &rep.bak_filenames {
@@ -2015,6 +2057,17 @@ impl eframe::App for RLSwapperGui {
                     if sidebar_nav_item(nui, lib_active, "LIBRARY", lib_badge) {
                         if !lib_active {
                             self.active_tab = ActiveTab::Presets;
+                        }
+                    }
+                    let acc_badge = if !self.epic_profiles.is_empty() {
+                        Some((self.epic_profiles.len().to_string(), TEXT_SECONDARY))
+                    } else {
+                        None
+                    };
+                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Accounts, "ACCOUNTS", acc_badge) {
+                        if self.active_tab != ActiveTab::Accounts {
+                            self.epic_accounts_dirty = true;
+                            self.active_tab = ActiveTab::Accounts;
                         }
                     }
                 });
@@ -2396,6 +2449,7 @@ impl eframe::App for RLSwapperGui {
                     ActiveTab::Presets => self.render_presets_tab(ui),
                     ActiveTab::Replays => self.render_replays_tab(ui),
                     ActiveTab::Health => self.render_active_health_tab(ui),
+                    ActiveTab::Accounts => self.render_epic_accounts_tab(ui),
                 }
             });
 
@@ -2495,7 +2549,7 @@ impl RLSwapperGui {
                 (ActiveTab::Replays, "Replays".into()),
                 (ActiveTab::Health, bk_label),
             ],
-            ActiveTab::Cosmetics | ActiveTab::Audio => return,
+            ActiveTab::Cosmetics | ActiveTab::Audio | ActiveTab::Accounts => return,
         };
 
         let mut next_tab: Option<ActiveTab> = None;
@@ -3129,6 +3183,12 @@ mod tests {
             replays_rename_buf: String::new(),
             replays_rename_path: None,
             replays_confirm_delete: None,
+            epic_active_account: None,
+            epic_profiles: Vec::new(),
+            epic_accounts_dirty: false,
+            epic_eglv2_detected: false,
+            epic_confirm_delete: None,
+            epic_window_was_focused: true,
             crop_modal: None,
             audio_trim_modal: None,
             workshop_library: Vec::new(),

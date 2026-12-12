@@ -180,7 +180,7 @@ pub fn scan_upk_external_dependencies(map_path: &Path, cooked_dir: &Path) -> Vec
 
     if is_plain_udk && needed_hdr_end <= raw.len() {
         // Walk plaintext NameTable directly
-        let mut names = Vec::with_capacity(pfx.name_count);
+        let mut names = Vec::with_capacity(pfx.name_count.min(raw.len() / 12));
         let mut npos = pfx.name_offset;
         let mut ok = true;
         for _ in 0..pfx.name_count {
@@ -418,7 +418,16 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
     let lib_root = get_workshop_library_dir();
     let base_slug = {
         let s = sanitize_slug(&raw_title);
-        if s.is_empty() { "workshop_map".to_string() } else { s }
+        if s.is_empty() {
+            let mut h: u32 = 2166136261;
+            for b in raw_title.as_bytes() {
+                h ^= *b as u32;
+                h = h.wrapping_mul(16777619);
+            }
+            format!("workshop_map_{:08x}", h)
+        } else {
+            s
+        }
     };
 
     let id = base_slug.clone();
@@ -1205,8 +1214,9 @@ pub fn extract_gdrive_confirm_url(html: &str) -> Option<String> {
     let form_tail = &html[search_start..];
     let form_open_end = form_tail.find('>')?;
     let action = extract_attr(&form_tail[..form_open_end], "action")?;
-    let form_close = form_tail.find("</form>").unwrap_or(form_tail.len());
-    let body = &form_tail[form_open_end + 1..form_close];
+    let after_open = &form_tail[form_open_end + 1..];
+    let form_close = after_open.find("</form>").unwrap_or(after_open.len());
+    let body = &after_open[..form_close];
 
     let mut params = Vec::new();
     let mut cur = body;

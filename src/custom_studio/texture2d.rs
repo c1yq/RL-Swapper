@@ -131,21 +131,23 @@ pub fn decode_texture2d_export(
     }
 
     if let (Some((w, h, off, dsz)), Some(cdir)) = (best_tfc, cooked_dir) {
-        let tfcp = cdir.join(format!("{}.tfc", tfc));
-        if let Ok(mut f) = File::open(&tfcp) {
-            if f.seek(SeekFrom::Start(off)).is_ok() {
-                let mut buf = vec![0u8; dsz];
-                if f.read_exact(&mut buf).is_ok() {
-                    let raw = if buf.len() >= 4 && read_u32_le(&buf, 0) == PACKAGE_FILE_TAG {
-                        let Ok(dec) = decompress_chunk_payload(&buf) else {
-                            return best_inline.and_then(|(iw, ih, pix)| decode_pixel_bytes(iw, ih, &fmt, pix));
+        if dsz > 0 && dsz <= 64 * 1024 * 1024 {
+            let tfcp = cdir.join(format!("{}.tfc", tfc));
+            if let Ok(mut f) = File::open(&tfcp) {
+                if f.seek(SeekFrom::Start(off)).is_ok() {
+                    let mut buf = vec![0u8; dsz];
+                    if f.read_exact(&mut buf).is_ok() {
+                        let raw = if buf.len() >= 4 && read_u32_le(&buf, 0) == PACKAGE_FILE_TAG {
+                            let Ok(dec) = decompress_chunk_payload(&buf) else {
+                                return best_inline.and_then(|(iw, ih, pix)| decode_pixel_bytes(iw, ih, &fmt, pix));
+                            };
+                            dec
+                        } else {
+                            buf
                         };
-                        dec
-                    } else {
-                        buf
-                    };
-                    if let Some(im) = decode_pixel_bytes(w, h, &fmt, &raw) {
-                        return Some(im);
+                        if let Some(im) = decode_pixel_bytes(w, h, &fmt, &raw) {
+                            return Some(im);
+                        }
                     }
                 }
             }

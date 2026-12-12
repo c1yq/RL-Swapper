@@ -2501,7 +2501,11 @@ impl RLSwapperGui {
                     }
                 } else if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(ca.audio_b64.trim()) {
                     let lib_dir = get_custom_items_dir("Audio");
-                    let ext = if ca.ext.trim().is_empty() { "wav" } else { ca.ext.trim() };
+                    let ext_raw = ca.ext.trim().trim_start_matches('.').to_ascii_lowercase();
+                    let ext = match ext_raw.as_str() {
+                        "wav" | "mp3" | "ogg" | "flac" | "wem" => ext_raw.as_str(),
+                        _ => "wav",
+                    };
                     let base_nm = format!("{}.{}", sanitize_folder_label(&ca.display_name), ext);
                     let base_path = lib_dir.join(&base_nm);
                     let dst_path = if fs::read(&base_path).ok().as_deref() == Some(raw.as_slice()) {

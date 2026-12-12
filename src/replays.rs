@@ -244,7 +244,10 @@ struct HeaderParseOut {
     none_tag_offset: Option<usize>,
 }
 
-fn parse_property_map(buf: &[u8], off: &mut usize, top_level: bool, out: &mut HeaderParseOut) -> Option<GoalItem> {
+fn parse_property_map(buf: &[u8], off: &mut usize, top_level: bool, depth: usize, out: &mut HeaderParseOut) -> Option<GoalItem> {
+    if depth > 16 {
+        return None;
+    }
     let mut goal_item = GoalItem::default();
     loop {
         let tag_start = *off;
@@ -356,7 +359,7 @@ fn parse_property_map(buf: &[u8], off: &mut usize, top_level: bool, out: &mut He
                     return None;
                 }
                 for _ in 0..arr_len {
-                    let item = parse_property_map(buf, off, false, out)?;
+                    let item = parse_property_map(buf, off, false, depth + 1, out)?;
                     if top_level && prop_name == "Goals" && !item.player_name.is_empty() {
                         out.goals.push(ReplayGoal {
                             player_name: item.player_name,
@@ -430,7 +433,7 @@ pub fn parse_replay_header_bytes(
     let mut off = locate_header_properties_start(header)
         .ok_or_else(|| "Failed reading replay version/game type header".to_string())?;
     let mut parsed = HeaderParseOut::default();
-    parse_property_map(header, &mut off, true, &mut parsed)
+    parse_property_map(header, &mut off, true, 0, &mut parsed)
         .ok_or_else(|| "Failed parsing replay header property stream".to_string())?;
 
     let filename = path
@@ -527,7 +530,7 @@ pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String>
     let mut off = locate_header_properties_start(header)
         .ok_or_else(|| "Failed reading replay version header".to_string())?;
     let mut parsed = HeaderParseOut::default();
-    parse_property_map(header, &mut off, true, &mut parsed)
+    parse_property_map(header, &mut off, true, 0, &mut parsed)
         .ok_or_else(|| "Failed parsing replay properties".to_string())?;
 
     let cleaned = new_name.trim();

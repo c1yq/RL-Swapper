@@ -703,7 +703,7 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
     }
 
     // Parse NameTable
-    let mut names = Vec::with_capacity(pfx.name_count);
+    let mut names = Vec::with_capacity(pfx.name_count.min(file_bytes.len() / 12));
     let mut npos = pfx.name_offset;
     for _ in 0..pfx.name_count {
         let start = npos;
@@ -722,7 +722,7 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
     }
 
     // Parse ImportTable
-    let mut imports = Vec::with_capacity(pfx.import_count);
+    let mut imports = Vec::with_capacity(pfx.import_count.min(file_bytes.len() / 28));
     let mut ipos = pfx.import_offset;
     for i in 0..pfx.import_count {
         if ipos + 28 > file_bytes.len() {
@@ -741,7 +741,7 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
     }
 
     // Parse ExportTable
-    let mut exports = Vec::with_capacity(pfx.export_count);
+    let mut exports = Vec::with_capacity(pfx.export_count.min(file_bytes.len() / 68));
     let mut epos = pfx.export_offset;
     for i in 0..pfx.export_count {
         if epos + 68 > file_bytes.len() {
@@ -757,7 +757,13 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
         let ser_sz = read_i32_le(&file_bytes, epos + 32).max(0) as usize;
         let ser_off = read_i64_le(&file_bytes, epos + 36).max(0) as usize;
         let net_cnt = read_i32_le(&file_bytes, epos + 48).max(0) as usize;
+        if net_cnt > 4096 {
+            break;
+        }
         let entry_sz = 52 + net_cnt * 4 + 20;
+        if epos.checked_add(entry_sz).map_or(true, |end| end > file_bytes.len()) {
+            break;
+        }
         exports.push(ExportEntry {
             index: i + 1,
             class_index: cls_i,
@@ -828,6 +834,9 @@ pub fn rebuild_upk_selective_chunks_to_vec(
     // Copy any header table edits (e.g. ExportTable rewiring) from modified_file_bytes into plain_hdr
     let table_len = pfx.depends_offset.saturating_sub(pfx.name_offset).min(plain_hdr.len());
     plain_hdr[..table_len].copy_from_slice(&modified_file_bytes[pfx.name_offset..pfx.name_offset + table_len]);
+    if modified_file_bytes.len() != orig_unpacked.file_bytes.len() {
+        return Err("Selective UPK rebuild requires unchanged uncompressed length".into());
+    }
 
     // Process chunks in parallel using rayon!
     let payloads_and_sizes: Vec<(Vec<u8>, usize, Option<[u8; 12]>)> = orig_unpacked
@@ -1288,6 +1297,9 @@ pub fn rebuild_upk_full_to_vec(
         .saturating_sub(pfx.garbage_size)
         .saturating_sub(pfx.name_offset);
     let enc_aligned = (enc_size + 15) & !15;
+    if enc_size == 0 || pfx.name_offset.checked_add(enc_aligned).map_or(true, |e| e > orig_raw.len()) {
+        return Err("Invalid UPK header bounds in rebuild_upk_full_to_vec".into());
+    }
     let enc_block = &orig_raw[pfx.name_offset..pfx.name_offset + enc_aligned];
 
     let mut plain_hdr = if is_ctr {
@@ -1297,6 +1309,9 @@ pub fn rebuild_upk_full_to_vec(
         aes_ecb_decrypt(donor_key, enc_block)
     };
     let table_len = pfx.depends_offset.saturating_sub(pfx.name_offset).min(plain_hdr.len());
+    if pfx.name_offset.checked_add(table_len).map_or(true, |e| e > mod_bytes.len()) {
+        return Err("Modified UPK buffer shorter than header table range".into());
+    }
     plain_hdr[..table_len].copy_from_slice(&mod_bytes[pfx.name_offset..pfx.name_offset + table_len]);
     let depends_rel = pfx.depends_offset.saturating_sub(pfx.name_offset);
     if enc_size > depends_rel && enc_size <= plain_hdr.len() {
@@ -1360,9 +1375,21 @@ pub fn rebuild_upk_full_to_vec(
                 names_list.len() - 1
             };
             let tmpl_exp = orig_unpacked.exports.get(spec.template_exp_idx).ok_or("Template export index out of range")?;
-            let tmpl_rel = tmpl_exp.raw_offset - pfx.name_offset;
+            let tmpl_rel = tmpl_exp
+                .raw_offset
+                .checked_sub(pfx.name_offset)
+                .ok_or("Template export offset precedes NameTable")?;
+            if tmpl_rel.checked_add(52).map_or(true, |e| e > plain_hdr.len()) {
+                return Err("Template export header truncated".into());
+            }
             let net_cnt = read_i32_le(&plain_hdr, tmpl_rel + 48).max(0) as usize;
+            if net_cnt > 4096 {
+                return Err("Template export has invalid net object count".into());
+            }
             let entry_len = 52 + net_cnt * 4 + 20;
+            if tmpl_rel.checked_add(entry_len).map_or(true, |e| e > plain_hdr.len()) {
+                return Err("Template export entry exceeds decrypted header bounds".into());
+            }
             let mut raw_e = plain_hdr[tmpl_rel..tmpl_rel + entry_len].to_vec();
             if let Some(cls_ovr) = spec.override_class {
                 write_i32_le(&mut raw_e, 0, cls_ovr);

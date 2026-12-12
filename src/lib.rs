@@ -11,6 +11,7 @@ pub mod graphics_ini;
 pub mod input_ini;
 pub mod coalesced;
 pub mod replays;
+pub mod epic_accounts;
 
 
 

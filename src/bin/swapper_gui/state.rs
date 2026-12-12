@@ -35,6 +35,7 @@ pub(crate) enum ActiveTab {
     Presets,
     Replays,
     Health,
+    Accounts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -703,6 +704,7 @@ pub(crate) enum WorkerEvent {
     },
     UpdateDownloadDone(Result<PathBuf, String>),
     RlRestartDone(Result<String, String>),
+    EpicAccountOpDone(Result<String, String>),
     WorkerPanicked(String),
     OperationProgress {
         done: usize,
