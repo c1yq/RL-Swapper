@@ -32,10 +32,11 @@
 - **Avatar, Banner & Match Ball** — Crop any image with the built-in picture cutter for **Avatar Borders** (1:1) or **Player Banners** (14:3 with optional name text), or customize the **Match Ball** with UV-aligned built-in Quick Styles or custom packs across standard and mutator modes.
 - **Custom Boost Meter, Flags, Loading Screens & Game Text** — Restyle the in-game radial **Boost Meter** (`GFX_Hud_SF.upk`, `GFx_ReplayHud_SF.upk`, `GFX_SpectatorHud_SF.upk`) with one-click themes, create waving **Custom Antenna Flags** (exact 10:7 flag UV proportions), crop **16:9 Loading Screens**, and edit localized **Game Text** (`Coalesced_*.bin`).
 - **Audio & Gameplay SFX Swapper** — Swap **Boost Sound** (e.g. Alpha Boost / Gold Rush sound on any boost), **Goal Explosion Sound**, **Engine Audio**, **Player Anthems**, and **Gameplay SFX** (Flip Reset, Crossbar, Jump, Demo, Boost Pads) or inject custom `.wav`/`.mp3`/`.ogg`/`.flac` clips with the built-in waveform trimmer & gain/fade editor.
-- **Graphics, Controls & Replays** — One-click **Graphics Presets** (`TASystemSettings.ini` — Dark Textures, Dark Comp, Potato / Max FPS, Pro Esport, Ultra Crisp, VSync/GPU/Display Mode, custom FPS cap, live `.ini` diff viewer, Read-Only lock), **Controls INI** (`TAInput.ini`) deadzone/binding tweaks, and a **Replays Manager** with CRC-safe renaming, export, and backups.
+- **Graphics, Controls & Replays** — Verified DX11 engine-only **Graphics Tweaks** (`TASystemSettings.ini` — Pro Esport, Dark Textures, Dark Comp, Potato / Max FPS, Ultra 4K; `OneFrameThreadLag=False`, `AllowPerFrameSleep/Yield=False`, `DynamicLights=False`, `bUseTranslucentArenaShaders`, `ScreenPercentage` 3D render scale `50%–100%`, reflections/distortion/radial blur/fog/APEX cloth/decals, `128px–4096px` texture LODs, live `.ini` diff & Read-Only lock — zero dead UE3 keys or cloud-`.save` placebo controls), verified engine-only **Controls Tweaks** (`TAInput.ini` — L2/R2 trigger deadzone, camera swivel base scale, tap/hold & double-tap windows, and raw mouse input `bEnableMouseSmoothing=false`), and a **Replays Manager** with CRC-safe renaming, export, and backups.
+- **Epic Games Account Switcher (`EGLv2`)** — Save, switch, add, and delete multiple **Epic Games Launcher v2** (`com.epicgames.eglv2`) accounts in one click from **SYSTEM → ACCOUNTS**, with Windows Credential Manager blobs stored DPAPI-encrypted (`CurrentUser`) in `%LOCALAPPDATA%\RL Swapper\Accounts\`.
 - **1-Click `.rlpack` Loadout Packs & Re-Apply All Swaps** — Export your entire setup into a single compressed `.rlpack` file you can share and drag-and-drop, or click **Re-Apply All Swaps** after a Rocket League update to refresh backups and re-apply everything automatically.
 - **Workshop Maps** — Browse and download **1,000+ community Workshop maps** and shared Workshop textures directly in the app, then play them in Free Play (*Underpass*).
-- **Reliable Backups, Progress Bar & Opt-In Updates** — Manifest-verified **Pristine Vault** backups prevent overwriting vanilla files, a live OLED **Progress Bar** tracks long batch swaps, uniform terminal click SFX can be toggled via **SFX/MUTE**, and [GitHub Releases](https://github.com/c1yq/RL-Swapper/releases) updates only install when you explicitly accept.
+- **Smooth OLED UI, Reliable Backups & Opt-In Updates** — Pure OLED pitch-black theme (immune to Windows Light Mode dropdown bugs), frame-budgeted GPU texture uploads, crash-safe atomic writes, manifest-verified **Pristine Vault** backups, live **Progress Bar**, toggleable uniform terminal click SFX (**SFX/MUTE**), and [GitHub Releases](https://github.com/c1yq/RL-Swapper/releases) updates that only install when you explicitly accept.
 
 ---
 
@@ -107,8 +108,9 @@ RL-Swapper/
 │   ├── upk_engine/             # Modular UE3 .upk engine (crypto, package, backup, props_and_paint, swap)
 │   ├── custom_studio/          # Studio injectors (pfp_banner, texture2d, decal, ball_and_tint)
 │   ├── studio_builders/        # Asset builders (hud, audio, flags_loading, ball_presets, decal_project, sky)
-│   ├── graphics_ini.rs         # TASystemSettings.ini presets (Dark Textures, FPS, Pro, Ultra)
-│   ├── input_ini.rs            # TAInput.ini controls & deadzone presets
+│   ├── graphics_ini.rs         # Verified DX11 TASystemSettings.ini engine tweaks & presets
+│   ├── input_ini.rs            # Verified engine-only TAInput.ini tweaks (triggers, swivel, tap, raw mouse)
+│   ├── epic_accounts.rs        # Epic Games Launcher v2 (EGLv2) DPAPI-encrypted account switcher
 │   ├── coalesced.rs            # Coalesced_*.bin localized game text parser & writer
 │   ├── replays.rs              # Replay metadata parser, CRC-safe renamer & backup helper
 │   ├── icon_system.rs          # Texture decoders, thumbnail extractor & icon cache
@@ -126,7 +128,7 @@ RL-Swapper/
 │       ├── modals.rs           # Quick Reset, GitHub Update, Audio Trimmer & Image Cropper modals
 │       └── tabs/               # One focused file per tab (cosmetics, decals, avatar_banner,
 │                               #   ball, hud, audio, flags_loading, skyboxes, graphics,
-│                               #   controls_text, replays, workshop, presets_backups)
+│                               #   controls_text, replays, workshop, presets_backups, accounts)
 ├── tests/
 │   ├── studio_and_overlay_test.rs
 │   ├── verify_v4_all_features.rs
