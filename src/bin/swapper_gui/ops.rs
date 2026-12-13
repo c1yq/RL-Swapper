@@ -47,8 +47,8 @@ impl RLSwapperGui {
                         .enumerate()
                         .filter(|(_, it)| {
                             let q_ok = have_key.2.is_empty()
-                                || it.product.to_lowercase().contains(&have_key.2)
-                                || it.asset_package.to_lowercase().contains(&have_key.2);
+                                || contains_case_insensitive_low(&it.product, &have_key.2)
+                                || contains_case_insensitive_low(&it.asset_package, &have_key.2);
                             let hb_ok = hb_filter.map_or(true, |hb| {
                                 body_hitbox_for_item(&it.product, &it.asset_package) == hb
                             });
@@ -123,13 +123,13 @@ impl RLSwapperGui {
     pub(crate) fn save_state(&self) {
         let state_path = state_file_path();
         if let Ok(json) = serde_json::to_string_pretty(&self.state) {
-            let _ = fs::write(state_path, json);
+            let _ = atomic_write_bytes(&state_path, json.as_bytes());
         }
     }
 
     pub(crate) fn save_presets(&self) {
         if let Ok(json) = serde_json::to_string_pretty(&self.presets) {
-            let _ = fs::write(presets_file_path(), json);
+            let _ = atomic_write_bytes(&presets_file_path(), json.as_bytes());
         }
         let mut active_dirs = HashSet::new();
         for pr in &self.presets {
@@ -204,6 +204,7 @@ impl RLSwapperGui {
         self.gpu_icons.clear();
         self.gpu_icon_order.clear();
         self.pending_icons.clear();
+        self.pending_icon_uploads.clear();
         self.cooked_dir_gen = self.cooked_dir_gen.wrapping_add(1);
         self.color_profile_cache.clear();
         self.pending_color_profiles.clear();
@@ -967,6 +968,9 @@ impl RLSwapperGui {
                     if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                         self.gfx_ini_dark_now = cfg.dark_lighting;
                         self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                        if let Some(pid) = infer_graphics_preset_id(&cfg) {
+                            self.gfx_selected_preset = pid;
+                        }
                         self.gfx_cfg = cfg;
                         self.gfx_ini_readonly_now = ro;
                         self.gfx_has_backup = bak;

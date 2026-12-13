@@ -1,16 +1,21 @@
-//! Graphics Presets (`TASystemSettings.ini`) manager tab.
+//! Graphics Engine Tweaks (`TASystemSettings.ini`) manager tab.
 
 use crate::*;
 
 impl RLSwapperGui {
-    // ── 5F. Graphics Presets (`TASystemSettings.ini`) Tab ────────────────────
+    // ── 5F. Graphics Engine Tweaks (`TASystemSettings.ini`) Tab ──────────────
     pub(crate) fn render_graphics_ini_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("GRAPHICS").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
+            ui.label(
+                RichText::new("GRAPHICS")
+                    .font(FontId::monospace(16.0))
+                    .color(TEXT_PRIMARY)
+                    .strong(),
+            );
             if ui.available_width() > 650.0 {
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("TASYSTEMSETTINGS.INI  |  PRESERVES RES & FPS")
+                    RichText::new("TRUE ENGINE-ONLY INI TWEAKS  |  ZERO PLACEBO KEYS")
                         .font(FontId::monospace(9.4))
                         .color(TEXT_MUTED),
                 );
@@ -33,7 +38,8 @@ impl RLSwapperGui {
                             self.state.active_graphics_preset = Some(applied_tag.clone());
                             if let Some((c, ro, bak)) = read_current_graphics_settings() {
                                 self.gfx_ini_dark_now = c.dark_lighting;
-                                self.gfx_inferred_preset = infer_graphics_preset_badge(&c).map(|s| s.to_string());
+                                self.gfx_inferred_preset =
+                                    infer_graphics_preset_badge(&c).map(|s| s.to_string());
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
                             }
@@ -65,7 +71,11 @@ impl RLSwapperGui {
                         .add_filter("Rocket League INI", &["ini"])
                         .pick_file()
                     {
-                        match import_custom_graphics_ini(&p, self.gfx_keep_res_on_import, self.gfx_lock_readonly) {
+                        match import_custom_graphics_ini(
+                            &p,
+                            self.gfx_keep_res_on_import,
+                            self.gfx_lock_readonly,
+                        ) {
                             Ok(msg) => {
                                 let imp_name = p
                                     .file_stem()
@@ -76,7 +86,11 @@ impl RLSwapperGui {
                                 self.state.active_graphics_preset = Some(imp_name.clone());
                                 if let Some((mut cfg, ro, bak)) = read_current_graphics_settings() {
                                     self.gfx_ini_dark_now = cfg.dark_lighting;
-                                    self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                    self.gfx_inferred_preset =
+                                        infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                    if let Some(pid) = infer_graphics_preset_id(&cfg) {
+                                        self.gfx_selected_preset = pid;
+                                    }
                                     cfg.preset_label = imp_name.clone();
                                     self.gfx_cfg = cfg;
                                     self.gfx_ini_readonly_now = ro;
@@ -112,7 +126,11 @@ impl RLSwapperGui {
                             self.state.active_graphics_preset = None;
                             if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                                 self.gfx_ini_dark_now = cfg.dark_lighting;
-                                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                self.gfx_inferred_preset =
+                                    infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                if let Some(pid) = infer_graphics_preset_id(&cfg) {
+                                    self.gfx_selected_preset = pid;
+                                }
                                 self.gfx_cfg = cfg;
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
@@ -137,7 +155,7 @@ impl RLSwapperGui {
                         }
                     }
                 }
-                // Crisp non-button terminal readout showing the currently applied preset (gated on active backup)
+
                 let (applied_txt, applied_col) = if let Some(ref ap) = self.state.active_graphics_preset {
                     let ro_sfx = if self.gfx_ini_readonly_now { " [RO]" } else { "" };
                     (format!("APPLIED: {}{}", ap, ro_sfx), MINT)
@@ -166,20 +184,57 @@ impl RLSwapperGui {
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.columns(2, |cols| {
-                // Left column: Presets
+                // Left column: Presets + Truth Note
                 cols[0].vertical(|ui| {
-                    ui.label(RichText::new("// PRESETS").font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    ui.horizontal(|hui| {
+                        hui.label(
+                            RichText::new("// ENGINE PRESETS")
+                                .font(FontId::monospace(10.2))
+                                .color(TEXT_MUTED),
+                        );
+                        hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                            if rui
+                                .add(pill_button("READ LIVE INI", TEXT_SECONDARY))
+                                .on_hover_text("Reload current values from TASystemSettings.ini on disk")
+                                .clicked()
+                            {
+                                if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                    self.gfx_ini_dark_now = cfg.dark_lighting;
+                                    self.gfx_inferred_preset =
+                                        infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                    if let Some(pid) = infer_graphics_preset_id(&cfg) {
+                                        self.gfx_selected_preset = pid;
+                                    }
+                                    self.gfx_cfg = cfg;
+                                    self.gfx_ini_readonly_now = ro;
+                                    self.gfx_has_backup = bak;
+                                    self.gfx_diff_cache_dirty = true;
+                                    self.status_is_error = false;
+                                    self.status_text =
+                                        "Loaded current TASystemSettings.ini from disk".into();
+                                }
+                            }
+                        });
+                    });
                     ui.add_space(4.0);
                     list_frame().show(ui, |lui| {
                         for preset in GraphicsPresetId::ALL {
                             let tag = match preset {
-                                GraphicsPresetId::DarkTextures => Some(("DARK", MINT)),
-                                GraphicsPresetId::DarkTexturesCompetitive => Some(("COMP", TEXT_PRIMARY)),
+                                GraphicsPresetId::ProEsport => Some(("PRO", MINT)),
+                                GraphicsPresetId::DarkTextures => Some(("DARK", TEXT_PRIMARY)),
+                                GraphicsPresetId::DarkTexturesCompetitive => Some(("COMP", MINT)),
                                 GraphicsPresetId::PotatoMaxFps => Some(("FPS", LEMON)),
-                                GraphicsPresetId::ProEsport => Some(("PRO", TEXT_PRIMARY)),
                                 GraphicsPresetId::UltraCrisp => Some(("4K", TEXT_SECONDARY)),
                             };
-                            if minimal_row(lui, self.gfx_selected_preset == preset, 34.0, None, 0.0, preset.name(), tag) {
+                            if minimal_row(
+                                lui,
+                                self.gfx_selected_preset == preset,
+                                34.0,
+                                None,
+                                0.0,
+                                preset.name(),
+                                tag,
+                            ) {
                                 self.gfx_selected_preset = preset;
                                 self.gfx_cfg = preset.config();
                             }
@@ -189,7 +244,7 @@ impl RLSwapperGui {
                     well_frame().show(ui, |wui| {
                         wui.set_min_width(wui.available_width());
                         wui.label(
-                            RichText::new(self.gfx_selected_preset.name())
+                            RichText::new(&self.gfx_cfg.preset_label)
                                 .font(FontId::monospace(11.2))
                                 .color(TEXT_PRIMARY)
                                 .strong(),
@@ -198,8 +253,19 @@ impl RLSwapperGui {
                         wui.add(
                             egui::Label::new(
                                 RichText::new(self.gfx_selected_preset.short_desc())
-                                    .font(FontId::monospace(10.2))
+                                    .font(FontId::monospace(10.0))
                                     .color(TEXT_SECONDARY),
+                            )
+                            .wrap(),
+                        );
+                        wui.add_space(6.0);
+                        wui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Only verified DX11 engine keys not overridden by your cloud .save profile are modified here. Set Resolution, Window Mode, FPS Cap, VSync, Bloom & Shadows inside Rocket League -> Video.",
+                                )
+                                .font(FontId::monospace(9.4))
+                                .color(TEXT_MUTED),
                             )
                             .wrap(),
                         );
@@ -211,7 +277,7 @@ impl RLSwapperGui {
                         wui.add(
                             egui::Label::new(
                                 RichText::new(ini_lbl)
-                                    .font(FontId::monospace(9.4))
+                                    .font(FontId::monospace(9.2))
                                     .color(TEXT_MUTED),
                             )
                             .truncate(),
@@ -219,45 +285,125 @@ impl RLSwapperGui {
                     });
                 });
 
-                // Right column: Fine Tune Toggles & Texture LOD
+                // Right column: Verified Engine-Only Toggles, 3D Scale & Texture LODs
                 cols[1].vertical(|ui| {
-                    ui.label(RichText::new("// FINE TUNE [SYSTEMSETTINGS]").font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new("// LATENCY & HIDDEN ARENA ENGINE TWEAKS")
+                            .font(FontId::monospace(10.2))
+                            .color(TEXT_MUTED),
+                    );
                     ui.add_space(4.0);
                     well_frame().show(ui, |fui| {
                         fui.set_min_width(fui.available_width());
                         let mut edited = false;
                         fui.columns(2, |tcols| {
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.vsync, "VSync (UseVsync)");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.zero_frame_lag, "Zero Frame Lag");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.wait_for_gpu, "Wait For GPU");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.dark_lighting, "Dark Textures Lighting");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.dynamic_shadows, "Dynamic Shadows");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.reflections, "Reflections");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.distortion, "Distortion");
-                            edited |= minimal_switch(&mut tcols[0], &mut self.gfx_cfg.fog_volumes, "Fog Volumes");
+                            edited |= minimal_switch(
+                                &mut tcols[0],
+                                &mut self.gfx_cfg.zero_frame_lag,
+                                "Zero Render Lag",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[0],
+                                &mut self.gfx_cfg.disable_frame_sleep,
+                                "No Frame Sleep/Yield",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[0],
+                                &mut self.gfx_cfg.wait_for_gpu,
+                                "Wait For GPU Sync",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[0],
+                                &mut self.gfx_cfg.dark_lighting,
+                                "Dark Arena Lighting",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[0],
+                                &mut self.gfx_cfg.translucent_arena_shaders,
+                                "Translucent Walls",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[0],
+                                &mut self.gfx_cfg.reflections,
+                                "Floor Reflections",
+                            );
 
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.bloom, "Bloom");
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.depth_of_field, "Depth of Field");
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.motion_blur, "Motion Blur");
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.ambient_occlusion, "Ambient Occlusion");
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.high_quality_materials, "High-Qual Materials");
-                            let mut fx = self.gfx_cfg.lens_flares || self.gfx_cfg.light_shafts;
-                            if minimal_switch(&mut tcols[1], &mut fx, "Lens Flares / Shafts") {
-                                self.gfx_cfg.lens_flares = fx;
-                                self.gfx_cfg.light_shafts = fx;
-                                edited = true;
-                            }
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.static_decals, "Static Decals");
-                            edited |= minimal_switch(&mut tcols[1], &mut self.gfx_cfg.dynamic_decals, "Dynamic Decals");
+                            edited |= minimal_switch(
+                                &mut tcols[1],
+                                &mut self.gfx_cfg.distortion,
+                                "Boost Heat Distortion",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[1],
+                                &mut self.gfx_cfg.radial_blur,
+                                "Supersonic Radial Blur",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[1],
+                                &mut self.gfx_cfg.fog_volumes,
+                                "Arena Fog Volumes",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[1],
+                                &mut self.gfx_cfg.apex_physics,
+                                "APEX Cloth & Fracture",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[1],
+                                &mut self.gfx_cfg.static_decals,
+                                "Static Field Decals",
+                            );
+                            edited |= minimal_switch(
+                                &mut tcols[1],
+                                &mut self.gfx_cfg.dynamic_decals,
+                                "Dynamic Skid Decals",
+                            );
                         });
-                        if edited {
-                            self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
-                        }
 
                         fui.add_space(8.0);
+                        // ScreenPercentage (3D Render Scale %)
                         fui.horizontal_wrapped(|hui| {
-                            hui.label(RichText::new("Texture LOD").font(FontId::monospace(10.4)).color(TEXT_MUTED));
-                            for &sz in &[256u32, 512, 1024, 2048, 4096] {
+                            hui.label(
+                                RichText::new("3D Scale")
+                                    .font(FontId::monospace(10.4))
+                                    .color(TEXT_MUTED),
+                            )
+                            .on_hover_text(
+                                "ScreenPercentage: lowers internal 3D render resolution for huge FPS gains while keeping HUD/UI 100% sharp",
+                            );
+                            for &pct in &[60u32, 75, 85, 92, 100] {
+                                let sel = self.gfx_cfg.screen_percentage == pct;
+                                if hui
+                                    .add(pill_button(
+                                        &format!("{}%", pct),
+                                        if sel { MINT } else { TEXT_SECONDARY },
+                                    ))
+                                    .clicked()
+                                {
+                                    self.gfx_cfg.screen_percentage = pct;
+                                    edited = true;
+                                }
+                            }
+                            if hui
+                                .add(
+                                    egui::Slider::new(&mut self.gfx_cfg.screen_percentage, 50..=100)
+                                        .suffix("%")
+                                        .show_value(true),
+                                )
+                                .changed()
+                            {
+                                edited = true;
+                            }
+                        });
+
+                        fui.add_space(4.0);
+                        fui.horizontal_wrapped(|hui| {
+                            hui.label(
+                                RichText::new("Car/World LOD")
+                                    .font(FontId::monospace(10.4))
+                                    .color(TEXT_MUTED),
+                            );
+                            for &sz in &[128u32, 256, 512, 1024, 2048, 4096] {
                                 let sel = self.gfx_cfg.max_lod_size == sz;
                                 if hui
                                     .add(pill_button(
@@ -267,14 +413,25 @@ impl RLSwapperGui {
                                     .clicked()
                                 {
                                     self.gfx_cfg.max_lod_size = sz;
-                                    self.gfx_cfg.lod_bias = if sz <= 256 { 2 } else if sz >= 4096 { -1 } else { 0 };
-                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                    self.gfx_cfg.lod_bias = if sz <= 256 {
+                                        2
+                                    } else if sz >= 4096 {
+                                        -1
+                                    } else {
+                                        0
+                                    };
+                                    edited = true;
                                 }
                             }
                         });
+
                         fui.add_space(4.0);
                         fui.horizontal_wrapped(|hui| {
-                            hui.label(RichText::new("UI LOD").font(FontId::monospace(10.4)).color(TEXT_MUTED));
+                            hui.label(
+                                RichText::new("UI LOD")
+                                    .font(FontId::monospace(10.4))
+                                    .color(TEXT_MUTED),
+                            );
                             for &usz in &[1024u32, 2048, 4096] {
                                 let sel = self.gfx_cfg.ui_lod_size == usz;
                                 if hui
@@ -285,29 +442,19 @@ impl RLSwapperGui {
                                     .clicked()
                                 {
                                     self.gfx_cfg.ui_lod_size = usz;
-                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
-                                }
-                            }
-                            hui.add_space(8.0);
-                            hui.label(RichText::new("Shadow").font(FontId::monospace(10.4)).color(TEXT_MUTED));
-                            for &sr in &[256u32, 512, 1120, 2048] {
-                                let sel = self.gfx_cfg.shadow_res == sr;
-                                if hui
-                                    .add(pill_button(
-                                        &sr.to_string(),
-                                        if sel { MINT } else { TEXT_SECONDARY },
-                                    ))
-                                    .clicked()
-                                {
-                                    self.gfx_cfg.shadow_res = sr;
-                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                    edited = true;
                                 }
                             }
                         });
+
                         fui.add_space(4.0);
                         fui.horizontal_wrapped(|hui| {
-                            hui.label(RichText::new("Anisotropy").font(FontId::monospace(10.4)).color(TEXT_MUTED));
-                            for &an in &[0i32, 4, 8, 16] {
+                            hui.label(
+                                RichText::new("Anisotropy")
+                                    .font(FontId::monospace(10.4))
+                                    .color(TEXT_MUTED),
+                            );
+                            for &an in &[1i32, 4, 8, 16] {
                                 let sel = self.gfx_cfg.max_anisotropy == an;
                                 if hui
                                     .add(pill_button(
@@ -317,65 +464,30 @@ impl RLSwapperGui {
                                     .clicked()
                                 {
                                     self.gfx_cfg.max_anisotropy = an;
-                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                    edited = true;
                                 }
                             }
                             hui.add_space(8.0);
-                            hui.label(RichText::new("Detail").font(FontId::monospace(10.4)).color(TEXT_MUTED));
-                            for &dm in &[0i32, 1, 2] {
-                                let sel = self.gfx_cfg.detail_mode == dm;
-                                if hui
-                                    .add(pill_button(
-                                        &dm.to_string(),
-                                        if sel { MINT } else { TEXT_SECONDARY },
-                                    ))
-                                    .clicked()
-                                {
-                                    self.gfx_cfg.detail_mode = dm;
-                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
-                                }
-                            }
-                        });
-                        fui.add_space(6.0);
-                        fui.horizontal_wrapped(|hui| {
-                            hui.label(RichText::new("Display").font(FontId::monospace(10.4)).color(TEXT_MUTED));
-                            for dm in DisplayModeOverride::ALL {
-                                let sel = self.gfx_cfg.display_mode == dm;
-                                if hui
-                                    .add(pill_button(dm.label(), if sel { MINT } else { TEXT_SECONDARY }))
-                                    .clicked()
-                                {
-                                    self.gfx_cfg.display_mode = dm;
-                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
-                                }
-                            }
-                        });
-                        fui.add_space(4.0);
-                        fui.horizontal_wrapped(|hui| {
-                            hui.label(RichText::new("FPS Cap").font(FontId::monospace(10.4)).color(TEXT_MUTED));
-                            for &(opt, lbl) in &[
-                                (None, "KEEP"),
-                                (Some(120u32), "120"),
-                                (Some(144), "144"),
-                                (Some(240), "240"),
-                                (Some(360), "360"),
-                                (Some(480), "480"),
-                                (Some(0), "UNCAP"),
-                            ] {
-                                let sel = self.gfx_cfg.custom_fps == opt;
+                            hui.label(
+                                RichText::new("Particles")
+                                    .font(FontId::monospace(10.4))
+                                    .color(TEXT_MUTED),
+                            );
+                            for &(pb, lbl) in &[(0i32, "FULL"), (1, "MED"), (2, "LOW")] {
+                                let sel = self.gfx_cfg.particle_lod_bias == pb;
                                 if hui
                                     .add(pill_button(lbl, if sel { MINT } else { TEXT_SECONDARY }))
                                     .clicked()
                                 {
-                                    self.gfx_cfg.custom_fps = opt;
-                                    self.gfx_cfg.preset_label = format!("{} (Custom)", self.gfx_selected_preset.name());
+                                    self.gfx_cfg.particle_lod_bias = pb;
+                                    edited = true;
                                 }
                             }
                         });
-                        if let Some(ref mut fps_val) = self.gfx_cfg.custom_fps {
-                            if *fps_val > 0 {
-                                hui_fps_slider(fui, fps_val, &mut self.gfx_cfg.preset_label, self.gfx_selected_preset.name());
-                            }
+
+                        if edited {
+                            self.gfx_cfg.preset_label =
+                                format!("{} (Custom)", self.gfx_selected_preset.name());
                         }
                     });
 
@@ -383,11 +495,8 @@ impl RLSwapperGui {
                     well_frame().show(ui, |sui| {
                         sui.set_min_width(sui.available_width());
                         sui.horizontal(|hui| {
-                            minimal_switch(
-                                hui,
-                                &mut self.gfx_lock_readonly,
-                                "Lock Read-Only",
-                            );
+                            minimal_switch(hui, &mut self.gfx_lock_readonly, "Lock Read-Only")
+                                .then(|| {});
                             hui.add_space(8.0);
                             minimal_switch(
                                 hui,
@@ -397,8 +506,13 @@ impl RLSwapperGui {
                             hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                 let dlbl = if self.gfx_show_diff { "HIDE DIFF" } else { "SHOW DIFF" };
                                 if rui
-                                    .add(pill_button(dlbl, if self.gfx_show_diff { MINT } else { TEXT_SECONDARY }))
-                                    .on_hover_text("Preview exact [SystemSettings] keys that will change before applying")
+                                    .add(pill_button(
+                                        dlbl,
+                                        if self.gfx_show_diff { MINT } else { TEXT_SECONDARY },
+                                    ))
+                                    .on_hover_text(
+                                        "Preview exact [SystemSettings] keys that will change before applying",
+                                    )
                                     .clicked()
                                 {
                                     self.gfx_show_diff = !self.gfx_show_diff;
@@ -420,8 +534,10 @@ impl RLSwapperGui {
                         }
                         let cur_sig = format!("{:?}", self.gfx_cfg);
                         if self.gfx_diff_cache_sig != cur_sig {
-                            self.gfx_diff_cached_rows =
-                                compute_graphics_ini_diff_from_text(&self.gfx_ini_raw_cache, &self.gfx_cfg);
+                            self.gfx_diff_cached_rows = compute_graphics_ini_diff_from_text(
+                                &self.gfx_ini_raw_cache,
+                                &self.gfx_cfg,
+                            );
                             self.gfx_diff_cache_sig = cur_sig;
                         }
                         ui.add_space(6.0);
@@ -433,9 +549,12 @@ impl RLSwapperGui {
                         well_frame().show(ui, |dui| {
                             dui.set_min_width(dui.available_width());
                             dui.label(
-                                RichText::new(format!("// LIVE .INI DIFF ({} KEYS CHANGING)", changed_rows.len()))
-                                    .font(FontId::monospace(10.0))
-                                    .color(if changed_rows.is_empty() { TEXT_MUTED } else { MINT }),
+                                RichText::new(format!(
+                                    "// LIVE .INI DIFF ({} KEYS CHANGING)",
+                                    changed_rows.len()
+                                ))
+                                .font(FontId::monospace(10.0))
+                                .color(if changed_rows.is_empty() { TEXT_MUTED } else { MINT }),
                             );
                             dui.add_space(4.0);
                             egui::ScrollArea::vertical()
@@ -445,15 +564,17 @@ impl RLSwapperGui {
                                 .show(dui, |sui| {
                                     if changed_rows.is_empty() {
                                         sui.label(
-                                            RichText::new("No changes — TASystemSettings.ini already matches this config.")
-                                                .font(FontId::monospace(9.8))
-                                                .color(TEXT_MUTED),
+                                            RichText::new(
+                                                "No changes — TASystemSettings.ini already matches this config.",
+                                            )
+                                            .font(FontId::monospace(9.8))
+                                            .color(TEXT_MUTED),
                                         );
                                     } else {
                                         for row in &changed_rows {
                                             sui.horizontal(|rui| {
                                                 rui.label(
-                                                    RichText::new(format!("{:<26}", row.key))
+                                                    RichText::new(format!("{:<32}", row.key))
                                                         .font(FontId::monospace(9.4))
                                                         .color(TEXT_PRIMARY),
                                                 );
@@ -482,14 +603,4 @@ impl RLSwapperGui {
             });
         });
     }
-}
-
-fn hui_fps_slider(ui: &mut egui::Ui, fps_val: &mut u32, label: &mut String, preset_name: &str) {
-    ui.add_space(2.0);
-    ui.horizontal(|hui| {
-        hui.label(RichText::new("Exact FPS").font(FontId::monospace(10.0)).color(TEXT_MUTED));
-        if hui.add(egui::Slider::new(fps_val, 30..=1000).suffix(" fps")).changed() {
-            *label = format!("{} (Custom)", preset_name);
-        }
-    });
 }

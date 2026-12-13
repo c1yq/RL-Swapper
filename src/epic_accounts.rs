@@ -550,7 +550,7 @@ pub fn load_profiles_from(root: &Path) -> Vec<EpicAccountProfile> {
             has_access_token,
         });
     }
-    list.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+    list.sort_by_cached_key(|a| a.display_name.to_ascii_lowercase());
     list
 }
 
@@ -562,17 +562,34 @@ pub fn load_profiles() -> Vec<EpicAccountProfile> {
 
 #[cfg(windows)]
 fn is_epic_launcher_running() -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(out) = Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq EpicGamesLauncher.exe", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.to_lowercase().contains("epicgameslauncher.exe")
+    unsafe {
+        use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
+        use winapi::um::tlhelp32::{
+            CreateToolhelp32Snapshot, Process32First, Process32Next, PROCESSENTRY32,
+            TH32CS_SNAPPROCESS,
+        };
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32>() as u32;
+        let mut found = false;
+        if Process32First(snap, &mut entry) != 0 {
+            loop {
+                let exe_bytes = std::ffi::CStr::from_ptr(entry.szExeFile.as_ptr()).to_bytes();
+                if exe_bytes.eq_ignore_ascii_case(b"epicgameslauncher.exe") {
+                    found = true;
+                    break;
+                }
+                if Process32Next(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
 }
 
 #[cfg(not(windows))]
@@ -683,7 +700,7 @@ pub fn save_current_account() -> Result<EpicAccountProfile, String> {
         .map_err(|e| format!("Failed creating profile directory: {}", e))?;
 
     let protected_blob = win_native::dpapi_protect(&cred.blob)?;
-    fs::write(target_dir.join("cred.dpapi"), &protected_blob)
+    crate::upk_engine::atomic_write_bytes(&target_dir.join("cred.dpapi"), &protected_blob)
         .map_err(|e| format!("Failed writing cred.dpapi: {}", e))?;
 
     let meta = CredMetaJson {
@@ -691,16 +708,16 @@ pub fn save_current_account() -> Result<EpicAccountProfile, String> {
         persist: cred.persist,
     };
     let meta_str = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
-    fs::write(target_dir.join("cred.meta.json"), meta_str)
+    crate::upk_engine::atomic_write_bytes(&target_dir.join("cred.meta.json"), meta_str.as_bytes())
         .map_err(|e| format!("Failed writing cred.meta.json: {}", e))?;
 
-    fs::copy(&auth_src, target_dir.join("auth.json"))
+    crate::upk_engine::atomic_copy_file(&auth_src, &target_dir.join("auth.json"))
         .map_err(|e| format!("Failed copying auth.json: {}", e))?;
 
     let token_src = epic_access_token_path();
     let token_dst = target_dir.join("access-token-prod.dpapi");
     let has_access_token = if token_src.is_file() {
-        fs::copy(&token_src, &token_dst)
+        crate::upk_engine::atomic_copy_file(&token_src, &token_dst)
             .map_err(|e| format!("Failed copying access-token-prod.dpapi: {}", e))?;
         true
     } else {
@@ -763,12 +780,12 @@ pub fn switch_to_profile(profile: &EpicAccountProfile) -> Result<String, String>
     let live_auth_dir = epic_auth_dir();
     fs::create_dir_all(&live_auth_dir)
         .map_err(|e| format!("Failed creating Epic auth directory: {}", e))?;
-    fs::copy(&auth_path, epic_auth_json_path())
+    crate::upk_engine::atomic_copy_file(&auth_path, &epic_auth_json_path())
         .map_err(|e| format!("Failed restoring auth.json: {}", e))?;
 
     let live_token = epic_access_token_path();
     if token_path.is_file() {
-        fs::copy(&token_path, &live_token)
+        crate::upk_engine::atomic_copy_file(&token_path, &live_token)
             .map_err(|e| format!("Failed restoring access-token-prod.dpapi: {}", e))?;
     } else if live_token.is_file() {
         let _ = fs::remove_file(&live_token);

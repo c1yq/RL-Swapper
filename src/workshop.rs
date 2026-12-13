@@ -350,7 +350,7 @@ fn deduplicate_and_collect_workshop_library() -> (usize, Vec<WorkshopMapEntry>) 
             }
         }
     }
-    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list.sort_by_cached_key(|a| a.name.to_ascii_lowercase());
     (removed, list)
 }
 

@@ -63,7 +63,7 @@ pub fn list_avatar_border_packages_with_catalog(cooked_dir: &Path, catalog: &[Ca
         }
     }
 
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     // Keep Default at the top for quick selection
     if let Some(pos) = out.iter().position(|(_, pkg)| pkg.to_lowercase() == "avatarborder_default_sf.upk") {
         let def = out.remove(pos);
@@ -133,7 +133,7 @@ pub fn list_player_banner_packages_with_catalog(cooked_dir: &Path, catalog: &[Ca
             }
         }
     }
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     out
 }
 

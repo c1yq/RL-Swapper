@@ -153,13 +153,13 @@ impl RLSwapperGui {
             well_frame().show(ui, |wui| {
                 wui.set_min_width(wui.available_width());
                 wui.label(
-                    RichText::new("DIRECT INPUT TUNING (TAInput.ini -> [TAGame.PlayerInput_TA])")
+                    RichText::new("TRUE ENGINE-ONLY INPUT TUNING (NEVER OVERRIDDEN BY CLOUD .SAVE)")
                         .font(FontId::monospace(10.2))
                         .color(TEXT_MUTED),
                 );
                 wui.add_space(8.0);
 
-                let mut any_slider_changed = false;
+                let mut any_changed = false;
                 wui.vertical(|rows_ui| {
                     rows_ui.spacing_mut().item_spacing.y = 8.0;
                     let mut slider_row = |lbl: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, fmt: &str, tip: &str| {
@@ -188,7 +188,7 @@ impl RLSwapperGui {
                                     )
                                     .changed()
                                 {
-                                    any_slider_changed = true;
+                                    any_changed = true;
                                 }
                             });
 
@@ -213,87 +213,58 @@ impl RLSwapperGui {
                         });
                     };
 
-                    let dz_txt = format!("{:.2}", self.inp_cfg.gamepad_deadzone);
-                    slider_row(
-                        "Gamepad Deadzone",
-                        &mut self.inp_cfg.gamepad_deadzone,
-                        0.03..=0.50,
-                        0.01,
-                        &dz_txt,
-                        "Left/right stick inner deadzone (lower = faster micro-corrections, higher = prevents stick drift)",
-                    );
-
-                    let fl_txt = format!("{:.2}", self.inp_cfg.freelook_deadzone);
-                    slider_row(
-                        "FreeLook Deadzone",
-                        &mut self.inp_cfg.freelook_deadzone,
-                        0.03..=0.40,
-                        0.01,
-                        &fl_txt,
-                        "Right-stick camera swivel deadzone",
-                    );
-
                     let tr_txt = format!("{:.2}", self.inp_cfg.trigger_deadzone);
                     slider_row(
-                        "Trigger Deadzone (L2/R2)",
+                        "Trigger Deadzone (L2 / R2)",
                         &mut self.inp_cfg.trigger_deadzone,
                         0.00..=0.30,
                         0.01,
                         &tr_txt,
-                        "Controller trigger threshold (lower = earlier gas/brake engagement)",
+                        "GamepadDeadzones on Left/Right Trigger axes (0.01-0.03 = instant throttle & brake engagement)",
                     );
 
                     let ls_txt = format!("{:.1}", self.inp_cfg.look_scale);
                     slider_row(
-                        "Gamepad Look Scale",
+                        "Camera Swivel Base Scale",
                         &mut self.inp_cfg.look_scale,
                         5.0..=40.0,
                         0.5,
                         &ls_txt,
-                        "Camera swivel speed multiplier",
-                    );
-
-                    let ms_txt = format!("{:.1}", self.inp_cfg.mouse_sensitivity);
-                    slider_row(
-                        "KBM Mouse Sensitivity",
-                        &mut self.inp_cfg.mouse_sensitivity,
-                        1.0..=40.0,
-                        0.5,
-                        &ms_txt,
-                        "PC mouse input sensitivity inside TAInput.ini",
-                    );
-
-                    let kb_txt = format!("{:.2}s", self.inp_cfg.kbm_axis_blend);
-                    slider_row(
-                        "KBM Axis Blend Time",
-                        &mut self.inp_cfg.kbm_axis_blend,
-                        0.00..=0.25,
-                        0.01,
-                        &kb_txt,
-                        "0.00s = instant digital WASD response",
+                        "GamepadLookScale multiplier applied before your in-game Swivel Speed slider (default 20.0)",
                     );
 
                     let tap_txt = format!("{:.2}s", self.inp_cfg.tap_time);
                     slider_row(
-                        "Tap Time",
+                        "Tap vs. Hold Threshold",
                         &mut self.inp_cfg.tap_time,
-                        0.15..=0.80,
+                        0.10..=0.80,
                         0.01,
                         &tap_txt,
-                        "Tap window threshold",
+                        "TapTime threshold for BPT_Tap / BPT_Hold bindings (Reset Shot, Save Replay, Skip Track)",
                     );
 
                     let dt_txt = format!("{:.2}s", self.inp_cfg.double_tap_time);
                     slider_row(
-                        "Double-Tap Time",
+                        "Double-Tap Window",
                         &mut self.inp_cfg.double_tap_time,
                         0.10..=0.50,
                         0.01,
                         &dt_txt,
-                        "Double-tap dodge timing window",
+                        "DoubleTapTime registration window on PlayerInput_X (default 0.25s)",
                     );
+
+                    rows_ui.add_space(4.0);
+                    rows_ui.horizontal(|row| {
+                        if minimal_switch(
+                            row,
+                            &mut self.inp_cfg.raw_mouse_input,
+                            "Raw Mouse Input ([Engine.PlayerInput] bEnableMouseSmoothing=false)",
+                        ) {
+                            any_changed = true;
+                        }
+                    });
                 });
-                if any_slider_changed {
+                if any_changed {
                     self.inp_cfg.preset_label = "Custom Controls".into();
                 }
             });
@@ -301,8 +272,8 @@ impl RLSwapperGui {
             ui.add_space(10.0);
             ui.add(
                 egui::Label::new(
-                    RichText::new("Tip: All keybindings, controller presets, and chat binds in TAInput.ini are preserved untouched. Vanilla backup is saved automatically before first edit.")
-                        .font(FontId::monospace(10.0))
+                    RichText::new("Why Stick Deadzone & Mouse/Steering Sensitivity aren't here: Rocket League syncs ControllerDeadzone, FreeLookDeadzone, MouseSensitivity, and KeyboardAxisBlendTime from your cloud .save profile into RAM on login — set those in-game under Settings -> Controls. All custom keybindings in TAInput.ini are preserved untouched.")
+                        .font(FontId::monospace(9.8))
                         .color(TEXT_MUTED),
                 )
                 .wrap(),

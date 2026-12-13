@@ -329,7 +329,7 @@ pub fn list_bnk_banks(cooked_dir: &Path, category: &str) -> Vec<BnkBankEntry> {
             size_bytes,
         });
     }
-    out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    out.sort_by_cached_key(|a| a.label.to_ascii_lowercase());
     out
 }
 
@@ -788,7 +788,7 @@ pub fn scan_all_bnk_summaries(cooked_dir: &Path) -> Vec<BnkBankSummary> {
         })
         .collect();
 
-    summaries.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    summaries.sort_by_cached_key(|a| a.label.to_ascii_lowercase());
     summaries
 }
 

@@ -229,7 +229,7 @@ pub fn list_loading_screen_targets(cooked_dir: &Path) -> Vec<(String, String)> {
             }
         }
     }
-    map_imgs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    map_imgs.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     if !map_imgs.is_empty() {
         out.push((
             format!("All Arena Map Screens ({} files)", map_imgs.len()),

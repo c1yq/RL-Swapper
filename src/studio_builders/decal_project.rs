@@ -428,7 +428,7 @@ pub fn export_decal_project(
         stickers: stickers.to_vec(),
     };
     let json = serde_json::to_string_pretty(&design).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    crate::upk_engine::atomic_write_bytes(path, json.as_bytes())
 }
 
 /// Imports a `.rldecal` design file and optionally composites any embedded orthographic stickers onto the UV canvas.

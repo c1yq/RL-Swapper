@@ -28,9 +28,9 @@ pub(crate) use rl_swapper::custom_studio::{
 };
 pub(crate) use rl_swapper::graphics_ini::{
     apply_graphics_ini_settings, compute_graphics_ini_diff_from_text, import_custom_graphics_ini,
-    infer_graphics_preset_badge, read_current_graphics_settings, read_ini_text_lossy,
-    restore_graphics_ini_backup, ta_system_settings_bak_path, ta_system_settings_path,
-    DisplayModeOverride, GraphicsIniSettings, GraphicsPresetId, IniDiffRow,
+    infer_graphics_preset_badge, infer_graphics_preset_id, read_current_graphics_settings,
+    read_ini_text_lossy, restore_graphics_ini_backup, ta_system_settings_bak_path,
+    ta_system_settings_path, GraphicsIniSettings, GraphicsPresetId, IniDiffRow,
 };
 pub(crate) use rl_swapper::icon_system::{
     composite_icon_with_paint, extract_ball_texture_preview, IconCacheManager,
@@ -73,7 +73,8 @@ pub(crate) use rl_swapper::templates::{
     render_2d_banner_scoreboard_preview, render_2d_car_decal_with_mask_preview,
 };
 pub(crate) use rl_swapper::upk_engine::{
-    append_swap_history_log, bak_path_for, body_hitbox_for_item, cleanup_orphan_temp_files,
+    append_swap_history_log, atomic_write_bytes, bak_path_for, body_hitbox_for_item,
+    cleanup_orphan_temp_files,
     clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label, detect_file_contamination,
     discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_config_dir,
     get_custom_items_dir,
@@ -168,6 +169,8 @@ pub(crate) struct RLSwapperGui {
     pub(crate) gpu_icons: HashMap<String, TextureHandle>,
     pub(crate) gpu_icon_order: VecDeque<String>,
     pub(crate) pending_icons: HashSet<String>,
+    pub(crate) pending_icon_uploads: VecDeque<(u64, String, RgbaImage)>,
+    pub(crate) pending_ws_uploads: VecDeque<(String, RgbaImage)>,
     pub(crate) is_busy: bool,
     pub(crate) op_progress: Option<(usize, usize, String)>,
     pub(crate) status_text: String,
@@ -476,7 +479,7 @@ impl RLSwapperGui {
             }
         }
         for list in items_by_slot.values_mut() {
-            list.sort_by(|a, b| a.product.to_lowercase().cmp(&b.product.to_lowercase()));
+            list.sort_by_cached_key(|a| a.product.to_ascii_lowercase());
         }
 
         let icon_mgr = Arc::new(IconCacheManager::new());
@@ -554,18 +557,30 @@ impl RLSwapperGui {
         cleanup_old_update_artifacts();
         let loading_targets = list_loading_screen_targets(&cooked_path);
         let sky_arenas = list_sky_arenas(&cooked_path);
-        let (gfx_ini_dark_now, gfx_inferred_preset, gfx_ini_readonly_now, gfx_has_backup) =
-            read_current_graphics_settings()
-                .map(|(c, ro, bak)| {
-                    (
-                        c.dark_lighting,
-                        infer_graphics_preset_badge(&c).map(|s| s.to_string()),
-                        ro,
-                        bak,
-                    )
-                })
-                .unwrap_or((false, None, false, false));
-        let gfx_cfg = GraphicsPresetId::DarkTextures.config();
+        let (
+            gfx_cfg,
+            gfx_selected_preset,
+            gfx_ini_dark_now,
+            gfx_inferred_preset,
+            gfx_ini_readonly_now,
+            gfx_has_backup,
+        ) = read_current_graphics_settings()
+            .map(|(c, ro, bak)| {
+                let dark = c.dark_lighting;
+                let badge = infer_graphics_preset_badge(&c).map(|s| s.to_string());
+                let sel_pid = infer_graphics_preset_id(&c).unwrap_or(GraphicsPresetId::ProEsport);
+                (c, sel_pid, dark, badge, ro, bak)
+            })
+            .unwrap_or_else(|| {
+                (
+                    GraphicsPresetId::ProEsport.config(),
+                    GraphicsPresetId::ProEsport,
+                    false,
+                    None,
+                    false,
+                    false,
+                )
+            });
         let (inp_cfg, inp_ini_readonly_now, inp_has_backup, inp_ini_exists) = read_current_input_settings()
             .map(|(c, ro, bak)| (c, ro, bak, true))
             .unwrap_or_else(|| {
@@ -629,6 +644,8 @@ impl RLSwapperGui {
             gpu_icons: HashMap::new(),
             gpu_icon_order: VecDeque::new(),
             pending_icons: HashSet::new(),
+            pending_icon_uploads: VecDeque::new(),
+            pending_ws_uploads: VecDeque::new(),
             is_busy: false,
             op_progress: None,
             status_text: "Ready".into(),
@@ -728,7 +745,7 @@ impl RLSwapperGui {
             loading_source_path: None,
             loading_preview_tex: None,
             loading_preview_dirty: true,
-            gfx_selected_preset: GraphicsPresetId::DarkTextures,
+            gfx_selected_preset,
             gfx_cfg,
             gfx_lock_readonly: true,
             gfx_ini_readonly_now,
@@ -860,9 +877,9 @@ impl RLSwapperGui {
             rl_restarting: false,
             rl_platform,
             epic_active_account: None,
-            epic_profiles: load_profiles(),
+            epic_profiles: Vec::new(),
             epic_accounts_dirty: true,
-            epic_eglv2_detected: is_eglv2_detected(),
+            epic_eglv2_detected: false,
             epic_confirm_delete: None,
             epic_window_was_focused: true,
             dwm_blackout_applied: false,
@@ -875,6 +892,7 @@ impl RLSwapperGui {
         };
         if !is_snap_mode {
             app.trigger_update_check(false);
+            app.refresh_epic_accounts();
         }
         app.refresh_health_report();
         app.sync_studio_from_active(false);
@@ -1302,17 +1320,11 @@ impl eframe::App for RLSwapperGui {
                 }
                 WorkerEvent::IconReady { cooked_dir_gen, cache_key, rgba } => {
                     if cooked_dir_gen != self.cooked_dir_gen {
+                        self.pending_icons.remove(&cache_key);
                         continue;
                     }
-                    self.pending_icons.remove(&cache_key);
-                    let tex = ctx.load_texture(&cache_key, rgba_to_egui_image(&rgba), TextureOptions::LINEAR);
-                    evict_fifo_insert(
-                        &mut self.gpu_icons,
-                        &mut self.gpu_icon_order,
-                        MAX_GPU_ICONS,
-                        cache_key,
-                        tex,
-                    );
+                    self.pending_icon_uploads
+                        .push_back((cooked_dir_gen, cache_key, rgba));
                 }
                 WorkerEvent::CategorySyncDone { slot, local, web } => {
                     self.is_busy = false;
@@ -1322,6 +1334,7 @@ impl eframe::App for RLSwapperGui {
                     self.gpu_icons.clear();
                     self.gpu_icon_order.clear();
                     self.pending_icons.clear();
+                    self.pending_icon_uploads.clear();
                     self.status_text = format!("Synced {}: {} local · {} online", slot, local, web);
                 }
                 WorkerEvent::WorkshopCatalogDone(res) => {
@@ -1341,17 +1354,10 @@ impl eframe::App for RLSwapperGui {
                     }
                 }
                 WorkerEvent::WorkshopThumbDone { url, rgba } => {
-                    self.workshop_online_pending_thumbs.remove(&url);
                     if let Some(im) = rgba {
-                        let tex = ctx.load_texture(&format!("ws_{}", url), rgba_to_egui_image(&im), TextureOptions::LINEAR);
-                        evict_fifo_insert(
-                            &mut self.workshop_online_thumbs,
-                            &mut self.ws_thumb_order,
-                            MAX_WS_THUMBS,
-                            url,
-                            tex,
-                        );
+                        self.pending_ws_uploads.push_back((url, im));
                     } else {
+                        self.workshop_online_pending_thumbs.remove(&url);
                         if self.workshop_online_failed_thumbs.len() >= MAX_FAILED_THUMBS {
                             self.workshop_online_failed_thumbs.clear();
                         }
@@ -1454,6 +1460,20 @@ impl eframe::App for RLSwapperGui {
                         Err(e) => {
                             self.status_is_error = true;
                             self.status_text = e;
+                        }
+                    }
+                }
+                WorkerEvent::EpicAccountsLoaded {
+                    detected,
+                    active,
+                    profiles,
+                } => {
+                    self.epic_eglv2_detected = detected;
+                    self.epic_active_account = active;
+                    self.epic_profiles = profiles;
+                    if let Some(ref pend) = self.epic_confirm_delete {
+                        if !self.epic_profiles.iter().any(|p| &p.folder_path == pend) {
+                            self.epic_confirm_delete = None;
                         }
                     }
                 }
@@ -1805,6 +1825,9 @@ impl eframe::App for RLSwapperGui {
                         if sd.graphics_synced {
                             if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                                 let inferred = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                if let Some(pid) = infer_graphics_preset_id(&cfg) {
+                                    self.gfx_selected_preset = pid;
+                                }
                                 self.gfx_ini_dark_now = cfg.dark_lighting;
                                 self.gfx_inferred_preset = inferred.clone();
                                 self.state.active_graphics_preset = if bak {
@@ -1864,6 +1887,48 @@ impl eframe::App for RLSwapperGui {
             }
         }
 
+        // Frame-time budget for GPU texture uploads (prevents scroll hitches when 50+ icons finish at once)
+        const MAX_GPU_UPLOADS_PER_FRAME: usize = 10;
+        let mut uploaded_this_frame = 0usize;
+        while uploaded_this_frame < MAX_GPU_UPLOADS_PER_FRAME {
+            if let Some((gen, cache_key, rgba)) = self.pending_icon_uploads.pop_front() {
+                self.pending_icons.remove(&cache_key);
+                if gen != self.cooked_dir_gen {
+                    continue;
+                }
+                let tex =
+                    ctx.load_texture(&cache_key, rgba_to_egui_image(&rgba), TextureOptions::LINEAR);
+                evict_fifo_insert(
+                    &mut self.gpu_icons,
+                    &mut self.gpu_icon_order,
+                    MAX_GPU_ICONS,
+                    cache_key,
+                    tex,
+                );
+                uploaded_this_frame += 1;
+            } else if let Some((url, im)) = self.pending_ws_uploads.pop_front() {
+                self.workshop_online_pending_thumbs.remove(&url);
+                let tex = ctx.load_texture(
+                    &format!("ws_{}", url),
+                    rgba_to_egui_image(&im),
+                    TextureOptions::LINEAR,
+                );
+                evict_fifo_insert(
+                    &mut self.workshop_online_thumbs,
+                    &mut self.ws_thumb_order,
+                    MAX_WS_THUMBS,
+                    url,
+                    tex,
+                );
+                uploaded_this_frame += 1;
+            } else {
+                break;
+            }
+        }
+        if !self.pending_icon_uploads.is_empty() || !self.pending_ws_uploads.is_empty() {
+            ctx.request_repaint();
+        }
+
         // Global shortcuts & drag-and-drop routing (paused while startup intro plays)
         if self.intro.is_none() {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1912,11 +1977,9 @@ impl eframe::App for RLSwapperGui {
         self.epic_window_was_focused = focused_now;
 
         let mut swap_cnt = self.state.active_swaps.len();
-        if let Some(ref rep) = self.health_report {
-            for pkg in &rep.bak_filenames {
-                if !self.state.active_swaps.contains_key(&pkg.to_lowercase()) {
-                    swap_cnt += 1;
-                }
+        for pkg_low in &self.health_bak_set {
+            if !self.state.active_swaps.contains_key(pkg_low) {
+                swap_cnt += 1;
             }
         }
         if self.inp_has_backup && !self.state.active_swaps.contains_key("tainput.ini") {
@@ -2999,6 +3062,8 @@ mod tests {
             gpu_icons: HashMap::new(),
             gpu_icon_order: VecDeque::new(),
             pending_icons: HashSet::new(),
+            pending_icon_uploads: VecDeque::new(),
+            pending_ws_uploads: VecDeque::new(),
             is_busy: false,
             op_progress: None,
             status_text: String::new(),

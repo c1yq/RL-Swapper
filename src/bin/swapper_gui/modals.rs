@@ -117,7 +117,7 @@ impl RLSwapperGui {
                                     });
                                 }
                                 for pkg in disk_baks {
-                                    if !self.state.active_swaps.contains_key(&pkg.to_lowercase()) {
+                                    if with_ascii_lower(pkg, |low| !self.state.active_swaps.contains_key(low)) {
                                         ui.horizontal(|ui| {
                                             ui.add_space(2.0);
                                             status_badge(ui, "BAK", TEXT_MUTED, false);

@@ -4,15 +4,22 @@ use crate::*;
 
 impl RLSwapperGui {
     pub(crate) fn refresh_epic_accounts(&mut self) {
-        self.epic_eglv2_detected = is_eglv2_detected();
-        self.epic_active_account = get_active_account();
-        self.epic_profiles = load_profiles();
         self.epic_accounts_dirty = false;
-        if let Some(ref pend) = self.epic_confirm_delete {
-            if !self.epic_profiles.iter().any(|p| &p.folder_path == pend) {
-                self.epic_confirm_delete = None;
+        let tx = self.tx.clone();
+        let ctx_opt = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let detected = is_eglv2_detected();
+            let active = get_active_account();
+            let profiles = load_profiles();
+            let _ = tx.send(WorkerEvent::EpicAccountsLoaded {
+                detected,
+                active,
+                profiles,
+            });
+            if let Some(c) = ctx_opt {
+                c.request_repaint();
             }
-        }
+        });
     }
 
     fn spawn_epic_account_op<F>(&mut self, busy_label: &str, f: F)
@@ -153,18 +160,13 @@ impl RLSwapperGui {
                 ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                     let can_save = !self.is_busy && self.epic_active_account.is_some();
                     if white_cta_button(rui, can_save, "Save Current", 118.0) {
-                        match save_current_account() {
-                            Ok(saved) => {
-                                self.refresh_epic_accounts();
-                                self.status_is_error = false;
-                                self.status_text =
-                                    format!("Saved Epic account '{}'", saved.display_name);
-                            }
-                            Err(e) => {
-                                self.status_is_error = true;
-                                self.status_text = e;
-                            }
-                        }
+                        self.spawn_epic_account_op(
+                            "Saving active Epic Games Launcher account...",
+                            || {
+                                save_current_account()
+                                    .map(|saved| format!("Saved Epic account '{}'", saved.display_name))
+                            },
+                        );
                     }
                     rui.add_space(6.0);
                     if rui
@@ -423,17 +425,8 @@ impl RLSwapperGui {
             });
 
             if let Some(prof) = delete_target {
-                match delete_profile(&prof) {
-                    Ok(msg) => {
-                        self.refresh_epic_accounts();
-                        self.status_is_error = false;
-                        self.status_text = msg;
-                    }
-                    Err(e) => {
-                        self.status_is_error = true;
-                        self.status_text = e;
-                    }
-                }
+                let label = format!("Deleting saved Epic profile '{}'...", prof.display_name);
+                self.spawn_epic_account_op(&label, move || delete_profile(&prof));
             } else if let Some(prof) = switch_target {
                 let label = format!("Switching Epic Games Launcher to {}...", prof.display_name);
                 self.spawn_epic_account_op(&label, move || switch_to_profile(&prof));

@@ -926,10 +926,7 @@ pub fn rebuild_upk_selective_chunks(
     output_path: &Path,
 ) -> Result<(), String> {
     let out_buf = rebuild_upk_selective_chunks_to_vec(orig_raw, orig_unpacked, modified_file_bytes, output_key)?;
-    if let Some(parent) = output_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    fs::write(output_path, &out_buf).map_err(|e| e.to_string())
+    super::backup::atomic_write_bytes(output_path, &out_buf)
 }
 
 pub(super) fn resolve_name_with_extra<'a>(upk: &'a UnpackedUpk, added_names: &'a [String], name_idx: i32) -> &'a str {
@@ -1776,10 +1773,7 @@ pub fn rebuild_upk_with_mod_and_resized_exports(
         replacements,
         output_key,
     )?;
-    if let Some(parent) = output_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    fs::write(output_path, &out_buf).map_err(|e| e.to_string())
+    super::backup::atomic_write_bytes(output_path, &out_buf)
 }
 
 pub fn rebuild_upk_resized_export(

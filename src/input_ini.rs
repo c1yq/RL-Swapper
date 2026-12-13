@@ -1,8 +1,18 @@
-//! Rocket League `TAInput.ini` Controller Deadzones, Sensitivities & Bindings Manager.
+//! Rocket League `TAInput.ini` Engine-Only Input Tweaks Manager.
 //!
-//! Safely patches targeted fields inside `[TAGame.PlayerInput_TA]` (and `[Scaleform.GamepadMouse]`)
-//! inside `Documents\My Games\Rocket League\TAGame\Config\TAInput.ini` while backing up the
-//! original `.ini` to `TAInput.ini.swapper-bak` and preserving all custom keybindings verbatim.
+//! Verified against `RocketLeague.exe`, `Engine.upk`, `ProjectX.upk`, and `TAGame.upk`:
+//! Rocket League's cloud/local `.save` profile (`ProfileGamepadSave_TA` & `ProfilePCSave_TA`)
+//! overwrites `GamepadDeadzone`, `GamepadFreeLookDeadzone`, `MouseSensitivity`, and
+//! `KeyboardAxisBlendTime` directly in RAM during `Profile_TA_0 OnLoaded`.
+//!
+//! This module therefore patches **only the true working `TAInput.ini` engine properties**
+//! that are never stored in `.save`, never clobbered in RAM, and hidden from Rocket League's
+//! in-game Controls UI:
+//! 1. `GamepadDeadzones` (`IPT_360`, `IPT_PS4`, `IPT_XBOX_ONE` `LeftTriggerAxis` & `RightTriggerAxis`)
+//! 2. `GamepadLookScale` (`[TAGame.PlayerInput_TA]` base camera-swivel speed multiplier)
+//! 3. `TapTime` (`[TAGame.PlayerInput_TA]` `BPT_Tap` vs `BPT_Hold` action threshold)
+//! 4. `DoubleTapTime` (`[TAGame.PlayerInput_TA]` double-tap registration window)
+//! 5. `bEnableMouseSmoothing` (`[Engine.PlayerInput]` raw vs UE3 frame-smoothed mouse delta)
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -18,57 +28,57 @@ pub fn ta_input_bak_path(ini_path: &Path) -> PathBuf {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputPresetId {
-    CompetitiveTight,
-    UltraResponsive,
+    ProInstantTriggers,
+    FastSwivelQuickTap,
     VanillaDefault,
 }
 
 impl InputPresetId {
     pub const ALL: [Self; 3] = [
-        Self::CompetitiveTight,
-        Self::UltraResponsive,
+        Self::ProInstantTriggers,
+        Self::FastSwivelQuickTap,
         Self::VanillaDefault,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::CompetitiveTight => "Competitive Pro (Tight)",
-            Self::UltraResponsive => "Ultra Responsive (Low Deadzone)",
-            Self::VanillaDefault => "Vanilla Default (0.30 / 0.10)",
+            Self::ProInstantTriggers => "Pro Instant Triggers",
+            Self::FastSwivelQuickTap => "Fast Swivel & Quick Tap",
+            Self::VanillaDefault => "Vanilla Default",
         }
     }
 
     pub fn short_desc(self) -> &'static str {
         match self {
-            Self::CompetitiveTight => "Gamepad Deadzone 0.10, Trigger 0.03, FreeLook 0.08, MouseSens 10, Blend 0.0s.",
-            Self::UltraResponsive => "Crisp micro-adjustments: Deadzone 0.06, Trigger 0.01, FreeLook 0.06, LookScale 24.",
-            Self::VanillaDefault => "Standard Rocket League factory TAInput.ini values (Deadzone 0.30, Trigger 0.10).",
+            Self::ProInstantTriggers => {
+                "Instant L2/R2 engagement (0.02), crisp swivel scale (22.0), faster tap/hold threshold (0.30s), raw mouse."
+            }
+            Self::FastSwivelQuickTap => {
+                "Hair-trigger L2/R2 (0.01), fast base camera swivel (28.0), snappy 0.22s tap/hold & 0.20s double-tap, raw mouse."
+            }
+            Self::VanillaDefault => {
+                "Stock Rocket League TAInput.ini engine values (Trigger 0.10, LookScale 20.0, Tap 0.50s, DoubleTap 0.25s)."
+            }
         }
     }
 
     pub fn config(self) -> InputIniSettings {
         match self {
-            Self::CompetitiveTight => InputIniSettings {
+            Self::ProInstantTriggers => InputIniSettings {
                 preset_label: self.name().into(),
-                gamepad_deadzone: 0.10,
-                freelook_deadzone: 0.08,
-                trigger_deadzone: 0.03,
-                look_scale: 20.0,
-                kbm_axis_blend: 0.0,
-                mouse_sensitivity: 10.0,
-                tap_time: 0.35,
-                double_tap_time: 0.25,
-            },
-            Self::UltraResponsive => InputIniSettings {
-                preset_label: self.name().into(),
-                gamepad_deadzone: 0.06,
-                freelook_deadzone: 0.06,
-                trigger_deadzone: 0.01,
-                look_scale: 24.0,
-                kbm_axis_blend: 0.0,
-                mouse_sensitivity: 12.0,
+                trigger_deadzone: 0.02,
+                look_scale: 22.0,
                 tap_time: 0.30,
+                double_tap_time: 0.22,
+                raw_mouse_input: true,
+            },
+            Self::FastSwivelQuickTap => InputIniSettings {
+                preset_label: self.name().into(),
+                trigger_deadzone: 0.01,
+                look_scale: 28.0,
+                tap_time: 0.22,
                 double_tap_time: 0.20,
+                raw_mouse_input: true,
             },
             Self::VanillaDefault => InputIniSettings {
                 preset_label: self.name().into(),
@@ -78,32 +88,36 @@ impl InputPresetId {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InputIniSettings {
     pub preset_label: String,
-    pub gamepad_deadzone: f32,
-    pub freelook_deadzone: f32,
+    /// `GamepadDeadzones` `DeadZone` for `LeftTriggerAxis` & `RightTriggerAxis` (`0.00..=0.30`, default `0.10`).
     pub trigger_deadzone: f32,
+    /// `GamepadLookScale` in `[TAGame.PlayerInput_TA]` (`5.0..=40.0`, default `20.0`).
     pub look_scale: f32,
-    pub kbm_axis_blend: f32,
-    pub mouse_sensitivity: f32,
+    /// `TapTime` in `[TAGame.PlayerInput_TA]` (`0.10..=0.80`, default `0.50`).
     pub tap_time: f32,
+    /// `DoubleTapTime` in `[TAGame.PlayerInput_TA]` (`0.10..=0.50`, default `0.25`).
     pub double_tap_time: f32,
+    /// Inverse of `[Engine.PlayerInput] bEnableMouseSmoothing` (`true` => `bEnableMouseSmoothing=false`).
+    #[serde(default = "default_true")]
+    pub raw_mouse_input: bool,
 }
 
 impl Default for InputIniSettings {
     fn default() -> Self {
         Self {
             preset_label: "Current TAInput.ini".into(),
-            gamepad_deadzone: 0.30,
-            freelook_deadzone: 0.10,
             trigger_deadzone: 0.10,
             look_scale: 20.0,
-            kbm_axis_blend: 0.0,
-            mouse_sensitivity: 10.0,
             tap_time: 0.50,
             double_tap_time: 0.25,
+            raw_mouse_input: true,
         }
     }
 }
@@ -120,9 +134,18 @@ fn fmt_f32_clean(v: f32) -> String {
     }
 }
 
+const STANDARD_TRIGGER_PAIRS: [(&str, &str); 6] = [
+    ("IPT_360", "XboxTypeS_LeftTriggerAxis"),
+    ("IPT_360", "XboxTypeS_RightTriggerAxis"),
+    ("IPT_PS4", "XboxTypeS_LeftTriggerAxis"),
+    ("IPT_PS4", "XboxTypeS_RightTriggerAxis"),
+    ("IPT_XBOX_ONE", "XboxTypeS_LeftTriggerAxis"),
+    ("IPT_XBOX_ONE", "XboxTypeS_RightTriggerAxis"),
+];
+
 fn parse_trigger_deadzone_line(line: &str) -> Option<f32> {
     let low = line.to_ascii_lowercase();
-    if !low.starts_with("gamepaddeadzones=") || !low.contains("deadzone=") {
+    if !low.starts_with("gamepaddeadzones=") || !low.contains("triggeraxis") || !low.contains("deadzone=") {
         return None;
     }
     let idx = low.rfind("deadzone=")? + "deadzone=".len();
@@ -135,7 +158,7 @@ fn parse_trigger_deadzone_line(line: &str) -> Option<f32> {
 
 fn patch_trigger_deadzone_line(line: &str, new_dz: f32) -> Option<String> {
     let low = line.to_ascii_lowercase();
-    if !low.starts_with("gamepaddeadzones=") {
+    if !low.starts_with("gamepaddeadzones=") || !low.contains("triggeraxis") {
         return None;
     }
     let idx = low.rfind("deadzone=")? + "deadzone=".len();
@@ -154,15 +177,37 @@ fn patch_trigger_deadzone_line(line: &str, new_dz: f32) -> Option<String> {
 pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
     let clean = txt.strip_prefix('\u{feff}').unwrap_or(txt);
     let mut out = InputIniSettings::default();
-    let mut in_player_input = false;
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Sec {
+        Other,
+        EngineInput,
+        TaPlayerInput,
+    }
+    let mut sec = Sec::Other;
     let mut saw_trigger_dz = false;
+
     for raw_line in clean.lines() {
         let t = raw_line.trim();
         if t.starts_with('[') && t.ends_with(']') {
-            in_player_input = t.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]");
+            sec = if t.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]") {
+                Sec::TaPlayerInput
+            } else if t.eq_ignore_ascii_case("[Engine.PlayerInput]") {
+                Sec::EngineInput
+            } else {
+                Sec::Other
+            };
             continue;
         }
-        if !in_player_input || t.is_empty() || t.starts_with(';') {
+        if sec == Sec::Other || t.is_empty() || t.starts_with(';') || t.starts_with('#') {
+            continue;
+        }
+        if sec == Sec::EngineInput {
+            if let Some((k, v)) = t.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("bEnableMouseSmoothing") {
+                    let smoothing_on = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+                    out.raw_mouse_input = !smoothing_on;
+                }
+            }
             continue;
         }
         if !saw_trigger_dz {
@@ -176,11 +221,7 @@ pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
             let kl = k.trim().to_ascii_lowercase();
             let vf = v.trim().parse::<f32>().ok();
             match (kl.as_str(), vf) {
-                ("gamepaddeadzone", Some(x)) => out.gamepad_deadzone = x,
-                ("gamepadfreelookdeadzone", Some(x)) => out.freelook_deadzone = x,
                 ("gamepadlookscale", Some(x)) => out.look_scale = x,
-                ("keyboardaxisblendtime", Some(x)) => out.kbm_axis_blend = x,
-                ("mousesensitivity", Some(x)) => out.mouse_sensitivity = x,
                 ("taptime", Some(x)) => out.tap_time = x,
                 ("doubletaptime", Some(x)) => out.double_tap_time = x,
                 _ => {}
@@ -190,128 +231,160 @@ pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
     out
 }
 
-/// Patches `[TAGame.PlayerInput_TA]` fields while preserving all bindings, aliases, and other INI sections verbatim.
+/// Patches only the true non-profile-clobbered `[TAGame.PlayerInput_TA]` and `[Engine.PlayerInput]`
+/// settings while preserving all custom keybindings, controller presets, and other sections verbatim.
 pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
     let clean = txt.strip_prefix('\u{feff}').unwrap_or(txt);
     let eol = if clean.contains("\r\n") { "\r\n" } else { "\n" };
     let mut out_lines: Vec<String> = Vec::with_capacity(clean.lines().count() + 16);
-    let mut in_player_input = false;
-    let mut in_scaleform_gm = false;
-    let mut saw_section = false;
-    let mut wrote = [false; 7];
 
-    let flush_missing = |lines: &mut Vec<String>, wrote: &mut [bool; 7]| {
+    let mut in_player_input = false;
+    let mut in_engine_input = false;
+    let mut in_scaleform_gm = false;
+
+    let mut saw_player_input_sec = false;
+    let mut saw_engine_input_sec = false;
+    let mut wrote_mouse_smoothing = false;
+    // [look_scale, tap_time, double_tap_time, any_trigger_deadzone]
+    let mut wrote_ta = [false; 4];
+
+    let mouse_smooth_str = if cfg.raw_mouse_input { "false" } else { "true" };
+    let trig_str = fmt_f32_clean(cfg.trigger_deadzone.clamp(0.0, 0.45));
+
+    let flush_ta_missing = |lines: &mut Vec<String>, wrote: &mut [bool; 4]| {
         if !wrote[0] {
-            lines.push(format!("GamepadDeadzone={}", fmt_f32_clean(cfg.gamepad_deadzone)));
+            lines.push(format!("GamepadLookScale={}", fmt_f32_clean(cfg.look_scale)));
             wrote[0] = true;
         }
         if !wrote[1] {
-            lines.push(format!("GamepadFreeLookDeadzone={}", fmt_f32_clean(cfg.freelook_deadzone)));
+            lines.push(format!("TapTime={}", fmt_f32_clean(cfg.tap_time)));
             wrote[1] = true;
         }
         if !wrote[2] {
-            lines.push(format!("GamepadLookScale={}", fmt_f32_clean(cfg.look_scale)));
+            lines.push(format!("DoubleTapTime={}", fmt_f32_clean(cfg.double_tap_time)));
             wrote[2] = true;
         }
         if !wrote[3] {
-            lines.push(format!("KeyboardAxisBlendTime={}", fmt_f32_clean(cfg.kbm_axis_blend)));
+            for (ipt, key) in STANDARD_TRIGGER_PAIRS {
+                lines.push(format!(
+                    "GamepadDeadzones=( Type={}, Key={}, DeadZone={} )",
+                    ipt, key, trig_str
+                ));
+            }
             wrote[3] = true;
-        }
-        if !wrote[4] {
-            lines.push(format!("MouseSensitivity={}", fmt_f32_clean(cfg.mouse_sensitivity)));
-            wrote[4] = true;
-        }
-        if !wrote[5] {
-            lines.push(format!("TapTime={}", fmt_f32_clean(cfg.tap_time)));
-            wrote[5] = true;
-        }
-        if !wrote[6] {
-            lines.push(format!("DoubleTapTime={}", fmt_f32_clean(cfg.double_tap_time)));
-            wrote[6] = true;
         }
     };
 
     for raw_line in clean.lines() {
         let t = raw_line.trim();
         if t.starts_with('[') && t.ends_with(']') {
+            if in_engine_input && !wrote_mouse_smoothing {
+                out_lines.push(format!("bEnableMouseSmoothing={}", mouse_smooth_str));
+                wrote_mouse_smoothing = true;
+            }
             if in_player_input {
-                flush_missing(&mut out_lines, &mut wrote);
+                flush_ta_missing(&mut out_lines, &mut wrote_ta);
             }
             in_player_input = t.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]");
+            in_engine_input = t.eq_ignore_ascii_case("[Engine.PlayerInput]");
             in_scaleform_gm = t.eq_ignore_ascii_case("[Scaleform.GamepadMouse]");
             if in_player_input {
-                saw_section = true;
+                saw_player_input_sec = true;
+            }
+            if in_engine_input {
+                saw_engine_input_sec = true;
             }
             out_lines.push(raw_line.to_string());
             continue;
         }
+
+        // Clean up any bogus keys injected into [Scaleform.GamepadMouse] by older versions
         if in_scaleform_gm {
             if let Some((k, _)) = t.split_once('=') {
-                if k.trim().eq_ignore_ascii_case("GamepadDeadzone") {
-                    out_lines.push(format!("GamepadDeadzone={}", fmt_f32_clean(cfg.gamepad_deadzone)));
-                    continue;
-                }
-                if k.trim().eq_ignore_ascii_case("GamepadFreeLookDeadzone") {
-                    out_lines.push(format!("GamepadFreeLookDeadzone={}", fmt_f32_clean(cfg.freelook_deadzone)));
+                let kt = k.trim();
+                if kt.eq_ignore_ascii_case("GamepadDeadzone")
+                    || kt.eq_ignore_ascii_case("GamepadFreeLookDeadzone")
+                {
                     continue;
                 }
             }
         }
-        if in_player_input {
+
+        if in_engine_input && !t.starts_with(';') && !t.starts_with('#') {
+            if let Some((k, _)) = t.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("bEnableMouseSmoothing") {
+                    if !wrote_mouse_smoothing {
+                        out_lines.push(format!("bEnableMouseSmoothing={}", mouse_smooth_str));
+                        wrote_mouse_smoothing = true;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if in_player_input && !t.starts_with(';') && !t.starts_with('#') {
             if let Some(patched_trig) = patch_trigger_deadzone_line(t, cfg.trigger_deadzone) {
                 out_lines.push(patched_trig);
+                wrote_ta[3] = true;
                 continue;
             }
             if let Some((k, _)) = t.split_once('=') {
                 match k.trim().to_ascii_lowercase().as_str() {
-                    "gamepaddeadzone" => {
-                        out_lines.push(format!("GamepadDeadzone={}", fmt_f32_clean(cfg.gamepad_deadzone)));
-                        wrote[0] = true;
-                        continue;
-                    }
-                    "gamepadfreelookdeadzone" => {
-                        out_lines.push(format!("GamepadFreeLookDeadzone={}", fmt_f32_clean(cfg.freelook_deadzone)));
-                        wrote[1] = true;
-                        continue;
-                    }
                     "gamepadlookscale" => {
-                        out_lines.push(format!("GamepadLookScale={}", fmt_f32_clean(cfg.look_scale)));
-                        wrote[2] = true;
-                        continue;
-                    }
-                    "keyboardaxisblendtime" => {
-                        out_lines.push(format!("KeyboardAxisBlendTime={}", fmt_f32_clean(cfg.kbm_axis_blend)));
-                        wrote[3] = true;
-                        continue;
-                    }
-                    "mousesensitivity" => {
-                        out_lines.push(format!("MouseSensitivity={}", fmt_f32_clean(cfg.mouse_sensitivity)));
-                        wrote[4] = true;
+                        if !wrote_ta[0] {
+                            out_lines.push(format!("GamepadLookScale={}", fmt_f32_clean(cfg.look_scale)));
+                            wrote_ta[0] = true;
+                        }
                         continue;
                     }
                     "taptime" => {
-                        out_lines.push(format!("TapTime={}", fmt_f32_clean(cfg.tap_time)));
-                        wrote[5] = true;
+                        if !wrote_ta[1] {
+                            out_lines.push(format!("TapTime={}", fmt_f32_clean(cfg.tap_time)));
+                            wrote_ta[1] = true;
+                        }
                         continue;
                     }
                     "doubletaptime" => {
-                        out_lines.push(format!("DoubleTapTime={}", fmt_f32_clean(cfg.double_tap_time)));
-                        wrote[6] = true;
+                        if !wrote_ta[2] {
+                            out_lines.push(format!(
+                                "DoubleTapTime={}",
+                                fmt_f32_clean(cfg.double_tap_time)
+                            ));
+                            wrote_ta[2] = true;
+                        }
                         continue;
                     }
                     _ => {}
                 }
             }
         }
+
         out_lines.push(raw_line.to_string());
     }
-    if in_player_input {
-        flush_missing(&mut out_lines, &mut wrote);
-    } else if !saw_section {
-        out_lines.push("[TAGame.PlayerInput_TA]".into());
-        let mut fresh = [false; 7];
-        flush_missing(&mut out_lines, &mut fresh);
+
+    if in_engine_input && !wrote_mouse_smoothing {
+        out_lines.push(format!("bEnableMouseSmoothing={}", mouse_smooth_str));
     }
+    if in_player_input {
+        flush_ta_missing(&mut out_lines, &mut wrote_ta);
+    }
+
+    if !saw_engine_input_sec {
+        if !out_lines.is_empty() {
+            out_lines.push(String::new());
+        }
+        out_lines.push("[Engine.PlayerInput]".into());
+        out_lines.push(format!("bEnableMouseSmoothing={}", mouse_smooth_str));
+    }
+    if !saw_player_input_sec {
+        if !out_lines.is_empty() {
+            out_lines.push(String::new());
+        }
+        out_lines.push("[TAGame.PlayerInput_TA]".into());
+        let mut fresh = [false; 4];
+        flush_ta_missing(&mut out_lines, &mut fresh);
+    }
+
     let mut joined = out_lines.join(eol);
     joined.push_str(eol);
     joined
@@ -380,10 +453,12 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
         set_readonly_flag(&ini, true)?;
     }
     Ok(format!(
-        "Applied TAInput.ini controls (Deadzone {:.2}, Trigger {:.2}{})",
-        cfg.gamepad_deadzone,
+        "Applied TAInput.ini engine controls (Trigger {:.2}, Swivel {:.1}, Tap {:.2}s{}{})",
         cfg.trigger_deadzone,
-        if lock_readonly { ", Read-Only locked" } else { "" }
+        cfg.look_scale,
+        cfg.tap_time,
+        if cfg.raw_mouse_input { ", Raw Mouse" } else { "" },
+        if lock_readonly { " [READ-ONLY]" } else { "" }
     ))
 }
 
@@ -441,7 +516,10 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
     if lock_readonly {
         set_readonly_flag(&ini, true)?;
     }
-    Ok(format!("Imported {} -> TAInput.ini", src.file_name().unwrap_or_default().to_string_lossy()))
+    Ok(format!(
+        "Imported {} -> TAInput.ini",
+        src.file_name().unwrap_or_default().to_string_lossy()
+    ))
 }
 
 #[cfg(test)]
@@ -449,50 +527,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn patch_preserves_bindings_and_updates_deadzones() {
-        let sample = "[Engine.PlayerInput]\r\nBindings=(Command=\"Undo\",Name=Z)\r\n\r\n[TAGame.PlayerInput_TA]\r\nMouseSensitivity=10\r\nGamepadDeadzone=0.3\r\nGamepadFreeLookDeadzone=0.1\r\nGamepadLookScale=20\r\nKeyboardAxisBlendTime=0\r\nGamepadDeadzones=( Type=IPT_PS4, Key=XboxTypeS_RightTriggerAxis, DeadZone=0.1 )\r\nPCBindings=( Action=\"ThrottleForward\", Key=\"W\" )\r\n";
-        let cfg = InputPresetId::UltraResponsive.config();
+    fn patch_preserves_bindings_and_updates_true_engine_options() {
+        let sample = "[Engine.PlayerInput]\r\nbEnableMouseSmoothing=true\r\nBindings=(Command=\"Undo\",Name=Z)\r\n\r\n[Scaleform.GamepadMouse]\r\nX=None\r\nY=None\r\nGamepadDeadzone=0.06\r\n\r\n[TAGame.PlayerInput_TA]\r\nMouseSensitivity=10\r\nGamepadDeadzone=0.3\r\nGamepadLookScale=20\r\nTapTime=0.5\r\nDoubleTapTime=0.25\r\nGamepadDeadzones=( Type=IPT_PS4, Key=XboxTypeS_RightTriggerAxis, DeadZone=0.1 )\r\nPCBindings=( Action=\"ThrottleForward\", Key=\"W\" )\r\n";
+        let mut cfg = InputPresetId::FastSwivelQuickTap.config();
+        cfg.raw_mouse_input = true;
         let patched = patch_input_ini_text(sample, &cfg);
+
         assert!(patched.contains("Bindings=(Command=\"Undo\",Name=Z)"));
         assert!(patched.contains("PCBindings=( Action=\"ThrottleForward\", Key=\"W\" )"));
-        assert!(patched.contains("GamepadDeadzone=0.06"));
+        assert!(patched.contains("bEnableMouseSmoothing=false"));
         assert!(patched.contains("Key=XboxTypeS_RightTriggerAxis, DeadZone=0.01 )"));
+        assert!(patched.contains("GamepadLookScale=28.0"));
+        assert!(patched.contains("TapTime=0.22"));
+        assert!(patched.contains("DoubleTapTime=0.2"));
+        // Preserves profile-managed fields untouched and strips bogus Scaleform.GamepadMouse deadzone
+        assert!(patched.contains("GamepadDeadzone=0.3"));
+        assert_eq!(patched.matches("GamepadDeadzone=").count(), 1);
+
         let reparsed = parse_input_ini_text(&patched);
-        assert!((reparsed.gamepad_deadzone - 0.06).abs() < 0.001);
         assert!((reparsed.trigger_deadzone - 0.01).abs() < 0.001);
-        assert!((reparsed.look_scale - 24.0).abs() < 0.01);
+        assert!((reparsed.look_scale - 28.0).abs() < 0.01);
+        assert!((reparsed.tap_time - 0.22).abs() < 0.001);
+        assert!((reparsed.double_tap_time - 0.20).abs() < 0.001);
+        assert!(reparsed.raw_mouse_input);
     }
 
     #[test]
-    fn input_ini_bom_handling_and_readonly_attr_clearing() {
+    fn input_ini_bom_handling_missing_triggers_and_readonly_clearing() {
         let dir = std::env::temp_dir().join("rl_test_input_ini_bom_ro");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        // 1. UTF-8 BOM before [TAGame.PlayerInput_TA] must NOT produce a duplicate section header
-        let bom_txt = "\u{feff}[TAGame.PlayerInput_TA]\r\nGamepadDeadzone=0.3\r\n";
-        let cfg = InputPresetId::UltraResponsive.config();
+        let bom_txt = "\u{feff}[TAGame.PlayerInput_TA]\r\nGamepadLookScale=20\r\n";
+        let cfg = InputPresetId::ProInstantTriggers.config();
         let patched = patch_input_ini_text(bom_txt, &cfg);
         assert_eq!(
             patched.matches("[TAGame.PlayerInput_TA]").count(),
             1,
             "BOM must not cause duplicate [TAGame.PlayerInput_TA] section:\n{patched}"
         );
-        assert!(patched.contains("GamepadDeadzone=0.06"));
+        assert_eq!(patched.matches("[Engine.PlayerInput]").count(), 1);
+        assert_eq!(patched.matches("GamepadDeadzones=").count(), 6);
+        assert!(patched.contains("DeadZone=0.02"));
 
-        // 2. UTF-16 LE BOM file read via read_ini_text_lossy
         let utf16_path = dir.join("TAInput_utf16.ini");
         let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
-        for cu in bom_txt.trim_start_matches('\u{feff}').encode_utf16() {
+        for cu in patched.encode_utf16() {
             utf16_bytes.extend_from_slice(&cu.to_le_bytes());
         }
         fs::write(&utf16_path, &utf16_bytes).unwrap();
         let decoded = crate::graphics_ini::read_ini_text_lossy(&utf16_path).unwrap();
-        assert!(decoded.starts_with("[TAGame.PlayerInput_TA]"));
         let reparsed = parse_input_ini_text(&decoded);
-        assert!((reparsed.gamepad_deadzone - 0.3).abs() < 0.001);
+        assert!((reparsed.trigger_deadzone - 0.02).abs() < 0.001);
+        assert!((reparsed.look_scale - 22.0).abs() < 0.01);
 
-        // 3. Clearing Read-Only on backup path allows clean removal
         let ini = dir.join("TAInput.ini");
         let bak = dir.join("TAInput.ini.swapper-bak");
         fs::write(&ini, bom_txt.as_bytes()).unwrap();

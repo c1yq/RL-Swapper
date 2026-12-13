@@ -575,7 +575,7 @@ impl RLSwapperGui {
                                     for row_i in range {
                                         let Some(&raw_idx) = self.cached_want_idxs.get(row_i) else { continue };
                                         let Some(it) = list.get(raw_idx) else { continue };
-                                        let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
+                                        let is_fav = is_pkg_fav_cached(&it.asset_package, fav_pkgs);
                                         let fk = Self::queue_item_icon(icon_job_tx, cooked_gen, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
                                         let tid = gpu_icons.get(&fk).map(|t| t.id());
                                         let hb = if is_fav && !is_body_now {
@@ -585,12 +585,14 @@ impl RLSwapperGui {
                                         } else {
                                             None
                                         };
-                                        let disp_title = if is_fav {
-                                            format!("* {}", it.product)
+                                        let fav_buf;
+                                        let disp_title: &str = if is_fav {
+                                            fav_buf = format!("* {}", it.product);
+                                            &fav_buf
                                         } else {
-                                            it.product.clone()
+                                            &it.product
                                         };
-                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, 34.0, tid, 26.0, &disp_title, hb);
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, 34.0, tid, 26.0, disp_title, hb);
                                         if clicked {
                                             new_want = Some(row_i);
                                         }
@@ -629,7 +631,7 @@ impl RLSwapperGui {
                                     for row_i in range {
                                         let Some(&raw_idx) = self.cached_have_idxs.get(row_i) else { continue };
                                         let Some(it) = list.get(raw_idx) else { continue };
-                                        let is_fav = fav_pkgs.contains(&it.asset_package.to_lowercase());
+                                        let is_fav = is_pkg_fav_cached(&it.asset_package, fav_pkgs);
                                         let swapped = is_pkg_swapped_cached(&it.asset_package, active_swaps, bak_set);
                                         let fk = Self::queue_item_icon(icon_job_tx, cooked_gen, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
                                         let tid = gpu_icons.get(&fk).map(|t| t.id());
@@ -642,12 +644,14 @@ impl RLSwapperGui {
                                         } else {
                                             None
                                         };
-                                        let disp_title = if is_fav {
-                                            format!("* {}", it.product)
+                                        let fav_buf;
+                                        let disp_title: &str = if is_fav {
+                                            fav_buf = format!("* {}", it.product);
+                                            &fav_buf
                                         } else {
-                                            it.product.clone()
+                                            &it.product
                                         };
-                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, 34.0, tid, 26.0, &disp_title, tag);
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, 34.0, tid, 26.0, disp_title, tag);
                                         if clicked {
                                             new_have = Some(row_i);
                                         }

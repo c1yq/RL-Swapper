@@ -704,6 +704,11 @@ pub(crate) enum WorkerEvent {
     },
     UpdateDownloadDone(Result<PathBuf, String>),
     RlRestartDone(Result<String, String>),
+    EpicAccountsLoaded {
+        detected: bool,
+        active: Option<EpicAuthInfo>,
+        profiles: Vec<EpicAccountProfile>,
+    },
     EpicAccountOpDone(Result<String, String>),
     WorkerPanicked(String),
     OperationProgress {
@@ -751,21 +756,76 @@ pub(crate) fn fmt_compact_count(n: u64) -> String {
     }
 }
 
+/// Runs `f` with an ASCII-lowercased `&str` using a stack buffer when `s.len() <= 128` (zero heap allocations).
+#[inline]
+pub(crate) fn with_ascii_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
+    if s.is_ascii() && s.len() <= 128 {
+        let mut buf = [0u8; 128];
+        for (dst, &b) in buf[..s.len()].iter_mut().zip(s.as_bytes()) {
+            *dst = b.to_ascii_lowercase();
+        }
+        // SAFETY: `s` is ASCII and `to_ascii_lowercase` preserves valid ASCII UTF-8 bytes.
+        let low = unsafe { std::str::from_utf8_unchecked(&buf[..s.len()]) };
+        f(low)
+    } else {
+        let low = s.to_lowercase();
+        f(&low)
+    }
+}
+
+/// Zero-allocation case-insensitive substring check against an already-lowercased `needle_low`.
+#[inline]
+pub(crate) fn contains_case_insensitive_low(haystack: &str, needle_low: &str) -> bool {
+    if needle_low.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_low.is_ascii() {
+        let hb = haystack.as_bytes();
+        let nb = needle_low.as_bytes();
+        if nb.len() > hb.len() {
+            return false;
+        }
+        let first = nb[0];
+        let limit = hb.len() - nb.len();
+        for i in 0..=limit {
+            if hb[i].to_ascii_lowercase() == first
+                && hb[i + 1..i + nb.len()].eq_ignore_ascii_case(&nb[1..])
+            {
+                return true;
+            }
+        }
+        false
+    } else {
+        haystack.to_lowercase().contains(needle_low)
+    }
+}
+
+/// Checks whether a package is pinned in `favorite_pkgs` with zero heap allocations for ASCII package names.
+#[inline]
+pub(crate) fn is_pkg_fav_cached(pkg_name: &str, favorite_pkgs: &HashSet<String>) -> bool {
+    if favorite_pkgs.is_empty() {
+        return false;
+    }
+    with_ascii_lower(pkg_name, |low| favorite_pkgs.contains(low))
+}
+
 /// Checks whether a package has either an active swap record or a cached disk `.bak` entry in `health_bak_set`.
+#[inline]
 pub(crate) fn is_pkg_swapped_cached(
     pkg_name: &str,
     active_swaps: &HashMap<String, ActiveSwapRecord>,
     health_bak_set: &HashSet<String>,
 ) -> bool {
-    let low = pkg_name.to_lowercase();
-    active_swaps.contains_key(&low) || health_bak_set.contains(&low)
+    with_ascii_lower(pkg_name, |low| {
+        active_swaps.contains_key(low) || health_bak_set.contains(low)
+    })
 }
 
 /// Checks whether a package has either an active swap record or a `.upk.bak` backup in `cooked_dir`.
 /// Never decompresses `.upk` files on the UI thread (damaged borders are detected during background health scans).
 pub(crate) fn is_pkg_swapped_in_state(pkg_name: &str, active_swaps: &HashMap<String, ActiveSwapRecord>, cooked_dir: &Path) -> bool {
-    let low = pkg_name.to_lowercase();
-    active_swaps.contains_key(&low) || bak_path_for(&cooked_dir.join(pkg_name)).exists()
+    with_ascii_lower(pkg_name, |low| active_swaps.contains_key(low))
+        || bak_path_for(&cooked_dir.join(pkg_name)).exists()
 }
 
 /// Filters catalog item indices by search query, optional Body hitbox, and optional Swapped-Only state.
@@ -781,8 +841,8 @@ pub(crate) fn filter_cosmetic_indices(
         .enumerate()
         .filter(|(_, it)| {
             let q_ok = query_low.is_empty()
-                || it.product.to_lowercase().contains(query_low)
-                || it.asset_package.to_lowercase().contains(query_low);
+                || contains_case_insensitive_low(&it.product, query_low)
+                || contains_case_insensitive_low(&it.asset_package, query_low);
             let hb_ok = hb_filter.map_or(true, |hb| body_hitbox_for_item(&it.product, &it.asset_package) == hb);
             let sw_ok = !swapped_only || is_pkg_swapped_in_state(&it.asset_package, active_swaps, cooked_dir);
             q_ok && hb_ok && sw_ok
@@ -804,17 +864,16 @@ pub(crate) fn filter_sort_workshop_indices(
         .enumerate()
         .filter(|(_, m)| {
             let dir_ok = !direct_only || m.direct_download;
-            let src_low = m.source.to_lowercase();
             let src_ok = match source_filter {
-                1 => src_low.contains("bakkes"),
-                2 => src_low.contains("lethamyr"),
-                3 => src_low.contains("steam"),
+                1 => contains_case_insensitive_low(&m.source, "bakkes"),
+                2 => contains_case_insensitive_low(&m.source, "lethamyr"),
+                3 => contains_case_insensitive_low(&m.source, "steam"),
                 _ => true,
             };
             let q_ok = query_low.is_empty()
-                || m.name.to_lowercase().contains(query_low)
-                || src_low.contains(query_low)
-                || m.short_desc.to_lowercase().contains(query_low);
+                || contains_case_insensitive_low(&m.name, query_low)
+                || contains_case_insensitive_low(&m.source, query_low)
+                || contains_case_insensitive_low(&m.short_desc, query_low);
             dir_ok && src_ok && q_ok
         })
         .map(|(i, _)| i)
@@ -822,7 +881,7 @@ pub(crate) fn filter_sort_workshop_indices(
 
     match sort_mode {
         1 => idxs.sort_by(|&a, &b| items[b].downloads.cmp(&items[a].downloads).then_with(|| a.cmp(&b))),
-        2 => idxs.sort_by(|&a, &b| items[a].name.to_lowercase().cmp(&items[b].name.to_lowercase())),
+        2 => idxs.sort_by_cached_key(|&a| items[a].name.to_ascii_lowercase()),
         _ => {}
     }
     idxs
@@ -840,7 +899,7 @@ pub(crate) fn sort_cosmetic_indices_with_favorites(
     idxs.sort_by_key(|&i| {
         let is_fav = list
             .get(i)
-            .map_or(false, |it| favorite_pkgs.contains(&it.asset_package.to_lowercase()));
+            .map_or(false, |it| is_pkg_fav_cached(&it.asset_package, favorite_pkgs));
         (!is_fav, i)
     });
 }
@@ -881,7 +940,7 @@ pub(crate) fn save_studio_png_file(filename: &str, img: &RgbaImage, max_dim: u32
     image::DynamicImage::ImageRgba8(scaled)
         .write_to(&mut cursor, ImageFormat::Png)
         .ok()?;
-    fs::write(&path, buf).ok()?;
+    atomic_write_bytes(&path, &buf).ok()?;
     Some(filename.to_string())
 }
 
@@ -971,7 +1030,7 @@ pub(crate) fn preset_folder_key(name: &str) -> String {
 
 pub(crate) fn write_b64_png_to_path(b64: &str, dst: &Path) {
     if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
-        let _ = fs::write(dst, raw);
+        let _ = atomic_write_bytes(dst, &raw);
     }
 }
 
@@ -1204,7 +1263,7 @@ pub(crate) fn list_saved_custom_images(category: &str) -> Vec<(String, PathBuf)>
             }
         }
     }
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     out
 }
 
@@ -1244,7 +1303,7 @@ pub(crate) fn list_saved_custom_decals() -> Vec<(String, PathBuf)> {
             }
         }
     }
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     out
 }
 
@@ -1300,7 +1359,7 @@ pub(crate) fn list_saved_custom_audio() -> Vec<(String, PathBuf)> {
             }
         }
     }
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     out
 }
 
@@ -1316,7 +1375,7 @@ pub(crate) fn list_saved_custom_balls() -> Vec<(String, PathBuf)> {
             }
         }
     }
-    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    out.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     out
 }
 
