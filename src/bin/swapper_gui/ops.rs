@@ -144,9 +144,14 @@ impl RLSwapperGui {
             self.state.favorite_pkgs.insert(key);
             true
         };
-        self.cache_slot_key.2.push('!');
-        self.cache_have_key.2.push('!');
+        // The two pickers can have different filters. Preserve the actual rows, not their ranks.
+        let want = self.cached_want_idxs.get(self.selected_want_idx).copied();
+        let have = self.cached_have_idxs.get(self.selected_have_idx).copied();
+        self.cache_slot_key.0.clear();
+        self.cache_have_key.0.clear();
         self.sync_cosmetic_caches();
+        self.selected_want_idx = want.and_then(|id| self.cached_want_idxs.iter().position(|&i| i == id)).unwrap_or(0);
+        self.selected_have_idx = have.and_then(|id| self.cached_have_idxs.iter().position(|&i| i == id)).unwrap_or(0);
         self.save_state();
         self.status_is_error = false;
         self.status_text = if added {
@@ -169,8 +174,8 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn invalidate_caches(&mut self) {
-        self.cache_slot_key.2.push('!');
-        self.cache_have_key.2.push('!');
+        self.cache_slot_key.0.clear();
+        self.cache_have_key.0.clear();
         self.cache_decal_key = None;
         self.cache_pfp_q = None;
         self.cache_banner_q = None;
@@ -223,14 +228,17 @@ impl RLSwapperGui {
         self.cooked_dir_exists = folder.is_dir();
         self.rl_platform = infer_platform_from_cooked_dir(&folder);
         self.icon_mgr.index_cooked_dir(&folder);
-        let studio_cat: Vec<CatalogItem> = self
-            .items_by_slot
-            .iter()
-            .filter(|(s, _)| s.as_str() == "Avatar Border" || s.as_str() == "Player Banner")
-            .flat_map(|(_, v)| v.iter().cloned())
-            .collect();
-        self.avatar_borders = list_avatar_border_packages_with_catalog(&folder, &studio_cat);
-        self.player_banners = list_player_banner_packages_with_catalog(&folder, &studio_cat);
+        let catalog = catalog::InstalledCatalog::load(&folder);
+        self.items_by_slot = catalog.items_by_slot;
+        self.catalog_report = catalog.catalog_report;
+        self.avatar_borders = catalog.avatar_borders;
+        self.player_banners = catalog.player_banners;
+        self.cached_want_idxs.clear();
+        self.cached_have_idxs.clear();
+        self.selected_want_idx = 0;
+        self.selected_have_idx = 0;
+        self.last_want_pkg.clear();
+        self.second_channel_idx = 0;
         self.loading_targets = list_loading_screen_targets(&folder);
         self.sky_arenas = list_sky_arenas(&folder);
         self.decal_meshes.clear();
@@ -252,6 +260,7 @@ impl RLSwapperGui {
             }
         }
         self.invalidate_caches();
+        self.sync_cosmetic_caches();
         self.sync_studio_from_active(true);
         self.refresh_health_report();
         self.save_state();
@@ -1968,6 +1977,29 @@ impl RLSwapperGui {
             } else {
                 Vec::new()
             };
+
+            // A game update may have removed a package referenced by an older
+            // preset. Check both ends before restoring any of the current swaps.
+            if clean_first {
+                for rec in &pr_cl.item_swaps {
+                    if !matches!(rec.kind.as_str(), "ITEM" | "PAINT" | "AUDIO") {
+                        continue;
+                    }
+                    if rec.kind == "AUDIO" && rec.donor_pkg.is_empty() {
+                        continue;
+                    }
+                    for (role, name) in [("donor", &rec.donor_pkg), ("target", &rec.target_pkg)] {
+                        let file = cdir.join(name);
+                        let restored_first = clean_targets.iter().any(|key| key.eq_ignore_ascii_case(name));
+                        if name.trim().is_empty() || file.parent() != Some(cdir.as_path())
+                            || (!file.is_file() && !(restored_first && !file.exists()))
+                        {
+                            abort(format!("Clean Apply stopped before reset. Missing {role} package '{name}'."), vec![]);
+                            return;
+                        }
+                    }
+                }
+            }
 
             let item_steps = pr_cl
                 .item_swaps

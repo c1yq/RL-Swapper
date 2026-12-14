@@ -5,6 +5,7 @@ use crate::*;
 impl RLSwapperGui {
     // ── 1. Cosmetics View (Clean Dual Pickers + Plain-English Labels) ────────
     pub(crate) fn render_cosmetics_view(&mut self, ui: &mut egui::Ui) {
+        self.catalog_report.render(ui.ctx());
         self.sync_cosmetic_caches();
         let slot = self.current_slot();
         let is_body_slot = slot == "Body";
@@ -181,6 +182,8 @@ impl RLSwapperGui {
                     _ => false,
                 };
                 let can_swap = !self.is_busy
+                    && self.catalog_report.ready
+                    && self.cooked_dir_exists
                     && !self.rl_running
                     && want_item.is_some()
                     && have_item.is_some()
@@ -299,6 +302,12 @@ impl RLSwapperGui {
                     self.switch_cosmetic_slot(ns);
                 }
 
+                if ui.add(pill_button("Packages", TEXT_SECONDARY))
+                    .on_hover_text("Inspect unlisted cosmetics and missing catalog files for this game folder")
+                    .clicked()
+                {
+                    self.catalog_report.open = true;
+                }
                 let mut filters_changed = false;
                 if self.current_slot() == "Body" {
                     ui.add_space(4.0);

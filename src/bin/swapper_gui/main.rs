@@ -106,6 +106,7 @@ pub(crate) use std::thread;
 pub(crate) use std::time::{Duration, Instant};
 
 
+mod catalog;
 mod intro;
 mod modals;
 mod ops;
@@ -127,6 +128,7 @@ pub(crate) struct RLSwapperGui {
 
     // Memory-compact catalog (moved directly into slot buckets; no duplicate full Vec)
     pub(crate) items_by_slot: HashMap<String, Vec<CatalogItem>>,
+    pub(crate) catalog_report: catalog::CatalogReport,
     pub(crate) avatar_borders: Vec<(String, String)>,
     pub(crate) player_banners: Vec<(String, String)>,
     pub(crate) paints: Vec<PaintColorSpec>,
@@ -468,20 +470,9 @@ impl RLSwapperGui {
         }
         let cooked_path = PathBuf::from(&state.cooked_dir);
 
-        let mut all_catalog = load_catalog_items(Some(&cooked_path));
-        let avatar_borders = list_avatar_border_packages_with_catalog(&cooked_path, &all_catalog);
-        let player_banners = list_player_banner_packages_with_catalog(&cooked_path, &all_catalog);
-
-        // Move items into buckets rather than cloning ~8,000 structs
-        let mut items_by_slot: HashMap<String, Vec<CatalogItem>> = HashMap::new();
-        for it in all_catalog.drain(..) {
-            if !it.slot.is_empty() {
-                items_by_slot.entry(it.slot.clone()).or_default().push(it);
-            }
-        }
-        for list in items_by_slot.values_mut() {
-            list.sort_by_cached_key(|a| a.product.to_ascii_lowercase());
-        }
+        let catalog::InstalledCatalog {
+            items_by_slot, avatar_borders, player_banners, catalog_report,
+        } = catalog::InstalledCatalog::load(&cooked_path);
 
         let icon_mgr = Arc::new(IconCacheManager::new());
         icon_mgr.index_cooked_dir(&cooked_path);
@@ -605,6 +596,7 @@ impl RLSwapperGui {
             active_tab: ActiveTab::Cosmetics,
             active_slot_idx: saved_slot_idx,
             items_by_slot,
+            catalog_report,
             avatar_borders,
             player_banners,
             paints: official_paints(),
@@ -3044,6 +3036,7 @@ mod tests {
             active_tab: ActiveTab::Cosmetics,
             active_slot_idx: 1, // Decal (3300+ items)
             items_by_slot,
+            catalog_report: Default::default(),
             avatar_borders: Vec::new(),
             player_banners: Vec::new(),
             paints: official_paints(),
@@ -4037,6 +4030,91 @@ mod tests {
                 }
                 WorkerEvent::WorkerPanicked(e) => panic!("{e}"),
                 _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn missing_preset_item_keeps_current_swap_and_backup_intact() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cooked = test_hub().join("MissingItem/TAGame/CookedPCConsole");
+        fs::create_dir_all(&cooked).unwrap();
+        let live = cooked.join("Coalesced_DEU.bin");
+        fs::write(&live, b"Original package contents").unwrap();
+        let bak = rl_swapper::upk_engine::commit_swapped_bytes(&live, b"active swap").unwrap();
+        let mut app = make_test_gui(&cooked);
+        for (missing, present, role) in [
+            ("OldBody_SF.upk", "NewBody_SF.upk", "donor"),
+            ("OldAudio.bnk", "NewAudio.bnk", "target"),
+        ] {
+            fs::write(cooked.join(present), b"stand-in").unwrap();
+            let (donor, target) = if role == "donor" { (missing, present) } else { (present, missing) };
+            let record = ActiveSwapRecord {
+                kind: if missing.ends_with(".bnk") { "AUDIO" } else { "ITEM" }.into(),
+                donor_pkg: donor.into(),
+                target_pkg: target.into(),
+                ..Default::default()
+            };
+            app.is_busy = false;
+            app.apply_preset(LoadoutPreset {
+                name: "Missing prior season item".into(),
+                item_swaps: vec![record],
+                ..Default::default()
+            }, true);
+            let result = operation_result(&app);
+            assert!(!result.0 && result.1.contains(missing) && result.1.contains(role), "{}", result.1);
+            assert!(result.2.is_empty() && !result.3);
+            assert_eq!(fs::read(&live).unwrap(), b"active swap");
+            assert_eq!(fs::read(&bak).unwrap(), b"Original package contents");
+            assert_eq!(fs::read(vault_backup_path(&live)).unwrap(), b"Original package contents");
+        }
+    }
+
+    #[test]
+    fn favorites_keep_both_selected_items_when_order_changes() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = test_hub().join("Favorites/TAGame/CookedPCConsole");
+        fs::create_dir_all(&dir).unwrap();
+        let mut app = make_test_gui(&dir);
+        app.active_slot_idx = 0;
+        app.want_search = "body_".into();
+        app.sync_cosmetic_caches();
+        app.selected_want_idx = 2;
+        app.selected_have_idx = 1;
+        let selection = |app: &RLSwapperGui| (
+            app.cached_want_idxs[app.selected_want_idx],
+            app.cached_have_idxs[app.selected_have_idx],
+        );
+        let before = selection(&app);
+        let pin = app.items_by_slot["Body"][app.cached_want_idxs[5]].clone();
+        for _ in 0..2 {
+            app.toggle_favorite_pkg(&pin.asset_package, &pin.product);
+            assert_eq!(selection(&app), before);
+        }
+    }
+
+    #[test]
+    fn changing_install_refreshes_both_cosmetic_pickers() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = test_hub().join("CatalogA/TAGame/CookedPCConsole");
+        let b = test_hub().join("CatalogB/TAGame/CookedPCConsole");
+        for (dir, name) in [(&a, "BODY_OCTANE_SF.upk"), (&b, "body_grain_SF.upk")] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        let mut app = make_test_gui(&a);
+        app.switch_cosmetic_slot(0);
+        app.have_search = "fennec".into();
+        for (dir, product) in [(&a, "Octane"), (&b, "Fennec"), (&a, "Octane")] {
+            app.apply_cooked_dir(dir.clone());
+            assert_eq!(app.items_by_slot["Body"].len(), 1);
+            assert_eq!(app.items_by_slot["Body"][0].product, product);
+            assert_eq!(app.cached_want_idxs, [0]);
+            assert_eq!(app.have_search, "fennec");
+            if product == "Fennec" {
+                assert_eq!(app.cached_have_idxs, [0]);
+            } else {
+                assert!(app.cached_have_idxs.is_empty());
             }
         }
     }
