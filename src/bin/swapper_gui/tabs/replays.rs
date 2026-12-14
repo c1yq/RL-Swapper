@@ -14,30 +14,40 @@ impl RLSwapperGui {
         }
     }
 
-    pub(crate) fn sync_replay_selection(&mut self) -> Vec<usize> {
+    pub(crate) fn sync_replay_selection(&mut self) -> &[usize] {
         let was_dirty = std::mem::take(&mut self.replays_refreshed);
-        let q = self.replays_search.trim().to_lowercase();
-        let filtered_idxs: Vec<usize> = self
-            .replays_cache
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                q.is_empty()
+        let trimmed = self.replays_search.trim();
+        let need_rebuild = was_dirty
+            || self.replays_filter_key.0 != trimmed
+            || self.replays_filter_key.1 != self.replays_cache.len()
+            || self.replays_filter_key.2 != self.replays_rev;
+        if need_rebuild {
+            let q = trimmed.to_lowercase();
+            self.replays_cached_idxs.clear();
+            for (i, r) in self.replays_cache.iter().enumerate() {
+                if q.is_empty()
                     || contains_case_insensitive_low(&r.replay_name, &q)
                     || contains_case_insensitive_low(&r.friendly_map, &q)
                     || contains_case_insensitive_low(&r.player_name, &q)
                     || contains_case_insensitive_low(&r.date_str, &q)
                     || contains_case_insensitive_low(&r.filename, &q)
-            })
-            .map(|(i, _)| i)
-            .collect();
+                {
+                    self.replays_cached_idxs.push(i);
+                }
+            }
+            self.replays_filter_key = (trimmed.to_string(), self.replays_cache.len(), self.replays_rev);
+        }
 
         // A row number may refer to a different match after a search or refresh.
         if let Some(path) = self.replays_rename_path.as_ref() {
-            if filtered_idxs.get(self.replays_selected_idx)
+            if self
+                .replays_cached_idxs
+                .get(self.replays_selected_idx)
                 .is_none_or(|&idx| self.replays_cache[idx].path != *path)
             {
-                self.replays_selected_idx = filtered_idxs.iter()
+                self.replays_selected_idx = self
+                    .replays_cached_idxs
+                    .iter()
                     .position(|&idx| self.replays_cache[idx].path == *path)
                     .unwrap_or(0);
             }
@@ -45,10 +55,10 @@ impl RLSwapperGui {
         if was_dirty {
             self.replays_rename_path = None;
         }
-        if self.replays_selected_idx >= filtered_idxs.len() {
-            self.replays_selected_idx = filtered_idxs.len().saturating_sub(1);
+        if self.replays_selected_idx >= self.replays_cached_idxs.len() {
+            self.replays_selected_idx = self.replays_cached_idxs.len().saturating_sub(1);
         }
-        filtered_idxs
+        &self.replays_cached_idxs
     }
 
     pub(crate) fn render_replays_tab(&mut self, ui: &mut egui::Ui) {
@@ -58,8 +68,9 @@ impl RLSwapperGui {
             return;
         }
 
-        let filtered_idxs = self.sync_replay_selection();
-        let selected = filtered_idxs
+        self.sync_replay_selection();
+        let selected = self
+            .replays_cached_idxs
             .get(self.replays_selected_idx)
             .and_then(|&ri| self.replays_cache.get(ri))
             .cloned();
@@ -128,7 +139,7 @@ impl RLSwapperGui {
                     }
                     ui.add_space(6.0);
                     list_frame().show(ui, |lui| {
-                        if filtered_idxs.is_empty() {
+                        if self.replays_cached_idxs.is_empty() {
                             lui.set_min_size(Vec2::new(lui.available_width(), list_h));
                             paint_empty_preview(
                                 lui,
@@ -141,9 +152,9 @@ impl RLSwapperGui {
                                 .id_salt("replays_list_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(list_h)
-                                .show_rows(lui, 58.0, filtered_idxs.len(), |sui, range| {
+                                .show_rows(lui, 58.0, self.replays_cached_idxs.len(), |sui, range| {
                                     for pos in range {
-                                        let Some(&ri) = filtered_idxs.get(pos) else {
+                                        let Some(&ri) = self.replays_cached_idxs.get(pos) else {
                                             continue;
                                         };
                                         let Some(r) = self.replays_cache.get(ri) else {

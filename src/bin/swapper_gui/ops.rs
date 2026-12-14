@@ -1047,13 +1047,14 @@ impl RLSwapperGui {
             let comp_p = Path::new(&self.cooked_dir).join(comp);
             let comp_bak = package_needs_restore(&comp_p);
             if self.is_pkg_swapped(comp) || comp_bak {
-                if restore_single_package(&comp_p) || !comp_bak {
+                if restore_or_verify(&comp_p) {
                     let clow = comp.to_lowercase();
                     self.health_bak_set.remove(&clow);
                     if let Some(ref mut rep) = self.health_report {
                         rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case(comp));
                     }
                     self.state.active_swaps.remove(&clow);
+                    self.state.forget_revision(&clow);
                     self.state.swap_history.retain(|x| x != &clow);
                     self.mark_package_restored_side_effects(comp);
                 } else {
@@ -1325,6 +1326,9 @@ impl RLSwapperGui {
                             if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
                                 self.gfx_ini_dark_now = cfg.dark_lighting;
                                 self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                if let Some(pid) = infer_graphics_preset_id(&cfg) {
+                                    self.gfx_selected_preset = pid;
+                                }
                                 self.gfx_cfg = cfg;
                                 self.gfx_ini_readonly_now = ro;
                                 self.gfx_has_backup = bak;
@@ -1364,12 +1368,15 @@ impl RLSwapperGui {
                         let keep: Vec<_> = stack.iter().map(|r| r.digest.as_str()).collect();
                         rl_swapper::upk_engine::retain_swap_revisions(&target_p, &keep);
                     }
+                    self.color_profile_cache.remove(&last_key);
                     self.state.active_swaps.insert(last_key.clone(), prior.record);
                     self.state.current_hashes.insert(last_key.clone(), prior.digest);
                     let pos = prior.history_index.min(self.state.swap_history.len());
                     self.state.swap_history.insert(pos, last_key);
                     self.state.active_studio.restore_target(&rec.target_pkg, &rec.kind, prior.studio);
                     self.sync_studio_from_active(true);
+                    clear_rl_texture_cache();
+                    append_swap_history_log(&format!("UNDO REVISION {} ({})", rec.target_desc, rec.target_pkg));
                     self.bump_swaps_revision();
                     self.save_state();
                     self.refresh_health_report();
@@ -1384,6 +1391,7 @@ impl RLSwapperGui {
                     self.status_text = format!("Failed restoring {} — make sure Rocket League is closed", rec.target_desc);
                     return;
                 }
+                self.color_profile_cache.remove(&last_key);
                 self.health_bak_set.remove(&last_key);
                 if let Some(ref mut rep) = self.health_report {
                     rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case(&rec.target_pkg));
@@ -1395,13 +1403,14 @@ impl RLSwapperGui {
                     let comp_p = Path::new(&self.cooked_dir).join(comp);
                     let comp_bak = package_needs_restore(&comp_p);
                     if self.is_pkg_swapped(comp) || comp_bak {
-                        if restore_single_package(&comp_p) || !comp_bak {
+                        if restore_or_verify(&comp_p) {
                             let clow = comp.to_lowercase();
                             self.health_bak_set.remove(&clow);
                             if let Some(ref mut rep) = self.health_report {
                                 rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case(comp));
                             }
                             self.state.active_swaps.remove(&clow);
+                            self.state.forget_revision(&clow);
                             self.state.swap_history.retain(|x| x != &clow);
                             self.mark_package_restored_side_effects(comp);
                         }

@@ -16,6 +16,8 @@ pub(crate) struct CatalogReport {
     missing: Vec<(String, String)>,
     show_missing: bool,
     search: String,
+    cache_key: Option<(bool, String)>,
+    cached_idxs: Vec<usize>,
 }
 
 fn slot_for_file(name: &str, disk: &HashMap<String, String>) -> Option<&'static str> {
@@ -116,56 +118,155 @@ impl InstalledCatalog {
 }
 
 impl CatalogReport {
-    pub fn render(&mut self, ctx: &egui::Context) {
+    pub fn render(&mut self, ctx: &egui::Context) -> Option<usize> {
         if !self.open {
-            return;
+            return None;
         }
+        let mut copied_count = None;
+        let mut open = self.open;
         egui::Window::new("Cosmetic packages")
-            .open(&mut self.open)
+            .open(&mut open)
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .fade_out(false)
             .collapsible(false)
-            .default_width(570.0)
+            .default_width(580.0)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_ACTIVE))
+                    .rounding(Rounding::ZERO)
+                    .shadow(egui::Shadow::NONE)
+                    .inner_margin(egui::Margin::same(12.0)),
+            )
             .show(ctx, |ui| {
                 if !self.ready {
-                    ui.label("Choose a readable CookedPCConsole folder with DIR to see installed packages.");
+                    ui.label(
+                        RichText::new("Choose a readable CookedPCConsole folder with DIR to see installed packages.")
+                            .font(FontId::monospace(10.5))
+                            .color(TEXT_MUTED),
+                    );
                     return;
                 }
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.show_missing, false, format!("Unlisted ({})", self.unlisted.len()));
-                    ui.selectable_value(&mut self.show_missing, true, format!("Missing ({})", self.missing.len()));
-                });
-                let rows = if self.show_missing {
-                    ui.label("These catalog packages are absent from this install and hidden in the pickers.");
-                    &self.missing
-                } else {
-                    ui.label("These installed filenames suggest cosmetics. Their item mappings are unverified, so this list is read-only.");
-                    &self.unlisted
-                };
-                ui.add_space(6.0);
-                search_line(ui, &mut self.search, "Search by slot or package name...");
-                let query = self.search.trim().to_ascii_lowercase();
-                let matches: Vec<_> = rows.iter().filter(|(slot, name)| {
-                    contains_case_insensitive_low(slot, &query) || contains_case_insensitive_low(name, &query)
-                }).collect();
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} of {} packages", matches.len(), rows.len()));
-                    if ui.add_enabled(!matches.is_empty(), pill_button("Copy list", MINT)).clicked() {
-                        let text = matches.iter().map(|(slot, name)| format!("{slot}\t{name}")).collect::<Vec<_>>().join("\n");
-                        ui.ctx().copy_text(text);
+                    let unl_lbl = format!("Unlisted ({})", self.unlisted.len());
+                    if ui
+                        .add(pill_button(
+                            &unl_lbl,
+                            if !self.show_missing { MINT } else { TEXT_SECONDARY },
+                        ))
+                        .clicked()
+                    {
+                        self.show_missing = false;
+                    }
+                    let mis_lbl = format!("Missing ({})", self.missing.len());
+                    if ui
+                        .add(pill_button(
+                            &mis_lbl,
+                            if self.show_missing { LEMON } else { TEXT_SECONDARY },
+                        ))
+                        .clicked()
+                    {
+                        self.show_missing = true;
                     }
                 });
-                egui::ScrollArea::both().id_salt(("package_rows", self.show_missing, &query))
-                    .max_height(310.0)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 18.0, matches.len(), |ui, range| {
-                        for i in range {
-                            let (slot, name) = matches[i];
-                            ui.horizontal(|ui| {
-                                ui.add_sized([118.0, 18.0], egui::Label::new(RichText::new(slot).color(TEXT_SECONDARY)));
-                                ui.monospace(name);
-                            });
+                ui.add_space(4.0);
+                let desc = if self.show_missing {
+                    "These catalog packages are absent from this install and hidden in the pickers (Esc closes)."
+                } else {
+                    "These installed filenames suggest cosmetics. Their item mappings are unverified, so this list is read-only (Esc closes)."
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(desc)
+                            .font(FontId::monospace(10.0))
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                search_line(ui, &mut self.search, "Search by slot or package name...");
+
+                let rows = if self.show_missing {
+                    &self.missing
+                } else {
+                    &self.unlisted
+                };
+                let trimmed = self.search.trim();
+                let need_rebuild = match &self.cache_key {
+                    Some((m, q)) => *m != self.show_missing || q != trimmed,
+                    None => true,
+                };
+                if need_rebuild {
+                    let query_low = trimmed.to_lowercase();
+                    self.cached_idxs.clear();
+                    for (idx, (slot, name)) in rows.iter().enumerate() {
+                        if query_low.is_empty()
+                            || contains_case_insensitive_low(slot, &query_low)
+                            || contains_case_insensitive_low(name, &query_low)
+                        {
+                            self.cached_idxs.push(idx);
+                        }
+                    }
+                    self.cache_key = Some((self.show_missing, trimmed.to_string()));
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} of {} packages", self.cached_idxs.len(), rows.len()))
+                            .font(FontId::monospace(10.2))
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        if rui
+                            .add_enabled(!self.cached_idxs.is_empty(), pill_button("Copy list", MINT))
+                            .clicked()
+                        {
+                            let text = self
+                                .cached_idxs
+                                .iter()
+                                .filter_map(|&idx| rows.get(idx))
+                                .map(|(slot, name)| format!("{slot}\t{name}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            rui.ctx().copy_text(text);
+                            copied_count = Some(self.cached_idxs.len());
                         }
                     });
+                });
+                ui.add_space(4.0);
+                list_frame().show(ui, |lui| {
+                    egui::ScrollArea::both()
+                        .id_salt(("package_rows", self.show_missing, trimmed))
+                        .max_height(310.0)
+                        .auto_shrink([false, false])
+                        .show_rows(lui, 20.0, self.cached_idxs.len(), |sui, range| {
+                            for i in range {
+                                let Some(&row_idx) = self.cached_idxs.get(i) else { continue };
+                                let Some((slot, name)) = rows.get(row_idx) else { continue };
+                                sui.horizontal(|hui| {
+                                    hui.add_sized(
+                                        [124.0, 18.0],
+                                        egui::Label::new(
+                                            RichText::new(slot)
+                                                .font(FontId::monospace(10.2))
+                                                .color(TEXT_SECONDARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                    hui.label(
+                                        RichText::new(name)
+                                            .font(FontId::monospace(10.2))
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                });
+                            }
+                        });
+                });
             });
+        self.open = open;
+        copied_count
     }
 }
 

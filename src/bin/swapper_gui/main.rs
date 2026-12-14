@@ -377,6 +377,9 @@ pub(crate) struct RLSwapperGui {
     pub(crate) replays_dirty: bool,
     pub(crate) replays_loading: bool,
     pub(crate) replays_refreshed: bool,
+    pub(crate) replays_rev: u64,
+    pub(crate) replays_filter_key: (String, usize, u64),
+    pub(crate) replays_cached_idxs: Vec<usize>,
     pub(crate) replays_search: String,
     pub(crate) replays_selected_idx: usize,
     pub(crate) replays_rename_buf: String,
@@ -823,6 +826,9 @@ impl RLSwapperGui {
             replays_dirty: true,
             replays_loading: false,
             replays_refreshed: false,
+            replays_rev: 0,
+            replays_filter_key: (String::new(), usize::MAX, 0),
+            replays_cached_idxs: Vec::new(),
             replays_search: String::new(),
             replays_selected_idx: 0,
             replays_rename_buf: String::new(),
@@ -1537,6 +1543,7 @@ impl eframe::App for RLSwapperGui {
                     self.replays_cache = replays;
                     self.replays_loading = false;
                     self.replays_refreshed = true;
+                    self.replays_rev = self.replays_rev.wrapping_add(1);
                 }
                 WorkerEvent::ReplayBackupDone(result) => {
                     self.is_busy = false;
@@ -1949,6 +1956,8 @@ impl eframe::App for RLSwapperGui {
                     }
                 } else if self.show_reset_modal {
                     self.show_reset_modal = false;
+                } else if self.catalog_report.open {
+                    self.catalog_report.open = false;
                 }
             }
             if !ctx.wants_keyboard_input()
@@ -1956,6 +1965,7 @@ impl eframe::App for RLSwapperGui {
                 && self.audio_trim_modal.is_none()
                 && !self.show_reset_modal
                 && !self.show_update_modal
+                && !self.catalog_report.open
                 && !self.is_busy
                 && !self.rl_restarting
                 && self.peek_next_undo_rec().is_some()
@@ -1967,6 +1977,7 @@ impl eframe::App for RLSwapperGui {
                 && self.audio_trim_modal.is_none()
                 && !self.show_reset_modal
                 && !self.show_update_modal
+                && !self.catalog_report.open
                 && !self.is_busy
             {
                 self.handle_dropped_files(ctx);
@@ -3260,6 +3271,9 @@ mod tests {
             replays_dirty: true,
             replays_loading: false,
             replays_refreshed: false,
+            replays_rev: 0,
+            replays_filter_key: (String::new(), usize::MAX, 0),
+            replays_cached_idxs: Vec::new(),
             replays_search: String::new(),
             replays_selected_idx: 0,
             replays_rename_buf: String::new(),
@@ -4238,9 +4252,11 @@ mod tests {
         }
         app.state = serde_json::from_slice(&fs::read(state_file_path()).unwrap()).unwrap();
         assert_eq!(app.state.revisions[&target.to_lowercase()].len(), 8);
+        app.color_profile_cache.insert(target.to_lowercase(), ItemColorProfile::default());
         for previous in ["ten", "nine", "eight", "seven", "six", "five", "four", "three", original] {
             app.undo_last_swap();
             assert!(!app.status_is_error, "{}", app.status_text);
+            assert!(!app.color_profile_cache.contains_key(&target.to_lowercase()));
             assert_eq!(fs::read_to_string(&live).unwrap(), previous);
             assert_eq!(fs::read_to_string(vault_backup_path(&live)).unwrap(), original);
         }
