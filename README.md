@@ -14,7 +14,7 @@
 ![Discord](https://img.shields.io/badge/discord-c1ya-262626?style=flat-square&labelColor=111111)
 [![License](https://img.shields.io/badge/license-MIT-262626?style=flat-square&labelColor=111111)](LICENSE)
 
-[Features](#what-rl-swapper-can-do) &nbsp;·&nbsp; [Quick Start](#quick-start) &nbsp;·&nbsp; [Local Hub & Presets](#localappdata-hub--presets) &nbsp;·&nbsp; [Building](#building-from-source) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [Credits](#acknowledgments--open-source-credits)
+[Features](#what-rl-swapper-can-do) &nbsp;·&nbsp; [Quick Start](#quick-start) &nbsp;·&nbsp; [FAQ](#faq) &nbsp;·&nbsp; [Local Hub & Presets](#localappdata-hub--presets) &nbsp;·&nbsp; [Building](#building-from-source) &nbsp;·&nbsp; [Contributing](CONTRIBUTING.md) &nbsp;·&nbsp; [Credits](#acknowledgments--open-source-credits)
 
 </div>
 
@@ -47,6 +47,28 @@
 3. Close Rocket League before applying swaps, pick your changes from the sidebar, and click **RESTART RL** when ready.
 
 > **Extra AES Keys:** Need to support newly released Rocket League packages? Drop an optional `keys.txt` (Base64 or 64-char Hex keys, one per line) next to `RL Swapper.exe` or inside `%LOCALAPPDATA%\RL Swapper\Config\` — RL Swapper loads it automatically on startup.
+
+---
+
+## FAQ
+
+**Does RL Swapper work on both Epic Games and Steam?**  
+Yes. RL Swapper automatically detects both **Epic Games** and **Steam** Rocket League installations on Windows 10/11 (or you can pick your `CookedPCConsole` folder manually).
+
+**How is RL Swapper different from memory-injection mods?**  
+RL Swapper is a **100% offline, client-side file swapper** — it never injects DLLs, hooks DirectX, or reads/writes game memory. Changes apply directly to local Unreal Engine 3 `.upk`, `.bnk`, `.bin`, and `.ini` files while Rocket League is closed, with automatic vanilla backups in the **Pristine Vault**.
+
+**Can I swap cars, Alpha Boost (Gold Rush), painted items, or custom decals?**  
+Yes. You can swap any owned cosmetic across 12 slots (including **Octane → Fennec** with clean boost VFX, **Alpha Boost / Gold Rush** visuals and audio, painted & two-tone styles, and custom decals with a built-in 3D car preview). All visual swaps are client-side only — car hitboxes and physics are never altered.
+
+**How do I play Rocket League Workshop maps on Epic Games?**  
+Open the **Workshop** tab in RL Swapper, browse and download any of the **1,000+ community Workshop maps** (plus shared Workshop Textures if needed), click **Load**, and launch **Free Play → Underpass** in Rocket League.
+
+**Can I switch between multiple Epic Games accounts?**  
+Yes. Open **SYSTEM → ACCOUNTS** to save your currently signed-in **Epic Games Launcher v2 (`EGLv2`)** account, add additional accounts, and switch between them in one click. Credentials are stored locally using Windows DPAPI (`CurrentUser`) encryption.
+
+**How do I revert everything back to vanilla Rocket League?**  
+Click **Active Changes → Restore Everything** inside RL Swapper at any time to restore every modified package and `.ini` file from its untouched backup.
 
 ---
 
