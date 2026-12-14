@@ -294,87 +294,56 @@ pub fn sanitize_slug(name: &str) -> String {
     clean.trim_matches('_').to_string()
 }
 
-fn deduplicate_and_collect_workshop_library() -> (usize, Vec<WorkshopMapEntry>) {
-    let root = get_workshop_library_dir();
-    let Ok(entries) = fs::read_dir(&root) else {
-        return (0, Vec::new());
-    };
-    let mut by_key: std::collections::HashMap<(String, String), Vec<(PathBuf, WorkshopMapEntry, SystemTime)>> =
-        std::collections::HashMap::new();
-
-    for e in entries.flatten() {
-        let dir = e.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let meta_p = dir.join("workshop.json");
-        if !meta_p.is_file() {
-            continue;
-        }
-        let Ok(txt) = fs::read_to_string(&meta_p) else {
-            continue;
-        };
-        let Ok(m) = serde_json::from_str::<WorkshopMapEntry>(&txt) else {
-            continue;
-        };
-        let mtime = meta_p
-            .metadata()
-            .and_then(|md| md.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        let slug = sanitize_slug(&m.name);
-        // Never collapse unrelated non-ASCII map names (whose ASCII slug is empty) onto the same dedup key!
-        let dedup_name_key = if slug.is_empty() {
-            m.id.to_lowercase()
-        } else {
-            slug
-        };
-        let key = (dedup_name_key, m.map_file_rel.to_lowercase());
-        by_key.entry(key).or_default().push((dir, m, mtime));
-    }
-
-    let mut removed = 0usize;
-    let mut list = Vec::with_capacity(by_key.len());
-    for ((slug, _), mut group) in by_key {
-        group.sort_by(|a, b| {
-            let a_exact = a.1.id == slug;
-            let b_exact = b.1.id == slug;
-            b_exact.cmp(&a_exact).then_with(|| b.2.cmp(&a.2))
-        });
-        let mut iter = group.into_iter();
-        if let Some((_, kept, _)) = iter.next() {
-            list.push(kept);
-        }
-        for (dup_dir, _, _) in iter {
-            if fs::remove_dir_all(&dup_dir).is_ok() {
-                removed += 1;
+/// Scanning is read-only. Distinct IDs may have the same title and package name.
+pub fn list_library_maps() -> Vec<WorkshopMapEntry> {
+    let mut maps = Vec::new();
+    if let Ok(entries) = fs::read_dir(get_workshop_library_dir()) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') { continue; }
+            let Ok(bytes) = fs::read(entry.path().join("workshop.json")) else { continue };
+            let Ok(map) = serde_json::from_slice::<WorkshopMapEntry>(&bytes) else { continue };
+            if entry.file_name().to_string_lossy().eq_ignore_ascii_case(&map.id) {
+                maps.push(map);
             }
         }
     }
-    list.sort_by_cached_key(|a| a.name.to_ascii_lowercase());
-    (removed, list)
+    maps.sort_by_cached_key(|m| (m.name.to_ascii_lowercase(), m.id.clone()));
+    maps
 }
 
-/// Deduplicates legacy timestamped folders (`<slug>_18651`, `<slug>_20300`) inside `Workshop Maps\`
-/// so each map has a single canonical folder and entry.
+/// Kept for older callers. Automatic removal based on metadata is no longer safe.
 pub fn deduplicate_workshop_library() -> usize {
-    deduplicate_and_collect_workshop_library().0
+    0
 }
 
-pub fn list_library_maps() -> Vec<WorkshopMapEntry> {
-    deduplicate_and_collect_workshop_library().1
-}
-
-/// Finds a library map by exact ID or by matching its canonical slug prefix (for backwards-compatibility with legacy `_timestamp` IDs).
-pub fn find_library_map_by_id_or_slug(id_or_slug: &str) -> Option<WorkshopMapEntry> {
+pub fn find_library_map_by_id_or_slug(id: &str) -> Option<WorkshopMapEntry> {
     let maps = list_library_maps();
-    if let Some(exact) = maps.iter().find(|e| e.id.eq_ignore_ascii_case(id_or_slug)) {
+    if let Some(exact) = maps.iter().find(|m| m.id.eq_ignore_ascii_case(id)) {
         return Some(exact.clone());
     }
-    let q_slug = sanitize_slug(id_or_slug);
-    maps.into_iter().find(|e| {
-        let es = sanitize_slug(&e.name);
-        !es.is_empty() && (es == q_slug || q_slug.starts_with(&format!("{}_", es)) || e.id.starts_with(&format!("{}_", q_slug)))
-    })
+    let slug = sanitize_slug(id);
+    let mut matches = maps.into_iter().filter(|m| {
+        let base = sanitize_slug(&m.name);
+        !base.is_empty() && (base == slug || slug.strip_prefix(&base)
+            .and_then(|tail| tail.strip_prefix('_'))
+            .is_some_and(|s| s.len() >= 5 && s.bytes().all(|c| c.is_ascii_digit())))
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+pub fn validate_workshop_map(path: &Path) -> Result<(), String> {
+    let mut buf = [0u8; 4096];
+    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+    let header = parse_upk_prefix(&buf[..n]).map_err(|e| format!("Invalid Workshop package: {e}"))?;
+    if header.file_version == 0 || header.total_header_size < 64
+        || (header.package_flags & 0x0200_0000 == 0 && header.total_header_size as u64 > size)
+    {
+        return Err("Invalid or truncated Workshop package header".into());
+    }
+    Ok(())
 }
 
 pub fn delete_library_map(entry: &WorkshopMapEntry) -> Result<(), String> {
@@ -430,7 +399,15 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
         }
     };
 
-    let id = base_slug.clone();
+    let mut id = base_slug.clone();
+    if let Ok(txt) = fs::read(lib_root.join(&id).join("workshop.json")) {
+        let same = serde_json::from_slice::<WorkshopMapEntry>(&txt).is_ok_and(|prior|
+            prior.name.eq_ignore_ascii_case(&raw_title) && prior.source_url.as_deref() == source_url);
+        if !same {
+            let hash = crate::upk_engine::sha256_bytes(format!("{raw_title}|{source_url:?}").as_bytes());
+            id = format!("{base_slug}_{}", &hash[..12]);
+        }
+    }
     let dest_dir = lib_root.join(&id);
     let stage_nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -543,6 +520,10 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
         return Err("No .UDK or .UPK map package found inside archive.".into());
     };
 
+    if let Err(e) = validate_workshop_map(&stage_dir.join(&map_rel)) {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(e);
+    }
     let entry = WorkshopMapEntry {
         id: id.clone(),
         name: raw_title,
@@ -580,24 +561,6 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
         let _ = fs::remove_dir_all(&old_backup_dir);
     }
 
-    // Clean up any legacy timestamped duplicate folders for this same map title only after commit succeeded
-    if let Ok(entries) = fs::read_dir(&lib_root) {
-        for e in entries.flatten() {
-            let ep = e.path();
-            if ep == dest_dir {
-                continue;
-            }
-            let meta_p = ep.join("workshop.json");
-            if let Ok(txt) = fs::read_to_string(&meta_p) {
-                if let Ok(existing) = serde_json::from_str::<WorkshopMapEntry>(&txt) {
-                    if sanitize_slug(&existing.name) == base_slug && existing.id != base_slug {
-                        let _ = fs::remove_dir_all(&ep);
-                    }
-                }
-            }
-        }
-    }
-
     Ok(entry)
 }
 
@@ -619,17 +582,9 @@ pub fn load_workshop_map_into_underpass_with_extras(
         return Err(format!("Workshop map file missing: {}", src_map_path.display()));
     }
 
-    let mut hdr_buf = [0u8; 4096];
-    let hdr_n = {
-        let mut f = File::open(&src_map_path).map_err(|e| e.to_string())?;
-        f.read(&mut hdr_buf).map_err(|e| e.to_string())?
-    };
-    if hdr_n < 64 || read_u32_le(&hdr_buf[..hdr_n], 0) != PACKAGE_FILE_TAG {
-        return Err("Invalid UPK/UDK package magic".into());
-    }
-    // IMPORTANT: Do NOT set PKG_COOKED (0x8) on uncooked .udk maps — Epic/Steam RL loads uncooked
-    // .udk files natively when copied unmodified, whereas forcing 0x8 triggers Bad name index crashes.
-    let _ = parse_upk_prefix(&hdr_buf[..hdr_n]).map_err(|e| format!("Corrupt UPK/UDK header: {e}"))?;
+    validate_workshop_map(&src_map_path)?;
+    // Commit the map before installing extras so a failed replacement leaves no orphan textures.
+    commit_swapped_copy(&src_map_path, &target_path)?;
 
     // Copy any non-conflicting bundled extra texture/dependency UPKs shipped in the zip
     let mut newly_copied_extras: Vec<String> = Vec::new();
@@ -652,13 +607,6 @@ pub fn load_workshop_map_into_underpass_with_extras(
 
     let missing_deps = scan_upk_external_dependencies(&src_map_path, cooked_dir);
 
-    commit_swapped_copy(&src_map_path, &target_path).map_err(|e| {
-        if crate::upk_engine::is_rocket_league_running() {
-            "Labs_Underpass_P.upk is currently in use — return to the Rocket League Main Menu and try again.".into()
-        } else {
-            e
-        }
-    })?;
     clear_rl_texture_cache();
 
     let extra_note = if copied_extras > 0 {
@@ -1663,7 +1611,11 @@ mod tests {
             zw.start_file("BigTextures.upk", opts).unwrap();
             zw.write_all(&vec![0xAAu8; 4096]).unwrap();
             zw.start_file("SmallRingsMap.udk", opts).unwrap();
-            zw.write_all(&vec![0xBBu8; 512]).unwrap();
+            let mut map = [0u8; 512];
+            map[..4].copy_from_slice(&PACKAGE_FILE_TAG.to_le_bytes());
+            map[4..6].copy_from_slice(&868u16.to_le_bytes());
+            map[8..12].copy_from_slice(&120u32.to_le_bytes());
+            zw.write_all(&map).unwrap();
             zw.finish().unwrap();
         }
         let entry = import_workshop_file_or_zip(&zip_path, None, None).unwrap();
@@ -1687,6 +1639,8 @@ mod tests {
 
         let valid_upk = tmp.join("Rings_Map.udk");
         let mut valid_bytes = vec![0u8; 128];
+        valid_bytes[4..6].copy_from_slice(&868u16.to_le_bytes());
+        valid_bytes[8..12].copy_from_slice(&120u32.to_le_bytes());
         valid_bytes[0..4].copy_from_slice(&PACKAGE_FILE_TAG.to_le_bytes());
         fs::write(&valid_upk, &valid_bytes).unwrap();
         let entry = import_workshop_file_or_zip(&valid_upk, Some("My Rings"), None).unwrap();
@@ -1697,6 +1651,23 @@ mod tests {
         let bad_upk = tmp.join("Corrupt.udk");
         fs::write(&bad_upk, vec![0xDEu8; 128]).unwrap();
         assert!(import_workshop_file_or_zip(&bad_upk, Some("My Rings"), None).is_err());
+
+        let bad_zip = tmp.join("Broken.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&bad_zip).unwrap());
+        zip.start_file("Map.udk", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, b"bad").unwrap();
+        zip.finish().unwrap();
+        assert!(import_workshop_file_or_zip(&bad_zip, Some("My Rings"), None).is_err());
+        assert_eq!(fs::read(&installed_map).unwrap(), valid_bytes);
+
+        let other = get_workshop_library_dir().join("my_rings_12345");
+        fs::create_dir_all(&other).unwrap();
+        let mut legacy = entry.clone();
+        legacy.id = "my_rings_12345".into();
+        fs::write(other.join("workshop.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        fs::write(other.join(&entry.map_file_rel), b"another version").unwrap();
+        assert!(list_library_maps().iter().any(|m| m.id == legacy.id));
+        assert!(other.join(&entry.map_file_rel).is_file());
 
         // Original valid map MUST still exist untouched
         assert!(installed_map.is_file(), "failed re-import must not delete existing valid map");

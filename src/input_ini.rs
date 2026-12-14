@@ -143,34 +143,35 @@ const STANDARD_TRIGGER_PAIRS: [(&str, &str); 6] = [
     ("IPT_XBOX_ONE", "XboxTypeS_RightTriggerAxis"),
 ];
 
-fn parse_trigger_deadzone_line(line: &str) -> Option<f32> {
-    let low = line.to_ascii_lowercase();
-    if !low.starts_with("gamepaddeadzones=") || !low.contains("triggeraxis") || !low.contains("deadzone=") {
+fn trigger_value(line: &str) -> Option<std::ops::Range<usize>> {
+    let (key, rhs) = line.split_once('=')?;
+    if !key.trim().eq_ignore_ascii_case("GamepadDeadzones") || !rhs.to_ascii_lowercase().contains("triggeraxis") {
         return None;
     }
-    let idx = low.rfind("deadzone=")? + "deadzone=".len();
-    let tail: String = line[idx..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-        .collect();
-    tail.parse::<f32>().ok()
+    let start = line.len() - rhs.len();
+    let mut offset = start;
+    for part in rhs.split([',', '(', ')']) {
+        if let Some((field, value)) = part.split_once('=') {
+            if field.trim().eq_ignore_ascii_case("DeadZone") {
+                let v = value.trim();
+                if !v.parse::<f32>().ok()?.is_finite() { return None; }
+                let index = offset + part.len() - value.trim_start().len();
+                return Some(index..index + v.len());
+            }
+        }
+        offset += part.len() + 1;
+    }
+    None
+}
+
+fn parse_trigger_deadzone_line(line: &str) -> Option<f32> {
+    line[trigger_value(line)?].parse().ok()
 }
 
 fn patch_trigger_deadzone_line(line: &str, new_dz: f32) -> Option<String> {
-    let low = line.to_ascii_lowercase();
-    if !low.starts_with("gamepaddeadzones=") || !low.contains("triggeraxis") {
-        return None;
-    }
-    let idx = low.rfind("deadzone=")? + "deadzone=".len();
-    let val_len = line[idx..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-        .count();
-    let val_s = fmt_f32_clean(new_dz.clamp(0.0, 0.45));
-    let mut out = String::with_capacity(line.len() + 8);
-    out.push_str(&line[..idx]);
-    out.push_str(&val_s);
-    out.push_str(&line[idx + val_len..]);
+    let range = trigger_value(line)?;
+    let mut out = line.to_owned();
+    out.replace_range(range, &fmt_f32_clean(new_dz.clamp(0.0, 0.45)));
     Some(out)
 }
 
@@ -323,7 +324,7 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
         }
 
         if in_player_input && !t.starts_with(';') && !t.starts_with('#') {
-            if let Some(patched_trig) = patch_trigger_deadzone_line(t, cfg.trigger_deadzone) {
+            if let Some(patched_trig) = patch_trigger_deadzone_line(raw_line, cfg.trigger_deadzone) {
                 out_lines.push(patched_trig);
                 wrote_ta[3] = true;
                 continue;
@@ -515,6 +516,18 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaced_trigger_value_is_replaced_once() {
+        let cfg = InputIniSettings { trigger_deadzone: 0.2, ..Default::default() };
+        for space in ["", " ", "  ", "\t"] {
+            let txt = format!("[TAGame.PlayerInput_TA]\n  GamepadDeadzones=(Key=XboxTypeS_LeftTriggerAxis, DeadZone{space}={space}0.1 )\n");
+            let out = patch_input_ini_text(&txt, &cfg);
+            assert!(out.contains(&format!("DeadZone{space}={space}0.2 )")));
+            assert_eq!(parse_input_ini_text(&out).trigger_deadzone, 0.2);
+            assert_eq!(patch_input_ini_text(&out, &cfg), out);
+        }
+    }
 
     #[test]
     fn patch_preserves_bindings_and_updates_true_engine_options() {

@@ -1641,6 +1641,7 @@ pub struct CookedHealthReport {
     pub contaminated_backups: Vec<(String, String)>,
     pub stale_vanilla_baks: Vec<String>,
     pub cache_file_count: usize,
+    pub cache_bytes: u64,
     pub underpass_swapped: bool,
     pub bak_filenames: Vec<String>,
 }
@@ -1667,6 +1668,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         contaminated_backups: Vec::new(),
         stale_vanilla_baks: Vec::new(),
         cache_file_count: 0,
+        cache_bytes: 0,
         underpass_swapped: false,
         bak_filenames: Vec::new(),
     };
@@ -1762,7 +1764,14 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
 
     if let Some(cache_dir) = rl_tagame_cache_dir() {
         if let Ok(entries) = fs::read_dir(&cache_dir) {
-            rep.cache_file_count = entries.flatten().filter(|e| e.path().is_file()).count();
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        rep.cache_file_count += 1;
+                        rep.cache_bytes = rep.cache_bytes.saturating_add(meta.len());
+                    }
+                }
+            }
         }
     }
     rep.bak_filenames.sort();
@@ -1858,6 +1867,7 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
     // 4. Repair orphaned/damaged AvatarBorder_*_SF.upk files (clean Pristine Vault first, then cutout repair)
     for nm in &rep.damaged_avatar_borders {
         let live_p = cooked_dir.join(nm);
+        if check_live_identity(&live_p).is_err() { continue; }
         let vpath = vault_backup_path(&live_p);
         if vpath.is_file()
             && detect_file_contamination(&vpath, Some(&live_p)).is_none()
@@ -2451,7 +2461,7 @@ mod health_tests {
         fs::create_dir_all(&cooked).unwrap();
 
         let target = cooked.join("Beach_P.upk");
-        fs::write(&target, b"VANILLA_BEACH_P_BYTES").unwrap();
+        fs::write(&target, b"\xc1\x83\x2a\x9eVANILLA_BEACH_P_BYTES___________").unwrap();
         assert!(!package_needs_restore(&target));
 
         commit_swapped_bytes(&target, b"MODDED_BEACH_P_BYTES").unwrap();

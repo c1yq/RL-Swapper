@@ -74,14 +74,14 @@ pub(crate) use rl_swapper::templates::{
 };
 pub(crate) use rl_swapper::upk_engine::{
     append_swap_history_log, atomic_write_bytes, bak_path_for, body_hitbox_for_item,
-    clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label,
+    try_clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label,
     discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_config_dir,
     get_custom_items_dir,
     get_manifest_record, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
     load_catalog_items, official_paints, package_needs_restore, remove_file_checked,
     repair_cooked_health_detailed, restart_rocket_league,
-    restore_single_package, sha256_file_meta, swap_item_packages_with_options,
+    restore_single_package, restore_or_verify, sha256_file_meta, swap_item_packages_with_options,
     swap_item_packages_with_paint_options, vault_backup_path, vault_dir_for_cooked, CarHitbox,
     CatalogItem, CookedHealthReport, ItemColorProfile, MultiTonePaintOptions,
     PaintChannelOverride, PaintColorSpec, RlPlatform,
@@ -373,6 +373,8 @@ pub(crate) struct RLSwapperGui {
     // Replay Browser & Exporter
     pub(crate) replays_cache: Vec<ReplaySummary>,
     pub(crate) replays_dirty: bool,
+    pub(crate) replays_loading: bool,
+    pub(crate) replays_refreshed: bool,
     pub(crate) replays_search: String,
     pub(crate) replays_selected_idx: usize,
     pub(crate) replays_rename_buf: String,
@@ -462,7 +464,7 @@ impl RLSwapperGui {
             .unwrap_or_default();
 
         if state.cooked_dir.is_empty() || !Path::new(&state.cooked_dir).is_dir() {
-            state.cooked_dir = detect_default_cooked_dir();
+            state.select_install(detect_default_cooked_dir());
         }
         let cooked_path = PathBuf::from(&state.cooked_dir);
 
@@ -827,6 +829,8 @@ impl RLSwapperGui {
             saved_skies_at: None,
             replays_cache: Vec::new(),
             replays_dirty: true,
+            replays_loading: false,
+            replays_refreshed: false,
             replays_search: String::new(),
             replays_selected_idx: 0,
             replays_rename_buf: String::new(),
@@ -1278,6 +1282,7 @@ impl eframe::App for RLSwapperGui {
                     }
                     match res {
                         Ok((pcm, wav, dur)) => {
+                            self.saved_custom_audio_at = None;
                             self.audio_custom_path = Some(path);
                             self.audio_custom_label = name.clone();
                             self.audio_custom_pcm = Some(pcm);
@@ -1395,16 +1400,10 @@ impl eframe::App for RLSwapperGui {
                     match res {
                         Ok((copied, _skipped, cached_total, newly_copied_files)) => {
                             self.workshop_cached_tex_count = cached_total;
-                            let mut tracked_any = false;
                             for f in newly_copied_files {
-                                if !self.state.installed_workshop_extras.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
-                                    self.state.installed_workshop_extras.push(f);
-                                    tracked_any = true;
-                                }
+                                self.state.track_extra(&self.cooked_dir, f);
                             }
-                            if tracked_any {
-                                self.save_state();
-                            }
+                            self.save_state();
                             if let Some(sel) = self.workshop_library.get(self.workshop_selected_idx) {
                                 self.workshop_missing_deps = scan_upk_external_dependencies(
                                     &get_workshop_library_dir().join(&sel.id).join(&sel.map_file_rel),
@@ -1433,16 +1432,16 @@ impl eframe::App for RLSwapperGui {
                     self.status_is_error = !success;
                     self.status_text = message;
                     self.workshop_missing_deps = missing_deps;
+                    let prior_studio = self.state.active_studio.clone();
                     if success {
                         self.state.active_studio.workshop_map_id = workshop_map_id;
                         for ex in installed_extras {
-                            if !self.state.installed_workshop_extras.iter().any(|x| x.eq_ignore_ascii_case(&ex)) {
-                                self.state.installed_workshop_extras.push(ex);
-                            }
+                            self.state.track_extra(&self.cooked_dir, ex);
                         }
                     }
                     if let Some(r) = rec {
-                        self.record_swap(r);
+                        self.record_swap_in_batch(r, &prior_studio);
+                        self.save_state();
                     }
                     self.refresh_health_report();
                 }
@@ -1542,6 +1541,11 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
+                WorkerEvent::ReplayListReady(replays) => {
+                    self.replays_cache = replays;
+                    self.replays_loading = false;
+                    self.replays_refreshed = true;
+                }
                 WorkerEvent::ReplayBackupDone(result) => {
                     self.is_busy = false;
                     self.status_is_error = result.is_err();
@@ -1551,6 +1555,7 @@ impl eframe::App for RLSwapperGui {
                     };
                 }
                 WorkerEvent::WorkerPanicked(msg) => {
+                    self.replays_loading = false;
                     self.is_busy = false;
                     self.op_progress = None;
                     self.rl_restarting = false;
@@ -1607,9 +1612,11 @@ impl eframe::App for RLSwapperGui {
                         if self.state.active_swaps.remove(&key).is_some() {
                             self.state.swap_history.retain(|x| x != &key);
                         }
+                        self.state.forget_revision(&key);
                         self.mark_package_restored_side_effects(&pkg);
                         changed = true;
                     }
+                    let prior_studio = self.state.active_studio.clone();
                     for rec in swapped_pkgs {
                         let tk = rec.target_pkg.to_lowercase();
                         self.color_profile_cache.remove(&tk);
@@ -1661,7 +1668,7 @@ impl eframe::App for RLSwapperGui {
                         if success && rec.kind == "TEXT" {
                             self.coalesced_dirty = false;
                         }
-                        self.record_swap(rec);
+                        self.record_swap_in_batch(rec, &prior_studio);
                         changed = true;
                     }
                     if let Some(sd) = studio_delta {
@@ -1811,13 +1818,12 @@ impl eframe::App for RLSwapperGui {
                         }
                         if sd.workshop_extras_cleared {
                             self.state.installed_workshop_extras.clear();
+                            self.state.extra_hashes.clear();
                             changed = true;
                         }
                         for ex in sd.workshop_extras_add {
-                            if !self.state.installed_workshop_extras.iter().any(|x| x.eq_ignore_ascii_case(&ex)) {
-                                self.state.installed_workshop_extras.push(ex);
-                                changed = true;
-                            }
+                            self.state.track_extra(&self.cooked_dir, ex);
+                            changed = true;
                         }
                         if let Some(te) = sd.text_edits {
                             if self.coalesced_selected_file.eq_ignore_ascii_case(&te.target_bin) {
@@ -3258,6 +3264,8 @@ mod tests {
             saved_skies_at: None,
             replays_cache: Vec::new(),
             replays_dirty: true,
+            replays_loading: false,
+            replays_refreshed: false,
             replays_search: String::new(),
             replays_selected_idx: 0,
             replays_rename_buf: String::new(),
@@ -3895,12 +3903,12 @@ mod tests {
 
         // File A: swapped & UNTOUCHED -> keep .bak & Pristine Vault!
         let file_a = cooked.join("Park_P.upk");
-        fs::write(&file_a, b"PARK_VANILLA_ORIGINAL").unwrap();
+        fs::write(&file_a, b"\xc1\x83\x2a\x9ePARK_VANILLA_ORIGINAL___________").unwrap();
         rl_swapper::upk_engine::commit_swapped_bytes(&file_a, b"PARK_CUSTOM_SKYBOX").unwrap();
 
         // File B: swapped, then .bak marked read-only & RL overwrites live with new post-patch vanilla!
         let file_b = cooked.join("Body_Octane_SF.upk");
-        fs::write(&file_b, b"OCTANE_OLD_VANILLA").unwrap();
+        fs::write(&file_b, b"\xc1\x83\x2a\x9eOCTANE_OLD_VANILLA______________").unwrap();
         rl_swapper::upk_engine::commit_swapped_bytes(&file_b, b"OCTANE_MODDED_FENNEC").unwrap();
         let bak_b = bak_path_for(&file_b);
         let mut perm_b = fs::metadata(&bak_b).unwrap().permissions();
@@ -3910,15 +3918,15 @@ mod tests {
 
         // File C: swapped, then RL verifies live back to exact original vanilla bytes -> delete .bak, keep vault!
         let file_c = cooked.join("Boost_Standard_SF.upk");
-        fs::write(&file_c, b"BOOST_VANILLA_ORIGINAL").unwrap();
+        fs::write(&file_c, b"\xc1\x83\x2a\x9eBOOST_VANILLA_ORIGINAL__________").unwrap();
         rl_swapper::upk_engine::commit_swapped_bytes(&file_c, b"BOOST_ALPHA_MOD").unwrap();
-        fs::write(&file_c, b"BOOST_VANILLA_ORIGINAL").unwrap();
+        fs::write(&file_c, b"\xc1\x83\x2a\x9eBOOST_VANILLA_ORIGINAL__________").unwrap();
 
         assert!(ops::reconcile_stale_backups_before_reapply(&cooked).is_err());
         assert!(bak_b.is_file() && vault_backup_path(&file_b).is_file());
         assert_eq!(fs::read(&file_b).unwrap(), b"OCTANE_NEW_POST_PATCH_OFFICIAL");
         assert!(bak_path_for(&file_c).is_file());
-        fs::write(&file_b, b"OCTANE_OLD_VANILLA").unwrap();
+        fs::write(&file_b, b"\xc1\x83\x2a\x9eOCTANE_OLD_VANILLA______________").unwrap();
         let (preserved, refreshed) = ops::reconcile_stale_backups_before_reapply(&cooked).unwrap();
         assert_eq!(preserved, 1);
         assert_eq!(refreshed, 2);
@@ -3932,7 +3940,7 @@ mod tests {
 
         // Case D: Live file temporarily missing -> .bak and Vault MUST be preserved
         let file_d = cooked.join("Body_Dominus_SF.upk");
-        fs::write(&file_d, b"DOMINUS_VANILLA").unwrap();
+        fs::write(&file_d, b"\xc1\x83\x2a\x9eDOMINUS_VANILLA_________________").unwrap();
         rl_swapper::upk_engine::commit_swapped_bytes(&file_d, b"DOMINUS_MODDED").unwrap();
         fs::remove_file(&file_d).unwrap();
         let (pres_d, refr_d) = ops::reconcile_stale_backups_before_reapply(&cooked).unwrap();
@@ -4019,5 +4027,141 @@ mod tests {
             swatch_w > 175.0,
             "paint_swatch_row must expand wider than 156px button to fit 'Remove Paint (Unpainted)', got {swatch_w}"
         );
+    }
+
+    fn operation_result(app: &RLSwapperGui) -> (bool, String, Vec<String>, bool) {
+        loop {
+            match app.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                WorkerEvent::OperationDone { success, message, cleared_pkgs, studio_delta, .. } => {
+                    return (success, message, cleared_pkgs, studio_delta.is_some_and(|s| s.clean_reset));
+                }
+                WorkerEvent::WorkerPanicked(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn reset_keeps_other_installations_and_replaced_workshop_textures() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = test_hub().join("A/TAGame/CookedPCConsole");
+        let b = test_hub().join("B/TAGame/CookedPCConsole");
+        for dir in [&a, &b] { fs::create_dir_all(dir).unwrap(); }
+        let name = "PracticeTextures.tfc";
+        fs::write(a.join(name), b"Added by Workshop").unwrap();
+        fs::write(b.join(name), b"Independent version").unwrap();
+        let mut app = make_test_gui(&a);
+        app.state.cooked_dir = app.cooked_dir.clone();
+        app.state.track_extra(&app.cooked_dir, name.into());
+        app.apply_cooked_dir(b.clone());
+        app.reset_all_swaps();
+        assert!(operation_result(&app).0);
+        assert_eq!(fs::read(b.join(name)).unwrap(), b"Independent version");
+        assert!(a.join(name).exists());
+        app.is_busy = false;
+        app.apply_cooked_dir(a.clone());
+        assert_eq!(app.state.installed_workshop_extras, [name]);
+        fs::write(a.join(name), b"Manually replaced").unwrap();
+        app.reset_all_swaps();
+        assert!(!operation_result(&app).0);
+        assert_eq!(fs::read(a.join(name)).unwrap(), b"Manually replaced");
+
+        // Older versions saved names alone. They must not block all future resets.
+        app.is_busy = false;
+        app.state.extra_hashes.clear();
+        app.reset_all_swaps();
+        let result = operation_result(&app);
+        assert!(result.0 && result.1.contains("without checksums"), "{}", result.1);
+        assert_eq!(fs::read(a.join(name)).unwrap(), b"Manually replaced");
+    }
+
+    #[test]
+    fn missing_sources_and_failed_clean_apply_do_not_clear_state() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cooked = test_hub().join("Failures/TAGame/CookedPCConsole");
+        fs::create_dir_all(&cooked).unwrap();
+        let file = cooked.join("Coalesced_INT.bin");
+        fs::write(&file, b"Original local fixture").unwrap();
+        let bak = rl_swapper::upk_engine::commit_swapped_bytes(&file, b"changed").unwrap();
+        let vault = vault_backup_path(&file);
+        let mut app = make_test_gui(&cooked);
+        app.apply_preset(LoadoutPreset {
+            name: "Rings".into(), workshop_map_id: Some("missing_map_1234".into()), ..Default::default()
+        }, true);
+        let result = operation_result(&app);
+        assert!(!result.0 && result.1.contains("missing_map_1234"));
+        assert_eq!(fs::read(&file).unwrap(), b"changed");
+        let extra = "Demo.tfc";
+        fs::write(cooked.join(extra), b"workshop").unwrap();
+        app.state.track_extra(&app.cooked_dir, extra.into());
+        fs::write(cooked.join(extra), b"replaced").unwrap();
+        app.is_busy = false;
+        app.apply_preset(LoadoutPreset { name: "Demo".into(), ..Default::default() }, true);
+        let result = operation_result(&app);
+        assert!(!result.0 && result.1.contains(extra) && result.2.is_empty());
+        assert_eq!(fs::read(&file).unwrap(), b"changed");
+        app.state.installed_workshop_extras.clear();
+        fs::write(&bak, b"corrupt").unwrap();
+        fs::write(&vault, b"corrupt").unwrap();
+        app.is_busy = false;
+        app.apply_preset(LoadoutPreset { name: "Demo".into(), ..Default::default() }, true);
+        let result = operation_result(&app);
+        assert!(!result.0 && result.2.is_empty() && !result.3);
+        fs::remove_file(bak).unwrap();
+        fs::remove_file(vault).unwrap();
+        app.is_busy = false;
+        app.record_swap(ActiveSwapRecord {target_pkg: "Coalesced_INT.bin".into(), ..Default::default()});
+        app.reset_all_swaps();
+        let result = operation_result(&app);
+        assert!(!result.0 && result.2.is_empty() && !result.3);
+        assert_eq!(fs::read(&file).unwrap(), b"changed");
+    }
+
+    #[test]
+    fn undo_repeated_swaps_restores_each_revision_before_vanilla() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = test_hub().join("UndoTest/TAGame/CookedPCConsole");
+        fs::create_dir_all(&dir).unwrap();
+        let target = "Coalesced_DEU.bin";
+        let live = dir.join(target);
+        let original = "original untouched file";
+        fs::write(&live, original).unwrap();
+        let mut app = make_test_gui(&dir);
+        for content in ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven"] {
+            rl_swapper::upk_engine::commit_swapped_bytes(&live, content.as_bytes()).unwrap();
+            app.record_swap(ActiveSwapRecord {
+                target_pkg: target.into(), kind: "TEXT".into(), target_desc: content.into(), ..Default::default()
+            });
+        }
+        app.state = serde_json::from_slice(&fs::read(state_file_path()).unwrap()).unwrap();
+        assert_eq!(app.state.revisions[&target.to_lowercase()].len(), 8);
+        for previous in ["ten", "nine", "eight", "seven", "six", "five", "four", "three", original] {
+            app.undo_last_swap();
+            assert!(!app.status_is_error, "{}", app.status_text);
+            assert_eq!(fs::read_to_string(&live).unwrap(), previous);
+            assert_eq!(fs::read_to_string(vault_backup_path(&live)).unwrap(), original);
+        }
+        assert!(app.state.swap_history.is_empty());
+    }
+
+    #[test]
+    fn audio_and_unicode_preset_collisions_preserve_both_versions() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        test_hub();
+        let dir = get_custom_items_dir("Audio");
+        fs::write(dir.join("song.wav"), b"first").unwrap();
+        fs::write(dir.join("song_1.wav"), b"existing").unwrap();
+        let p = store_audio_clip("song", "wav", b"second").unwrap();
+        assert_eq!(store_audio_clip("song", "wav", b"second").unwrap(), p);
+        assert_eq!(fs::read(p).unwrap(), b"second");
+        assert_eq!(fs::read(dir.join("song.wav")).unwrap(), b"first");
+        assert_eq!(fs::read(dir.join("song_1.wav")).unwrap(), b"existing");
+        let names = ["\u{4e09}", "\u{56db}", "abc?", "abc!", "abc"];
+        for name in names {
+            save_preset_to_folder(&LoadoutPreset { name: name.into(), ..Default::default() }).unwrap();
+        }
+        for name in names {
+            assert_eq!(load_preset_from_folder(&preset_folder_for_name(name)).unwrap().name, name);
+        }
     }
 }

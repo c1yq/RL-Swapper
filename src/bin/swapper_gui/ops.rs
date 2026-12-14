@@ -216,7 +216,10 @@ impl RLSwapperGui {
 
     pub(crate) fn apply_cooked_dir(&mut self, folder: PathBuf) {
         self.cooked_dir = folder.to_string_lossy().to_string();
-        self.state.cooked_dir = self.cooked_dir.clone();
+        self.state.select_install(self.cooked_dir.clone());
+        self.health_report = None;
+        self.health_bak_set.clear();
+        self.bump_swaps_revision();
         self.cooked_dir_exists = folder.is_dir();
         self.rl_platform = infer_platform_from_cooked_dir(&folder);
         self.icon_mgr.index_cooked_dir(&folder);
@@ -249,11 +252,67 @@ impl RLSwapperGui {
             }
         }
         self.invalidate_caches();
+        self.sync_studio_from_active(true);
         self.refresh_health_report();
         self.save_state();
         self.status_is_error = !folder.is_dir();
         self.status_text = format!("Game folder: {}", self.cooked_dir);
     }
+}
+
+fn collect_restore_targets(cooked: &Path, mut targets: Vec<String>) -> Result<Vec<String>, String> {
+    for entry in fs::read_dir(cooked).map_err(|e| format!("Cannot read {}: {e}", cooked.display()))? {
+        let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if [".upk.bak", ".bnk.bak", ".bin.bak"].iter().any(|ext| lower.ends_with(ext)) {
+            targets.push(name[..name.len()-4].to_owned());
+        }
+    }
+    if ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file()) {
+        targets.push("TAInput.ini".into());
+    }
+    if ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file()) {
+        targets.push("TASystemSettings.ini".into());
+    }
+    targets.sort_by_cached_key(|s| s.to_ascii_lowercase());
+    targets.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Ok(targets)
+}
+
+/// A filename alone is not evidence that the file belongs to this installation.
+fn verified_workshop_extras(
+    cooked: &Path, names: &[String], hashes: &HashMap<String, String>,
+) -> Result<(Vec<PathBuf>, usize), String> {
+    let mut verified = Vec::new();
+    let mut legacy = 0;
+    for name in names {
+        let path = cooked.join(name);
+        if path.parent() != Some(cooked) { return Err(format!("Invalid Workshop filename: {name}")); }
+        if !path.try_exists().map_err(|e| e.to_string())? { continue; }
+        // Old state files stored names alone. Preserve these files and retire
+        // their tracking entries on success, without claiming their contents.
+        let Some(expected) = hashes.get(&name.to_lowercase()) else {
+            legacy += 1;
+            continue;
+        };
+        if bak_path_for(&path).exists() || vault_backup_path(&path).exists()
+            || *expected != sha256_file_meta(&path)?.0
+        {
+            return Err(format!("Preserved unverified Workshop file {name}"));
+        }
+        verified.push(path);
+    }
+    Ok((verified, legacy))
+}
+
+fn remove_workshop_extras(
+    cooked: &Path, names: &[String], hashes: &HashMap<String, String>,
+) -> Result<String, String> {
+    let (verified, legacy) = verified_workshop_extras(cooked, names, hashes)?;
+    for path in verified { remove_file_checked(&path)?; }
+    Ok(if legacy == 0 { String::new() } else {
+        format!(". Kept {legacy} older Workshop file(s) without checksums")
+    })
 }
 
 /// Only clear redundant backups after the live bytes match the recorded original.
@@ -289,6 +348,10 @@ pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> Result<(u
             continue;
         }
         let rec = get_manifest_record(&live).unwrap_or_default();
+        // A dormant vault copy must not block an unrelated loadout after a game update.
+        if rec.modded_sha256.is_none() && !bak.try_exists().map_err(|e| e.to_string())? {
+            continue;
+        }
         let hash = sha256_file_meta(&live)?.0;
         if rec.pristine_sha256.as_ref() == Some(&hash) {
             if bak.try_exists().map_err(|e| format!("{name}: {e}"))? {
@@ -304,8 +367,8 @@ pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> Result<(u
         }
     }
     for (live, bak) in &redundant {
+        try_clear_manifest_modded(live)?;
         remove_file_checked(bak)?;
-        clear_manifest_modded(live);
     }
     Ok((preserved, redundant.len()))
 }
@@ -949,9 +1012,7 @@ impl RLSwapperGui {
             }
         }
         let target_p = cdir.join(pkg_name);
-        let bak_existed = package_needs_restore(&target_p);
-        let ok = restore_single_package(&target_p);
-        if !ok && bak_existed {
+        if !restore_or_verify(&target_p) {
             self.status_is_error = true;
             self.status_text = if pkg_name.eq_ignore_ascii_case(WORKSHOP_SAFE_SLOT) && is_rocket_league_running() {
                 "Labs_Underpass_P.upk is in use — return to the Rocket League Main Menu (or close RL) and retry".into()
@@ -966,6 +1027,7 @@ impl RLSwapperGui {
             rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case(pkg_name));
         }
         self.state.active_swaps.remove(&low);
+        self.state.forget_revision(&low);
         self.state.swap_history.retain(|x| x != &low);
         self.mark_package_restored_side_effects(pkg_name);
         append_swap_history_log(&format!("RESTORE {} ({})", display_label, pkg_name));
@@ -1124,7 +1186,35 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn record_swap(&mut self, rec: ActiveSwapRecord) {
+        let previous = self.state.active_studio.clone();
+        self.record_swap_in_batch(rec, &previous);
+        self.save_state();
+    }
+
+    pub(crate) fn record_swap_in_batch(&mut self, rec: ActiveSwapRecord, studio: &ActiveStudioState) {
         let k = rec.target_pkg.to_lowercase();
+        let path = Path::new(&self.cooked_dir).join(&rec.target_pkg);
+        if let Some(digest) = get_manifest_record(&path).and_then(|r| r.modded_sha256) {
+            if let (Some(old), Some(before)) = (self.state.active_swaps.get(&k), self.state.current_hashes.get(&k)) {
+                if before != &digest {
+                    let stack = self.state.revisions.entry(k.clone()).or_default();
+                    stack.push(SwapRevision {
+                        record: old.clone(),
+                        digest: before.clone(),
+                        studio: studio.clone(),
+                        history_index: self.state.swap_history.iter().position(|v| v == &k).unwrap_or(0),
+                    });
+                    if stack.len() > 8 {
+                        stack.remove(0);
+                        let keep: Vec<_> = stack.iter().map(|r| r.digest.as_str()).collect();
+                        rl_swapper::upk_engine::retain_swap_revisions(&path, &keep);
+                    }
+                }
+            } else {
+                self.state.revisions.remove(&k);
+            }
+            self.state.current_hashes.insert(k.clone(), digest);
+        }
         let paint_tag = rec
             .paint_name
             .as_deref()
@@ -1138,7 +1228,6 @@ impl RLSwapperGui {
         self.state.swap_history.retain(|x| x != &k);
         self.state.swap_history.push(k);
         self.bump_swaps_revision();
-        self.save_state();
     }
 
     pub(crate) fn peek_next_undo_rec(&self) -> Option<&ActiveSwapRecord> {
@@ -1253,9 +1342,33 @@ impl RLSwapperGui {
                     return;
                 }
                 let target_p = cdir.join(&rec.target_pkg);
-                let bak_existed = package_needs_restore(&target_p);
-                let ok = restore_single_package(&target_p);
-                if !ok && bak_existed {
+                if let Some(prior) = self.state.revisions.get(&last_key).and_then(|v| v.last()).cloned() {
+                    let current = self.state.current_hashes.get(&last_key).map(String::as_str).unwrap_or("");
+                    if let Err(e) = rl_swapper::upk_engine::restore_swap_revision(&target_p, current, &prior.digest) {
+                        self.state.swap_history.push(last_key);
+                        self.status_is_error = true;
+                        self.status_text = e;
+                        return;
+                    }
+                    if let Some(stack) = self.state.revisions.get_mut(&last_key) {
+                        stack.pop();
+                        let keep: Vec<_> = stack.iter().map(|r| r.digest.as_str()).collect();
+                        rl_swapper::upk_engine::retain_swap_revisions(&target_p, &keep);
+                    }
+                    self.state.active_swaps.insert(last_key.clone(), prior.record);
+                    self.state.current_hashes.insert(last_key.clone(), prior.digest);
+                    let pos = prior.history_index.min(self.state.swap_history.len());
+                    self.state.swap_history.insert(pos, last_key);
+                    self.state.active_studio.restore_target(&rec.target_pkg, &rec.kind, prior.studio);
+                    self.sync_studio_from_active(true);
+                    self.bump_swaps_revision();
+                    self.save_state();
+                    self.refresh_health_report();
+                    self.status_is_error = false;
+                    self.status_text = format!("Restored previous swap for {}", rec.target_pkg);
+                    return;
+                }
+                if !restore_or_verify(&target_p) {
                     // Put key back so undo isn't lost on locked file
                     self.state.swap_history.push(last_key);
                     self.status_is_error = true;
@@ -1267,6 +1380,7 @@ impl RLSwapperGui {
                     rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case(&rec.target_pkg));
                 }
                 self.state.active_swaps.remove(&last_key);
+                self.state.forget_revision(&last_key);
                 self.mark_package_restored_side_effects(&rec.target_pkg);
                 if let Some(comp) = sky_lighting_companion_pkg(&rec.target_pkg) {
                     let comp_p = Path::new(&self.cooked_dir).join(comp);
@@ -1315,6 +1429,7 @@ impl RLSwapperGui {
             .map(|r| r.target_pkg.clone())
             .collect();
         let ws_extras = self.state.installed_workshop_extras.clone();
+        let extra_hashes = self.state.extra_hashes.clone();
         self.is_busy = true;
         self.op_progress = None;
         self.status_is_error = false;
@@ -1322,30 +1437,15 @@ impl RLSwapperGui {
         self.spawn_op_with_progress(move |tx, ctx| {
             let mut failed_pkgs: Vec<String> = Vec::new();
             let mut cleared_pkgs: Vec<String> = Vec::new();
-            let mut seen_low: HashSet<String> = HashSet::new();
-
-            // 1. Collect all active targets + any orphaned .bak files on disk without unpacking UPKs
-            let mut candidate_pkgs: Vec<String> = active_pkgs;
-            if let Ok(entries) = fs::read_dir(&cdir) {
-                for entry in entries.flatten() {
-                    let nm = entry.file_name().to_string_lossy().to_string();
-                    let low = nm.to_ascii_lowercase();
-                    if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
-                        candidate_pkgs.push(nm[..nm.len() - 4].to_string());
-                    }
+            let unique_pkgs = match collect_restore_targets(&cdir, active_pkgs) {
+                Ok(targets) => targets,
+                Err(message) => {
+                    let _ = tx.send(WorkerEvent::OperationDone {
+                        success: false, message, swapped_pkgs: vec![], cleared_pkgs, studio_delta: None,
+                    });
+                    return;
                 }
-            }
-            if ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file()) {
-                candidate_pkgs.push("TAInput.ini".into());
-            }
-            if ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file()) {
-                candidate_pkgs.push("TASystemSettings.ini".into());
-            }
-
-            let unique_pkgs: Vec<String> = candidate_pkgs
-                .into_iter()
-                .filter(|pkg| seen_low.insert(pkg.to_ascii_lowercase()))
-                .collect();
+            };
             let total_pkgs = unique_pkgs.len();
             if total_pkgs > 0 {
                 let _ = tx.send(WorkerEvent::OperationProgress {
@@ -1369,7 +1469,7 @@ impl RLSwapperGui {
                 }
                 if pkg.eq_ignore_ascii_case("TAInput.ini") {
                     let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
-                    if !bak_ex || restore_input_ini_backup().is_ok() {
+                    if bak_ex && restore_input_ini_backup().is_ok() {
                         cleared_pkgs.push(pkg);
                     } else {
                         failed_pkgs.push(pkg);
@@ -1378,7 +1478,7 @@ impl RLSwapperGui {
                 }
                 if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
                     let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
-                    if !bak_ex || restore_graphics_ini_backup().is_ok() {
+                    if bak_ex && restore_graphics_ini_backup().is_ok() {
                         cleared_pkgs.push(pkg);
                     } else {
                         failed_pkgs.push(pkg);
@@ -1386,8 +1486,7 @@ impl RLSwapperGui {
                     continue;
                 }
                 let tp = cdir.join(&pkg);
-                let bak_ex = package_needs_restore(&tp);
-                if restore_single_package(&tp) || !bak_ex {
+                if restore_or_verify(&tp) {
                     cleared_pkgs.push(pkg);
                 } else {
                     failed_pkgs.push(pkg);
@@ -1404,16 +1503,8 @@ impl RLSwapperGui {
                 }
             }
 
-            // Clean up tracked Workshop extra texture UPKs/TFCs that RL Swapper added to CookedPCConsole
-            let mut extras_removed_ok = true;
-            for extra in &ws_extras {
-                let ep = cdir.join(extra);
-                if ep.is_file() && !bak_path_for(&ep).exists() && !vault_backup_path(&ep).exists() {
-                    if remove_file_checked(&ep).is_err() {
-                        extras_removed_ok = false;
-                    }
-                }
-            }
+            let note = remove_workshop_extras(&cdir, &ws_extras, &extra_hashes)
+                .unwrap_or_else(|e| { failed_pkgs.push(e); String::new() });
 
             clear_rl_texture_cache();
             let all_ok = failed_pkgs.is_empty();
@@ -1421,10 +1512,10 @@ impl RLSwapperGui {
                 append_swap_history_log("RESET ALL VANILLA");
             }
             let message = if all_ok {
-                "Restored all files to vanilla".into()
+                format!("Restored tracked files to vanilla{note}")
             } else {
                 format!(
-                    "Could not restore {} locked file(s) (e.g. {}) — close Rocket League and retry",
+                    "Reset incomplete ({} errors). Check original files and Backup Health. First failure: {}",
                     failed_pkgs.len(),
                     failed_pkgs[0]
                 )
@@ -1436,7 +1527,7 @@ impl RLSwapperGui {
                 cleared_pkgs,
                 studio_delta: Some(StudioStateDelta {
                     clean_reset: all_ok,
-                    workshop_extras_cleared: all_ok && extras_removed_ok,
+                    workshop_extras_cleared: all_ok,
                     graphics_synced: true,
                     input_synced: true,
                     force_refresh_swaps: true,
@@ -1808,6 +1899,7 @@ impl RLSwapperGui {
         } else {
             pr_raw
         };
+        let extra_hashes = self.state.extra_hashes.clone();
         let ws_extras = if clean_first {
             self.state.installed_workshop_extras.clone()
         } else {
@@ -1841,7 +1933,24 @@ impl RLSwapperGui {
                 }
             };
             let mut actually_cleared = Vec::new();
-            let mut extras_removed_ok = true;
+            let abort = |message: String, cleared_pkgs: Vec<String>| {
+                let _ = tx.send(WorkerEvent::OperationDone {
+                    success: false, message, swapped_pkgs: vec![], cleared_pkgs, studio_delta: None,
+                });
+            };
+            // Resolve dependencies before Clean Apply touches the current loadout.
+            let workshop = if let Some(id) = &pr_cl.workshop_map_id {
+                let Some(entry) = find_library_map_by_id_or_slug(id) else {
+                    abort(format!("Workshop map '{id}' is missing. Import it before applying this preset."), vec![]);
+                    return;
+                };
+                let source = get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel);
+                if let Err(e) = rl_swapper::workshop::validate_workshop_map(&source) {
+                    abort(e, vec![]);
+                    return;
+                }
+                Some(entry)
+            } else { None };
             if refresh_updated_backups {
                 emit_prog(0, 0, "Checking vanilla backups...".into());
                 if let Err(message) = reconcile_stale_backups_before_reapply(&cdir) {
@@ -1852,24 +1961,10 @@ impl RLSwapperGui {
                 }
             }
             let clean_targets: Vec<String> = if clean_first {
-                // Fresh disk scan inside worker (avoids stale cached health_report)
-                let mut set: HashSet<String> = stale_seed.into_iter().collect();
-                if let Ok(entries) = fs::read_dir(&cdir) {
-                    for entry in entries.flatten() {
-                        let nm = entry.file_name().to_string_lossy().to_string();
-                        let low = nm.to_ascii_lowercase();
-                        if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
-                            set.insert(nm[..nm.len() - 4].to_string());
-                        }
-                    }
+                match collect_restore_targets(&cdir, stale_seed) {
+                    Ok(targets) => targets,
+                    Err(message) => { abort(message, vec![]); return; }
                 }
-                if ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file()) {
-                    set.insert("TAInput.ini".into());
-                }
-                if ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file()) {
-                    set.insert("TASystemSettings.ini".into());
-                }
-                set.into_iter().collect()
             } else {
                 Vec::new()
             };
@@ -1905,40 +2000,45 @@ impl RLSwapperGui {
                 + usize::from(pr_cl.workshop_map_id.is_some());
             let mut done_steps = 0usize;
 
+            let mut cleanup_note = String::new();
             if clean_first {
+                if let Err(e) = verified_workshop_extras(&cdir, &ws_extras, &extra_hashes) {
+                    abort(e, vec![]);
+                    return;
+                }
+                for pkg in &clean_targets {
+                    let valid = if pkg.eq_ignore_ascii_case("TAInput.ini") {
+                        ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file())
+                    } else if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
+                        ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file())
+                    } else {
+                        rl_swapper::upk_engine::check_restore_sources(&cdir.join(pkg)).is_ok()
+                    };
+                    if !valid {
+                        abort(format!("Clean Apply stopped before reset: unverifiable backup for {pkg}"), vec![]);
+                        return;
+                    }
+                }
                 for pkg in &clean_targets {
                     emit_prog(done_steps, total_steps, format!("Restoring {}...", pkg));
-                    if pkg.eq_ignore_ascii_case("TAInput.ini") {
-                        // Always restore INI before applying the new preset so old custom keys never leak
-                        let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
-                        if !bak_ex || restore_input_ini_backup().is_ok() {
-                            actually_cleared.push(pkg.clone());
-                        }
-                        done_steps += 1;
-                        continue;
+                    let restored = if pkg.eq_ignore_ascii_case("TAInput.ini") {
+                        restore_input_ini_backup().is_ok()
+                    } else if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
+                        restore_graphics_ini_backup().is_ok()
+                    } else {
+                        restore_or_verify(&cdir.join(pkg))
+                    };
+                    if !restored {
+                        abort(format!("Clean Apply stopped: could not restore {pkg}"), actually_cleared);
+                        return;
                     }
-                    if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
-                        let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
-                        if !bak_ex || restore_graphics_ini_backup().is_ok() {
-                            actually_cleared.push(pkg.clone());
-                        }
-                        done_steps += 1;
-                        continue;
-                    }
-                    let p = cdir.join(pkg);
-                    let bak_ex = package_needs_restore(&p);
-                    if restore_single_package(&p) || !bak_ex {
-                        actually_cleared.push(pkg.clone());
-                    }
+                    actually_cleared.push(pkg.clone());
                     done_steps += 1;
                 }
-                for extra in &ws_extras {
-                    let ep = cdir.join(extra);
-                    if ep.is_file() && !bak_path_for(&ep).exists() && !vault_backup_path(&ep).exists() {
-                        if remove_file_checked(&ep).is_err() {
-                            extras_removed_ok = false;
-                        }
-                    }
+                // Recheck after the restore in case files changed while it ran.
+                match remove_workshop_extras(&cdir, &ws_extras, &extra_hashes) {
+                    Ok(note) => cleanup_note = note,
+                    Err(e) => { abort(e, actually_cleared); return; }
                 }
             }
             let mut applied_recs = Vec::new();
@@ -1946,7 +2046,7 @@ impl RLSwapperGui {
             let mut studio_delta = StudioStateDelta {
                 clean_reset: clean_first,
                 sync_studio_widgets: !refresh_updated_backups,
-                workshop_extras_cleared: clean_first && extras_removed_ok,
+                workshop_extras_cleared: clean_first,
                 ..Default::default()
             };
 
@@ -2410,7 +2510,7 @@ impl RLSwapperGui {
                 done_steps = sky_base + sky_steps;
             }
 
-            for (ci, ca) in pr_cl.custom_audio.iter().enumerate() {
+            for ca in &pr_cl.custom_audio {
                 emit_prog(done_steps, total_steps, format!("Applying Audio '{}'...", ca.target_desc));
                 if ca.muted {
                     let res = if !ca.target_wem_ids.is_empty() {
@@ -2454,29 +2554,17 @@ impl RLSwapperGui {
                         None
                     }
                 } else if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(ca.audio_b64.trim()) {
-                    let lib_dir = get_custom_items_dir("Audio");
                     let ext_raw = ca.ext.trim().trim_start_matches('.').to_ascii_lowercase();
                     let ext = match ext_raw.as_str() {
                         "wav" | "mp3" | "ogg" | "flac" | "wem" => ext_raw.as_str(),
                         _ => "wav",
                     };
-                    let base_nm = format!("{}.{}", sanitize_folder_label(&ca.display_name), ext);
-                    let base_path = lib_dir.join(&base_nm);
-                    let dst_path = if fs::read(&base_path).ok().as_deref() == Some(raw.as_slice()) {
-                        base_path
-                    } else if !base_path.exists() {
-                        base_path
-                    } else {
-                        let numbered = lib_dir.join(format!("{}_{}.{}", sanitize_folder_label(&ca.display_name), ci + 1, ext));
-                        numbered
-                    };
-                    let write_ok = if fs::read(&dst_path).ok().as_deref() == Some(raw.as_slice()) {
-                        true
-                    } else {
-                        fs::write(&dst_path, &raw).is_ok()
-                    };
-                    if write_ok { Some(dst_path) } else { None }
+                    match store_audio_clip(&ca.display_name, ext, &raw) {
+                        Ok(path) => Some(path),
+                        Err(e) => { err_list.push(e); None }
+                    }
                 } else {
+                    err_list.push(format!("Invalid audio data for {}", ca.display_name));
                     None
                 };
                 if let Some(dst_path) = resolved_dst {
@@ -2571,9 +2659,9 @@ impl RLSwapperGui {
                 }
             }
 
-            if let Some(ref wid) = pr_cl.workshop_map_id {
+            if let Some(entry) = workshop {
                 emit_prog(done_steps, total_steps, "Loading Workshop Map...".into());
-                if let Some(entry) = find_library_map_by_id_or_slug(wid) {
+                {
                     match load_workshop_map_into_underpass_with_extras(&cdir, &entry) {
                         Ok((_, _, extras)) => {
                             studio_delta.workshop_extras_add.extend(extras);
@@ -2612,9 +2700,9 @@ impl RLSwapperGui {
                 success: err_list.is_empty(),
                 message: if err_list.is_empty() {
                     if refresh_updated_backups {
-                        format!("Re-applied {} active swap(s) cleanly", applied_cnt)
+                        format!("Re-applied {} active swap(s) cleanly{cleanup_note}", applied_cnt)
                     } else {
-                        format!("Applied '{}'", pr_cl.name)
+                        format!("Applied '{}'{cleanup_note}", pr_cl.name)
                     }
                 } else {
                     err_list.join("; ")

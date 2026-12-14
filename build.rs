@@ -98,16 +98,16 @@ END
                 panic!("windres failed with status {}", status);
             }
             println!("cargo:rustc-link-arg-bin=RL_Swapper={}", obj_path.display());
-        } else if let Err(e) = write_ico_coff_object(&ico_path, &obj_path, &target_arch) {
-            println!("cargo:warning=windres not found and pure-Rust icon embed failed: {}", e);
+        } else if let Err(e) = write_resource_object(&ico_path, &obj_path, &target_arch, &version, &nums) {
+            println!("cargo:warning=windres not found and pure-Rust resource embed failed: {}", e);
         } else {
             println!("cargo:rustc-link-arg-bin=RL_Swapper={}", obj_path.display());
         }
     } else if target_env == "msvc" {
         let Some(rc_exe) = find_msvc_rc(&target_arch) else {
             let obj_path = out_dir.join("app_resource.obj");
-            if let Err(e) = write_ico_coff_object(&ico_path, &obj_path, &target_arch) {
-                println!("cargo:warning=rc.exe not found and pure-Rust icon embed failed: {}", e);
+            if let Err(e) = write_resource_object(&ico_path, &obj_path, &target_arch, &version, &nums) {
+                println!("cargo:warning=rc.exe not found and pure-Rust resource embed failed: {}", e);
             } else {
                 println!("cargo:rustc-link-arg-bin=RL_Swapper={}", obj_path.display());
             }
@@ -195,9 +195,60 @@ fn find_msvc_rc(arch: &str) -> Option<PathBuf> {
     None
 }
 
-/// Pure-Rust Windows COFF `.rsrc` object writer that embeds an `.ico` file
-/// (`RT_ICON` + `RT_GROUP_ICON`) without requiring external `windres` or `rc.exe`.
-fn write_ico_coff_object(ico_path: &Path, out_obj: &Path, arch: &str) -> Result<(), String> {
+/// Match the VERSIONINFO in app_resource.rc when neither Windows resource compiler is available.
+fn version_resource(version: &str, nums: &[u16]) -> Vec<u8> {
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+    fn align(buf: &mut Vec<u8>) {
+        buf.resize((buf.len() + 3) & !3, 0);
+    }
+    // Text lengths are UTF-16 code units. Binary lengths and block sizes are bytes.
+    fn block(key: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+        let units = if text { value.len() / 2 } else { value.len() };
+        let mut buf = vec![0, 0];
+        buf.extend_from_slice(&u16::try_from(units).unwrap().to_le_bytes());
+        buf.extend_from_slice(&u16::from(text).to_le_bytes());
+        buf.extend(wide(key));
+        align(&mut buf);
+        buf.extend_from_slice(value);
+        for child in children {
+            align(&mut buf);
+            buf.extend_from_slice(child);
+        }
+        let size = u16::try_from(buf.len()).expect("Windows version resource too large");
+        buf[..2].copy_from_slice(&size.to_le_bytes());
+        buf
+    }
+
+    let ms = (u32::from(nums[0]) << 16) | u32::from(nums[1]);
+    let ls = (u32::from(nums[2]) << 16) | u32::from(nums[3]);
+    // VS_FIXEDFILEINFO, including the numeric file and product versions.
+    let fixed: Vec<u8> = [
+        0xfeef04bd, 0x00010000, ms, ls, ms, ls, 0x3f, 0, 0x00040004, 1, 0, 0, 0,
+    ].into_iter().flat_map(u32::to_le_bytes).collect();
+    let strings = [
+        ("CompanyName", "c1ya"),
+        ("FileDescription", "RL Swapper"),
+        ("FileVersion", version),
+        ("InternalName", "RL_Swapper"),
+        ("LegalCopyright", "MIT License (c) c1ya"),
+        ("OriginalFilename", "RL_Swapper.exe"),
+        ("ProductName", "RL Swapper"),
+        ("ProductVersion", version),
+    ].map(|(key, value)| block(key, true, &wide(value), &[]));
+    let table = block("040904b0", true, &[], &strings);
+    let translation = block("Translation", false, &[0x09, 0x04, 0xb0, 0x04], &[]);
+    block("VS_VERSION_INFO", false, &fixed, &[
+        block("StringFileInfo", true, &[], &[table]),
+        block("VarFileInfo", true, &[], &[translation]),
+    ])
+}
+
+/// Pure-Rust COFF resource writer for the icon group, its images and the app version.
+fn write_resource_object(
+    ico_path: &Path, out_obj: &Path, arch: &str, version: &str, nums: &[u16],
+) -> Result<(), String> {
     let ico = fs::read(ico_path).map_err(|e| format!("read {}: {}", ico_path.display(), e))?;
     if ico.len() < 6 {
         return Err("ICO file too small".into());
@@ -226,18 +277,13 @@ fn write_ico_coff_object(ico_path: &Path, out_obj: &Path, arch: &str) -> Result<
         grp_payload.extend_from_slice(&((i + 1) as u16).to_le_bytes());
     }
 
-    // Build 3-level .rsrc section:
-    //   Root dir (2 types: RT_ICON=3, RT_GROUP_ICON=14)
-    //   RT_ICON name dir (count entries: 1..=count)
-    //   RT_GROUP_ICON name dir (1 entry: 1)
-    //   (count + 1) language dirs (each 1 entry: 0x0409)
-    //   (count + 1) IMAGE_RESOURCE_DATA_ENTRY structs
-    //   raw data payloads (4-byte aligned)
-    let root_dir_off = 0u32;
-    let icon_name_dir_off = 16 + 2 * 8;
+    // Each image, the group and the version have one US English language directory.
+    let version_payload = version_resource(version, nums);
+    let icon_name_dir_off = 16 + 3 * 8;
     let group_name_dir_off = icon_name_dir_off + 16 + (count as u32) * 8;
-    let lang_dirs_off = group_name_dir_off + 16 + 8;
-    let total_items = (count + 1) as u32;
+    let version_name_dir_off = group_name_dir_off + 16 + 8;
+    let lang_dirs_off = version_name_dir_off + 16 + 8;
+    let total_items = (count + 2) as u32;
     let data_entries_off = lang_dirs_off + total_items * 24;
     let payloads_off = data_entries_off + total_items * 16;
 
@@ -257,10 +303,10 @@ fn write_ico_coff_object(ico_path: &Path, out_obj: &Path, arch: &str) -> Result<
     };
 
     // Root directory
-    let _ = root_dir_off;
-    push_dir_hdr(&mut rsrc, 2);
+    push_dir_hdr(&mut rsrc, 3);
     push_dir_ent(&mut rsrc, 3, icon_name_dir_off, true);  // RT_ICON
     push_dir_ent(&mut rsrc, 14, group_name_dir_off, true); // RT_GROUP_ICON
+    push_dir_ent(&mut rsrc, 16, version_name_dir_off, true); // RT_VERSION
 
     // RT_ICON name directory
     push_dir_hdr(&mut rsrc, count as u16);
@@ -271,6 +317,10 @@ fn write_ico_coff_object(ico_path: &Path, out_obj: &Path, arch: &str) -> Result<
     // RT_GROUP_ICON name directory
     push_dir_hdr(&mut rsrc, 1);
     push_dir_ent(&mut rsrc, 1, lang_dirs_off + (count as u32) * 24, true);
+
+    // RT_VERSION name directory
+    push_dir_hdr(&mut rsrc, 1);
+    push_dir_ent(&mut rsrc, 1, lang_dirs_off + (count as u32 + 1) * 24, true);
 
     // Language directories
     for i in 0..total_items {
@@ -284,6 +334,7 @@ fn write_ico_coff_object(ico_path: &Path, out_obj: &Path, arch: &str) -> Result<
     let mut all_payloads: Vec<&[u8]> = Vec::with_capacity(total_items as usize);
     all_payloads.extend_from_slice(&icon_payloads);
     all_payloads.push(&grp_payload);
+    all_payloads.push(&version_payload);
 
     for (i, payload) in all_payloads.iter().enumerate() {
         let entry_off = data_entries_off + (i as u32) * 16;

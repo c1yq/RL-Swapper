@@ -561,16 +561,7 @@ fn restore_legacy_scoreboard_packages(cooked_dir: &Path) -> Vec<String> {
                     return Some(fname);
                 }
             }
-            atomic_write_bytes(pkg_path, &built).ok()?;
-            if let Ok(meta) = fs::metadata(pkg_path) {
-                let mt = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                record_manifest_modded(pkg_path, built_sha, meta.len(), mt);
-            }
+            commit_swapped_bytes(pkg_path, &built).ok()?;
             Some(fname)
         })
         .collect();

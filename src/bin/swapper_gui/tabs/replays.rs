@@ -4,17 +4,24 @@ use crate::*;
 
 impl RLSwapperGui {
     pub(crate) fn ensure_replays_loaded(&mut self) {
-        if self.replays_dirty {
-            self.replays_cache = list_all_replays();
+        if self.replays_dirty && !self.replays_loading {
+            self.replays_loading = true;
+            self.spawn_op_with_repaint(|tx| {
+                let _ = tx.send(WorkerEvent::ReplayListReady(list_all_replays()));
+            });
             self.replays_dirty = false;
             self.replays_confirm_delete = None;
         }
     }
 
     pub(crate) fn render_replays_tab(&mut self, ui: &mut egui::Ui) {
-        let was_dirty = self.replays_dirty;
+        let was_dirty = std::mem::take(&mut self.replays_refreshed);
         let prev_selected_path = self.replays_rename_path.clone();
         self.ensure_replays_loaded();
+        if self.replays_loading {
+            ui.label("Reading replay headers...");
+            return;
+        }
 
         let q = self.replays_search.trim().to_ascii_lowercase();
         let filtered_idxs: Vec<usize> = self
@@ -23,11 +30,11 @@ impl RLSwapperGui {
             .enumerate()
             .filter(|(_, r)| {
                 q.is_empty()
-                    || r.replay_name.to_ascii_lowercase().contains(&q)
-                    || r.friendly_map.to_ascii_lowercase().contains(&q)
-                    || r.player_name.to_ascii_lowercase().contains(&q)
-                    || r.date_str.to_ascii_lowercase().contains(&q)
-                    || r.filename.to_ascii_lowercase().contains(&q)
+                    || contains_case_insensitive_low(&r.replay_name, &q)
+                    || contains_case_insensitive_low(&r.friendly_map, &q)
+                    || contains_case_insensitive_low(&r.player_name, &q)
+                    || contains_case_insensitive_low(&r.date_str, &q)
+                    || contains_case_insensitive_low(&r.filename, &q)
             })
             .map(|(i, _)| i)
             .collect();
@@ -254,7 +261,7 @@ impl RLSwapperGui {
                                         .hint_text("Enter replay name...")
                                         .font(FontId::monospace(11.0)),
                                 );
-                                if hui.add(pill_button("Save Name", MINT)).clicked() {
+                                if hui.add_enabled(!self.is_busy, pill_button("Save Name", MINT)).clicked() {
                                     match rename_replay_in_place(&r.path, &self.replays_rename_buf) {
                                         Ok(()) => {
                                             self.status_is_error = false;
@@ -296,7 +303,7 @@ impl RLSwapperGui {
                                 }
                                 let confirm_del = self.replays_confirm_delete.as_ref() == Some(&r.path);
                                 let del_lbl = if confirm_del { "Confirm Delete?" } else { "Delete Replay" };
-                                if hui.add(pill_button(del_lbl, CORAL)).clicked() {
+                                if hui.add_enabled(!self.is_busy, pill_button(del_lbl, CORAL)).clicked() {
                                     if confirm_del {
                                         match fs::remove_file(&r.path) {
                                             Ok(()) => {

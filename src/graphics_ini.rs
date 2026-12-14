@@ -23,6 +23,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn rl_config_dir() -> Option<PathBuf> {
+    if cfg!(test) || std::env::var_os("RL_SWAPPER_HUB_OVERRIDE").is_some() {
+        return Some(crate::upk_engine::get_swapper_hub_dir().join("Test Config"));
+    }
     let docs = dirs::document_dir()
         .or_else(|| std::env::var("USERPROFILE").ok().map(|u| PathBuf::from(u).join("Documents")))?;
     Some(

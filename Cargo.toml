@@ -1,6 +1,6 @@
 [package]
 name = "rl_swapper"
-version = "5.4.0"
+version = "5.4.1"
 edition = "2021"
 authors = ["c1ya"]
 description = "Blazingly fast portable Rocket League Cosmetic Swapper, 3D Studio & Workshop Loader"
@@ -30,7 +30,7 @@ walkdir = "2.5"
 chrono = "0.4"
 ww2ogg = "0.1"
 symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis", "wav", "pcm", "mp3", "flac"] }
-winapi = { version = "0.3", features = ["winuser", "wingdi", "dwmapi", "windef", "minwindef", "winnt", "winreg", "libloaderapi", "processthreadsapi", "tlhelp32", "handleapi", "shellapi"] }
+winapi = { version = "0.3", features = ["winbase", "winuser", "wingdi", "dwmapi", "windef", "minwindef", "winnt", "winreg", "libloaderapi", "processthreadsapi", "tlhelp32", "handleapi", "shellapi"] }
 
 [profile.release]
 opt-level = 3

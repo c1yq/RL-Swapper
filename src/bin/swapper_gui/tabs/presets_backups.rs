@@ -360,7 +360,12 @@ impl RLSwapperGui {
                 ui.horizontal_wrapped(|ui| {
                     meta_col(ui, "Backups", &rep.total_bak_files.to_string(), TEXT_PRIMARY);
                     ui.add_space(20.0);
-                    meta_col(ui, "Texture Cache", &rep.cache_file_count.to_string(), TEXT_SECONDARY);
+                    let cache = format!("{} files ({:.1} MiB)", rep.cache_file_count, rep.cache_bytes as f64 / 1_048_576.0);
+                    meta_col(ui, "Texture Cache", &cache, TEXT_SECONDARY);
+                    if !rep.missing_vault_backups.is_empty() {
+                        ui.add_space(20.0);
+                        meta_col(ui, "Missing Vault Copies", &rep.missing_vault_backups.len().to_string(), LEMON);
+                    }
                     ui.add_space(20.0);
                     meta_col(
                         ui,

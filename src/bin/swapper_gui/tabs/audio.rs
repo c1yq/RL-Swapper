@@ -354,19 +354,15 @@ impl RLSwapperGui {
     fn load_custom_audio_async(&mut self, src_path: PathBuf) {
         self.custom_audio_load_gen = self.custom_audio_load_gen.wrapping_add(1);
         let gen = self.custom_audio_load_gen;
-        let saved_path = save_custom_audio_to_library(&src_path);
-        self.saved_custom_audio_at = None;
-        let name = saved_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("custom sound")
-            .to_string();
         self.spawn_op_with_repaint(move |tx| {
-            let res = decode_user_audio_file(&saved_path).map(|(pcm, _)| {
+            let mut saved_path = src_path;
+            let res = decode_user_audio_file(&saved_path).and_then(|(pcm, _)| {
+                saved_path = save_custom_audio_to_library(&saved_path)?;
                 let wav = build_playable_stereo_wav(&pcm);
                 let dur = pcm.duration_secs;
-                (pcm, wav, dur)
+                Ok((pcm, wav, dur))
             });
+            let name = saved_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let _ = tx.send(WorkerEvent::CustomAudioLoaded {
                 gen,
                 path: saved_path,
@@ -402,8 +398,8 @@ impl RLSwapperGui {
                             _ => matches!(b.category, "BOOST" | "GOAL" | "ANNOUNCER" | "CROWD_UI" | "GAMEPLAY"),
                         }
                         && (t_q.is_empty()
-                            || b.label.to_ascii_lowercase().contains(&t_q)
-                            || b.filename.to_ascii_lowercase().contains(&t_q))
+                            || contains_case_insensitive_low(&b.label, &t_q)
+                            || contains_case_insensitive_low(&b.filename, &t_q))
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -1528,7 +1524,7 @@ impl RLSwapperGui {
                     .enumerate()
                     .filter(|(_, it)| {
                         !it.asset_package.is_empty()
-                            && (t_q.is_empty() || it.product.to_ascii_lowercase().contains(&t_q))
+                            && (t_q.is_empty() || contains_case_insensitive_low(&it.product, &t_q))
                     })
                     .map(|(i, _)| i)
                     .collect();
@@ -1559,8 +1555,8 @@ impl RLSwapperGui {
                     .filter(|(_, b)| {
                         b.category == slot_name
                             && (t_q.is_empty()
-                                || b.label.to_ascii_lowercase().contains(&t_q)
-                                || b.filename.to_ascii_lowercase().contains(&t_q))
+                                || contains_case_insensitive_low(&b.label, &t_q)
+                                || contains_case_insensitive_low(&b.filename, &t_q))
                     })
                     .map(|(i, _)| i)
                     .collect();

@@ -182,17 +182,6 @@ pub fn sha256_file_meta(path: &Path) -> Result<(String, u64, u64), String> {
     Ok((h.finalize_hex(), size, mtime))
 }
 
-fn file_size_mtime_secs(path: &Path) -> Option<(u64, u64)> {
-    let meta = fs::metadata(path).ok()?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    Some((meta.len(), mtime))
-}
-
 // ── Unified `Downloads\RL Swapper` Hub, 3-Tier Pristine Vault & Self-Healing Cutout Engine ──
 
 pub(super) fn copy_dir_non_destructive(src: &Path, dst: &Path) {
@@ -619,19 +608,23 @@ fn try_record_modded(target_path: &Path, sha256: String, size: u64, mtime_secs: 
 }
 
 pub fn clear_manifest_modded(target_path: &Path) {
+    let _ = try_clear_manifest_modded(target_path);
+}
+
+pub fn try_clear_manifest_modded(target_path: &Path) -> Result<(), String> {
     let (inst_key, file_key, _) = manifest_lookup_keys(target_path);
     with_manifest(|mf, hub| {
-        if let Some(inst) = mf.installs.get_mut(&inst_key) {
-            if let Some(rec) = inst.get_mut(&file_key) {
-                if rec.modded_sha256.is_some() || rec.modded_size.is_some() || rec.modded_mtime_secs.is_some() {
-                    rec.modded_sha256 = None;
-                    rec.modded_size = None;
-                    rec.modded_mtime_secs = None;
-                    let _ = save_manifest_atomic(hub, mf);
-                }
-            }
-        }
-    });
+        let mut next = mf.clone();
+        let Some(rec) = next.installs.get_mut(&inst_key).and_then(|i| i.get_mut(&file_key)) else {
+            return Ok(());
+        };
+        if rec.modded_sha256.take().is_none() { return Ok(()); }
+        rec.modded_size = None;
+        rec.modded_mtime_secs = None;
+        save_manifest_atomic(hub, &next)?;
+        *mf = next;
+        Ok(())
+    })
 }
 
 pub fn remove_manifest_record(target_path: &Path) {
@@ -1201,6 +1194,31 @@ pub fn validate_backup_file_integrity(path: &Path) -> bool {
 
 // ── Canonical Pristine Source Resolution ─────────────────────────────────────
 
+/// A live package changed independently of the swapper. Never restore an older
+/// release on top, or silently adopt the change while a swap is active.
+pub(super) fn check_live_identity(path: &Path) -> Result<(), String> {
+    if !path.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    let Some(rec) = get_manifest_record(path) else { return Ok(()) };
+    let hash = sha256_file_meta(path)?.0;
+    if [rec.pristine_sha256.as_ref(), rec.modded_sha256.as_ref()].contains(&Some(&hash)) {
+        return Ok(());
+    }
+    if rec.modded_sha256.is_some() || bak_path_for(path).exists() || !validate_backup_file_integrity(path) {
+        return Err(format!("{} changed outside RL Swapper. Preserved live file and backups.", path.display()));
+    }
+    Ok(())
+}
+
+fn archive_original(vault: &Path) -> Result<(), String> {
+    let hash = sha256_file_meta(vault)?.0;
+    let archive = vault.parent().ok_or("Missing vault folder")?.join("Previous versions").join(&hash);
+    if !archive.exists() { atomic_copy_file(vault, &archive)?; }
+    if sha256_file_meta(&archive)?.0 != hash {
+        return Err("Archived original failed verification".into());
+    }
+    Ok(())
+}
+
 /// Resolves the clean vanilla baseline source path to read before building a new swap:
 /// 1. `<target>.bak` (if present and uncontaminated)
 /// 2. `Pristine Vault/<target>` (if present and uncontaminated)
@@ -1209,6 +1227,7 @@ pub fn validate_backup_file_integrity(path: &Path) -> bool {
 /// Returns `Err` if all available copies are detected as already modified (never silently stacks
 /// a new swap on top of an already-modified file without a clean backup).
 pub fn pristine_source_path_for_swap(target_path: &Path) -> Result<PathBuf, String> {
+    check_live_identity(target_path)?;
     let bak = bak_path_for(target_path);
     let vpath = vault_backup_path(target_path);
     let fname = target_path
@@ -1289,7 +1308,7 @@ pub fn pristine_source_path_or_live(target_path: &Path) -> PathBuf {
     }
     let live_clean = target_path.is_file() && detect_file_contamination(target_path, Some(target_path)).is_none();
     if vpath.is_file() && detect_file_contamination(&vpath, Some(target_path)).is_none() {
-        let live_is_clean_newer_vanilla = if live_clean {
+        let live_is_clean_newer_vanilla = if live_clean && validate_backup_file_integrity(target_path) {
             let is_actively_modded_in_manifest = get_manifest_record(target_path)
                 .and_then(|r| r.modded_sha256)
                 .is_some();
@@ -1326,6 +1345,7 @@ pub fn pristine_source_path_or_live(target_path: &Path) -> PathBuf {
 struct BackupEnsureOutcome {
     bak_path: PathBuf,
     created_bak_now: bool,
+    already_verified: bool,
 }
 
 /// Ensures clean backups exist in BOTH `<pkg>.bak` and `Pristine Vault\<pkg>` WITHOUT ever
@@ -1335,12 +1355,16 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
     if let Some(error) = with_manifest(|mf, _| mf.load_error.clone()) {
         return Err(error);
     }
+    check_live_identity(target_path)?;
     let outcome = prepare_pristine_backups(target_path)?;
     let expected = get_manifest_record(target_path).and_then(|r| r.pristine_sha256)
         .ok_or("Missing pristine hash after backup")?;
-    for path in [&outcome.bak_path, &vault_backup_path(target_path)] {
-        if sha256_file_meta(path)?.0 != expected {
-            return Err(format!("Backup verification failed: {}", path.display()));
+    // Unchanged copies were just hashed by detect_file_contamination under this lock.
+    if !outcome.already_verified {
+        for path in [&outcome.bak_path, &vault_backup_path(target_path)] {
+            if sha256_file_meta(path)?.0 != expected {
+                return Err(format!("Backup verification failed: {}", path.display()));
+            }
         }
     }
     // A cached record alone cannot prove that the manifest is still writable.
@@ -1381,6 +1405,7 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
                 return Ok(BackupEnsureOutcome {
                     bak_path: bak,
                     created_bak_now: false,
+                    already_verified: false,
                 });
             }
             if get_manifest_record(target_path).and_then(|r| r.pristine_sha256).is_none()
@@ -1393,6 +1418,7 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
                 return Ok(BackupEnsureOutcome {
                     bak_path: bak,
                     created_bak_now: false,
+                    already_verified: false,
                 });
             }
             return Err(format!(
@@ -1402,6 +1428,8 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
             ));
         }
 
+        let unchanged = vpath_exists && vpath_contam.is_none()
+            && get_manifest_record(target_path).is_some_and(|r| r.pristine_sha256.is_some());
         // `.bak` is clean! Populate missing or contaminated Pristine Vault from `.bak` once.
         if !vpath_exists || vpath_contam.is_some() {
             if fs::metadata(&bak).map(|m| m.len() > 0).unwrap_or(false) {
@@ -1418,6 +1446,7 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
         return Ok(BackupEnsureOutcome {
             bak_path: bak,
             created_bak_now: false,
+            already_verified: unchanged,
         });
     }
 
@@ -1451,12 +1480,17 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
             if sz == 0 {
                 return Err("Cannot back up an empty file".into());
             }
+            if !validate_backup_file_integrity(target_path) {
+                return Err("Refused malformed replacement package".into());
+            }
+            archive_original(&vpath)?;
             atomic_copy_file(target_path, &vpath)?;
             atomic_copy_file(target_path, &bak)?;
             try_record_pristine(target_path, sha, sz, mt)?;
             return Ok(BackupEnsureOutcome {
                 bak_path: bak,
                 created_bak_now: true,
+                already_verified: false,
             });
         }
 
@@ -1471,6 +1505,7 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
         return Ok(BackupEnsureOutcome {
             bak_path: bak,
             created_bak_now: true,
+            already_verified: false,
         });
     }
 
@@ -1495,6 +1530,9 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
         }
     }
 
+    if !validate_backup_file_integrity(target_path) {
+        return Err(format!("Refused invalid original: {fname}"));
+    }
     let (sha, sz, mt) = sha256_file_meta(target_path)?;
     // Copy once to Pristine Vault and once to `.bak` (fixes the old double-copy bug!)
     if sz == 0 {
@@ -1507,49 +1545,94 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
     Ok(BackupEnsureOutcome {
         bak_path: bak,
         created_bak_now: true,
+        already_verified: false,
     })
 }
 
-/// Ensures clean backups exist in both `<pkg>.bak` and `Pristine Vault\<pkg>`, then atomically
-/// writes `data` to `target_path` and records the modded SHA-256 in `BackupManifest`.
-/// If the write fails on a first swap, any newly created `.bak` is rolled back cleanly.
+fn undo_folder(path: &Path) -> PathBuf {
+    let (root, file, _) = manifest_lookup_keys(path);
+    get_swapper_hub_dir().join("Backups").join("Undo")
+        .join(sha256_bytes(root.as_bytes())).join(sha256_bytes(file.as_bytes()))
+}
+
+/// Prune only content-addressed snapshots belonging to this package. The
+/// pristine vault and files with other names are never part of the undo stack.
+fn prune_revisions_locked(path: &Path, keep: &[&str]) {
+    let dir = undo_folder(path);
+    let Ok(entries) = fs::read_dir(&dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(hash) = name.to_str() else { continue };
+        if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && !keep.contains(&hash) && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
+pub fn retain_swap_revisions(path: &Path, keep: &[&str]) {
+    let lock = acquire_path_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    prune_revisions_locked(path, keep);
+}
+
+/// Keeps the preceding verified modification separate from both vanilla copies.
+fn commit_locked(path: &Path, write: impl FnOnce() -> Result<(), String>) -> Result<PathBuf, String> {
+    let backup = ensure_pristine_backup_locked(path)?;
+    let prior = get_manifest_record(path).ok_or("Missing backup record")?;
+    let mut rollback = backup.bak_path.clone();
+    if let Some(old) = &prior.modded_sha256 {
+        if path.is_file() && sha256_file_meta(path)?.0 == *old && prior.pristine_sha256.as_ref() != Some(old) {
+            rollback = undo_folder(path).join(old);
+            if !rollback.is_file() { atomic_copy_file(path, &rollback)?; }
+            if sha256_file_meta(&rollback)?.0 != *old {
+                return Err("Previous swap snapshot failed verification".into());
+            }
+        }
+    }
+    if let Err(e) = write() {
+        if backup.created_bak_now && prior.modded_sha256.is_none() {
+            let _ = remove_file_checked(&backup.bak_path);
+        }
+        return Err(e);
+    }
+    let recorded = sha256_file_meta(path).and_then(|(hash, size, mt)| try_record_modded(path, hash, size, mt));
+    if let Err(e) = recorded {
+        atomic_copy_file(&rollback, path).map_err(|undo| format!("{e}. Rollback failed: {undo}"))?;
+        return Err(format!("{e}. Previous file restored."));
+    }
+    invalidate_avatar_border_cache(path);
+    Ok(backup.bak_path)
+}
+
 pub fn commit_swapped_bytes(target_path: &Path, data: &[u8]) -> Result<PathBuf, String> {
     let lock = acquire_path_lock(target_path);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-
-    let outcome = ensure_pristine_backup_locked(target_path)?;
-    if let Err(e) = atomic_write_bytes(target_path, data) {
-        if outcome.created_bak_now {
-            let _ = remove_file_checked(&outcome.bak_path);
-        }
-        return Err(e);
-    }
-    let sha = sha256_bytes(data);
-    let (sz, mt) = file_size_mtime_secs(target_path).unwrap_or((data.len() as u64, 0));
-    try_record_modded(target_path, sha, sz, mt)?;
-    invalidate_avatar_border_cache(target_path);
-    Ok(outcome.bak_path)
+    commit_locked(target_path, || atomic_write_bytes(target_path, data))
 }
 
-/// Ensures clean backups exist in both `<pkg>.bak` and `Pristine Vault\<pkg>`, then atomically
-/// copies `src_path` onto `target_path` and records the modded SHA-256 in `BackupManifest`.
-/// If the copy fails on a first swap (e.g. Rocket League holds a lock on `Labs_Underpass_P.upk`),
-/// any newly created `.bak` is rolled back cleanly so no orphaned `.bak` remains.
 pub fn commit_swapped_copy(src_path: &Path, target_path: &Path) -> Result<PathBuf, String> {
     let lock = acquire_path_lock(target_path);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    commit_locked(target_path, || atomic_copy_file(src_path, target_path))
+}
 
-    let outcome = ensure_pristine_backup_locked(target_path)?;
-    if let Err(e) = atomic_copy_file(src_path, target_path) {
-        if outcome.created_bak_now {
-            let _ = remove_file_checked(&outcome.bak_path);
-        }
-        return Err(e);
+pub fn restore_swap_revision(path: &Path, expected: &str, previous: &str) -> Result<(), String> {
+    let lock = acquire_path_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if previous.len() != 64 || !previous.bytes().all(|c| c.is_ascii_hexdigit())
+        || sha256_file_meta(path)?.0 != expected
+        || get_manifest_record(path).and_then(|r| r.modded_sha256).as_deref() != Some(expected)
+    {
+        return Err("The live package changed since this action. Undo cancelled.".into());
     }
-    let (sha, sz, mt) = sha256_file_meta(target_path)?;
-    try_record_modded(target_path, sha, sz, mt)?;
-    invalidate_avatar_border_cache(target_path);
-    Ok(outcome.bak_path)
+    let snapshot = undo_folder(path).join(previous);
+    if sha256_file_meta(&snapshot)?.0 != previous {
+        return Err("Previous swap failed verification".into());
+    }
+    commit_locked(path, || atomic_copy_file(&snapshot, path)).map(|_| ())
 }
 
 /// Compatibility helper: ensures a clean pristine backup exists in both `<pkg>.bak` and `Pristine Vault`,
@@ -1564,6 +1647,28 @@ pub fn ensure_pristine_before_swap(target_path: &Path) -> Result<PathBuf, String
     Ok(outcome.bak_path)
 }
 
+/// Non-mutating check before starting the cleanup phase of a preset.
+pub fn check_restore_sources(path: &Path) -> Result<(), String> {
+    check_live_identity(path)?;
+    if !bak_path_for(path).exists() && get_manifest_record(path).and_then(|r| r.pristine_sha256)
+        .is_some_and(|expected| sha256_file_meta(path).is_ok_and(|(hash, _, _)| hash == expected)) {
+        return Ok(());
+    }
+    for source in [bak_path_for(path), vault_backup_path(path)] {
+        if source.is_file() && detect_file_contamination(&source, Some(path)).is_none() {
+            return Ok(());
+        }
+    }
+    Err(format!("No verified restore source for {}", path.display()))
+}
+
+/// Successful no-op only when the file is proven to match the recorded original.
+pub fn restore_or_verify(path: &Path) -> bool {
+    restore_single_package(path) || (!bak_path_for(path).exists()
+        && get_manifest_record(path).and_then(|r| r.pristine_sha256)
+            .is_some_and(|expected| sha256_file_meta(path).is_ok_and(|(hash, _, _)| hash == expected)))
+}
+
 /// Returns `true` iff `upk_path` actually requires restoration (has a live `.bak` file, or has
 /// a `Pristine Vault` copy while the live file is missing, contaminated, or still tracked as
 /// modded in `BackupManifest`). Matches `restore_single_package`'s exact guard so callers never
@@ -1573,7 +1678,7 @@ pub fn package_needs_restore(upk_path: &Path) -> bool {
         return true;
     }
     if !vault_backup_path(upk_path).is_file() {
-        return false;
+        return get_manifest_record(upk_path).is_some_and(|r| r.modded_sha256.is_some());
     }
     !upk_path.is_file()
         || detect_file_contamination(upk_path, Some(upk_path)).is_some()
@@ -1589,6 +1694,7 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
     let bak = bak_path_for(upk_path);
     let vpath = vault_backup_path(upk_path);
     let mut restored = false;
+    if check_live_identity(upk_path).is_err() { return false; }
 
     let bak_clean = bak.is_file() && detect_file_contamination(&bak, Some(upk_path)).is_none();
     let vpath_clean = vpath.is_file() && detect_file_contamination(&vpath, Some(upk_path)).is_none();
@@ -1613,6 +1719,12 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
     if let Some(src) = use_src {
         if atomic_copy_file(src, upk_path).is_ok() {
             clear_readonly(upk_path);
+            if let Some(original) = get_manifest_record(upk_path).and_then(|r| r.pristine_sha256) {
+                if !sha256_file_meta(upk_path).is_ok_and(|(hash, _, _)| hash == original) {
+                    return false;
+                }
+            }
+            if try_clear_manifest_modded(upk_path).is_err() { return false; }
             let bak_removed = if bak.exists() {
                 remove_file_checked(&bak).is_ok()
             } else {
@@ -1620,13 +1732,14 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
             };
             if bak_removed {
                 restored = true;
-                clear_manifest_modded(upk_path);
+                prune_revisions_locked(upk_path, &[]);
                 invalidate_avatar_border_cache(upk_path);
             }
         }
     }
 
-    if upk_path.is_file() && is_avatar_border_modified(upk_path) && repair_avatar_border_upk(upk_path) {
+    if !restored && get_manifest_record(upk_path).and_then(|r| r.pristine_sha256).is_none()
+        && upk_path.is_file() && is_avatar_border_modified(upk_path) && repair_avatar_border_upk(upk_path) {
         if bak.is_file() && is_avatar_border_modified(&bak) {
             let _ = remove_file_checked(&bak);
         }
@@ -1733,7 +1846,7 @@ mod backup_system_tests {
     fn bug1_never_overwrites_clean_pristine_vault_when_bak_missing() {
         let (root, cooked, _g) = make_isolated_root("bug1_vault_protect");
         let target = cooked.join("Park_P.upk");
-        let vanilla = b"VANILLA_ORIGINAL_PARK_DATA_1234567890";
+        let vanilla = b"\xc1\x83\x2a\x9eVANILLA_ORIGINAL_PARK_DATA_1234567890";
         let modded_v1 = b"MODDED_SKYBOX_VERSION_1_ABCDEFGHIJKLM";
         let modded_v2 = b"MODDED_SKYBOX_VERSION_2_ZYXWVUTSRQPON";
 
@@ -1771,7 +1884,7 @@ mod backup_system_tests {
     fn bug1_refuses_to_backup_already_modified_file_when_no_clean_backup_exists() {
         let (root, cooked, _g) = make_isolated_root("bug1_refuse_contam");
         let target = cooked.join("Stadium_P.upk");
-        let vanilla = b"VANILLA_STADIUM_BYTES_0001";
+        let vanilla = b"\xc1\x83\x2a\x9eVANILLA_STADIUM_BYTES_0001______";
         let modded = b"MODDED_STADIUM_BYTES_9999";
 
         fs::write(&target, vanilla).unwrap();
@@ -1829,7 +1942,7 @@ mod backup_system_tests {
     fn bug3_readonly_flags_do_not_break_first_swap_reswap_or_restore() {
         let (root, cooked, _g) = make_isolated_root("bug3_readonly");
         let target = cooked.join("Boost_Standard_SF.upk");
-        let vanilla = b"VANILLA_BOOST_DATA";
+        let vanilla = b"\xc1\x83\x2a\x9eVANILLA_BOOST_DATA______________";
         let mod1 = b"MOD1_BOOST_DATA";
         let mod2 = b"MOD2_BOOST_DATA";
 
@@ -1882,8 +1995,8 @@ mod backup_system_tests {
 
         let file_a = cooked_a.join("Body_Octane_SF.upk");
         let file_b = cooked_b.join("Body_Octane_SF.upk");
-        fs::write(&file_a, b"INSTALL_A_VANILLA").unwrap();
-        fs::write(&file_b, b"INSTALL_B_VANILLA").unwrap();
+        fs::write(&file_a, b"\xc1\x83\x2a\x9eINSTALL_A_VANILLA_______________").unwrap();
+        fs::write(&file_b, b"\xc1\x83\x2a\x9eINSTALL_B_VANILLA_______________").unwrap();
 
         assert_ne!(
             vault_backup_path(&file_a),
@@ -1893,8 +2006,8 @@ mod backup_system_tests {
 
         commit_swapped_bytes(&file_a, b"INSTALL_A_MOD").unwrap();
         commit_swapped_bytes(&file_b, b"INSTALL_B_MOD").unwrap();
-        assert_eq!(fs::read(vault_backup_path(&file_a)).unwrap(), b"INSTALL_A_VANILLA");
-        assert_eq!(fs::read(vault_backup_path(&file_b)).unwrap(), b"INSTALL_B_VANILLA");
+        assert_eq!(fs::read(vault_backup_path(&file_a)).unwrap(), b"\xc1\x83\x2a\x9eINSTALL_A_VANILLA_______________");
+        assert_eq!(fs::read(vault_backup_path(&file_b)).unwrap(), b"\xc1\x83\x2a\x9eINSTALL_B_VANILLA_______________");
 
         assert_eq!(strip_bak_suffix_ci("Foo.upk.BAK"), "Foo.upk");
         assert_eq!(strip_bak_suffix_ci("Foo.upk.bak"), "Foo.upk");
@@ -1911,7 +2024,7 @@ mod backup_system_tests {
     fn bug6_concurrent_commits_same_path_stay_consistent() {
         let (root, cooked, _g) = make_isolated_root("bug6_concurrent");
         let target = cooked.join("EuroStadium_P.upk");
-        let vanilla = b"VANILLA_EURO_STADIUM_ORIGINAL";
+        let vanilla = b"\xc1\x83\x2a\x9eVANILLA_EURO_STADIUM_ORIGINAL___";
         fs::write(&target, vanilla).unwrap();
 
         let results: Vec<Result<PathBuf, String>> = (0..8usize)
@@ -1933,7 +2046,7 @@ mod backup_system_tests {
     fn bug9_health_inspect_and_repair_heals_contaminated_bak_and_cleans_stale_bak() {
         let (root, cooked, _g) = make_isolated_root("bug9_health_heal");
         let target = cooked.join("Farm_P.upk");
-        let vanilla = b"VANILLA_FARM_BYTES_11111111111111111111111111111111";
+        let vanilla = b"\xc1\x83\x2a\x9eVANILLA_FARM_BYTES_11111111111111111111111111111111";
         let modded = b"MODDED_FARM_BYTES_999999999999999999999999999999999";
 
         fs::write(&target, vanilla).unwrap();
@@ -1972,12 +2085,33 @@ mod backup_system_tests {
     }
 
     #[test]
+    fn never_roll_back_external_changes_or_promote_truncated_files() {
+        let (_root, cooked, _guard) = make_isolated_root("external");
+        let p = cooked.join("Coalesced_INT.bin");
+        let orig = b"original contents before update";
+        fs::write(&p, orig).unwrap();
+        let bak = commit_swapped_bytes(&p, b"custom").unwrap();
+        let vault = vault_backup_path(&p);
+        fs::write(&p, b"updated contents from the launcher").unwrap();
+        assert!(!restore_single_package(&p));
+        assert_eq!(fs::read(&p).unwrap(), b"updated contents from the launcher");
+        assert_eq!(fs::read(&bak).unwrap(), orig);
+        fs::write(&p, b"custom").unwrap();
+        assert!(restore_single_package(&p));
+        fs::write(&p, b"x").unwrap();
+        assert!(commit_swapped_bytes(&p, b"second").is_err());
+        assert_eq!(fs::read(vault).unwrap(), orig);
+        assert!(!bak.exists());
+        assert_eq!(fs::read(p).unwrap(), b"x");
+    }
+
+    #[test]
     fn stale_vault_does_not_override_newer_post_update_vanilla_file() {
         let (root, cooked, _g) = make_isolated_root("stale_vault_post_update");
         let target = cooked.join("Boost_Alpha_SF.upk");
-        let v1 = b"OFFICIAL_RL_VANILLA_VERSION_1_0000000000000000000000";
+        let v1 = b"\xc1\x83\x2a\x9eOFFICIAL_RL_VANILLA_VERSION_1_0000000000000000000000";
         let mod1 = b"MODDED_RL_SWAPPER_BYTES_0000000000000000000000000000";
-        let v2 = b"OFFICIAL_RL_VANILLA_VERSION_2_NEW_PATCH_BYTES_111111";
+        let v2 = b"\xc1\x83\x2a\x9eOFFICIAL_RL_VANILLA_VERSION_2_NEW_PATCH_BYTES_111111";
 
         fs::write(&target, v1).unwrap();
         commit_swapped_bytes(&target, mod1).unwrap();

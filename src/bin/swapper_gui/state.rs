@@ -335,7 +335,35 @@ pub(crate) struct ActiveStudioState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SwapRevision {
+    pub record: ActiveSwapRecord,
+    pub digest: String,
+    pub studio: ActiveStudioState,
+    pub history_index: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct InstallLoadout {
+    swaps: HashMap<String, ActiveSwapRecord>,
+    history: Vec<String>,
+    studio: ActiveStudioState,
+    preset: Option<String>,
+    extras: Vec<String>,
+    hashes: HashMap<String, String>,
+    revisions: HashMap<String, Vec<SwapRevision>>,
+    current: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AppPersistentState {
+    #[serde(default)]
+    pub parked: HashMap<String, InstallLoadout>,
+    #[serde(default)]
+    pub extra_hashes: HashMap<String, String>,
+    #[serde(default)]
+    pub revisions: HashMap<String, Vec<SwapRevision>>,
+    #[serde(default)]
+    pub current_hashes: HashMap<String, String>,
     pub cooked_dir: String,
     #[serde(default)]
     pub rl_exe_mtime: u64,
@@ -363,9 +391,73 @@ pub(crate) struct AppPersistentState {
     pub ui_sounds_enabled: bool,
 }
 
+impl ActiveStudioState {
+    pub(crate) fn restore_target(&mut self, pkg: &str, kind: &str, mut before: Self) {
+        macro_rules! restore_field {
+            ($field:ident, $name:ident) => {
+                if self.$field.as_ref().is_some_and(|x| x.$name.eq_ignore_ascii_case(pkg))
+                    || before.$field.as_ref().is_some_and(|x| x.$name.eq_ignore_ascii_case(pkg)) {
+                    self.$field = before.$field.take().filter(|x| x.$name.eq_ignore_ascii_case(pkg));
+                }
+            };
+        }
+        restore_field!(decal, target_pkg);
+        restore_field!(pfp, border_pkg);
+        restore_field!(banner, banner_pkg);
+        restore_field!(flag, antenna_pkg);
+        restore_field!(loading, target_pkg);
+        restore_field!(text_edits, target_bin);
+        if kind == "BALL" { self.ball = before.ball; }
+        if kind == "HUD" { self.hud = before.hud; }
+        if kind == "SKY" { self.sky = before.sky; }
+        if pkg.eq_ignore_ascii_case(WORKSHOP_SAFE_SLOT) { self.workshop_map_id = before.workshop_map_id; }
+        self.custom_audio.retain(|c| !c.target_bnk.eq_ignore_ascii_case(pkg));
+        self.custom_audio.extend(before.custom_audio.into_iter().filter(|c| c.target_bnk.eq_ignore_ascii_case(pkg)));
+    }
+}
+
+impl AppPersistentState {
+    /// Profiles follow the selected game folder, including startup auto-detection.
+    pub fn select_install(&mut self, folder: String) {
+        let key = |p: &str| p.trim_end_matches(['/', '\\']).replace('/', "\\").to_lowercase();
+        let old = key(&self.cooked_dir);
+        let new = key(&folder);
+        self.cooked_dir = folder;
+        if old == new { return; }
+        let mut next = self.parked.remove(&new).unwrap_or_default();
+        std::mem::swap(&mut self.active_swaps, &mut next.swaps);
+        std::mem::swap(&mut self.swap_history, &mut next.history);
+        std::mem::swap(&mut self.active_studio, &mut next.studio);
+        std::mem::swap(&mut self.active_preset_name, &mut next.preset);
+        std::mem::swap(&mut self.installed_workshop_extras, &mut next.extras);
+        std::mem::swap(&mut self.extra_hashes, &mut next.hashes);
+        std::mem::swap(&mut self.revisions, &mut next.revisions);
+        std::mem::swap(&mut self.current_hashes, &mut next.current);
+        if !old.is_empty() { self.parked.insert(old, next); }
+    }
+
+    pub fn track_extra(&mut self, folder: &str, name: String) {
+        if let Ok((hash, _, _)) = sha256_file_meta(&Path::new(folder).join(&name)) {
+            self.extra_hashes.insert(name.to_lowercase(), hash);
+        }
+        if !self.installed_workshop_extras.iter().any(|f| f.eq_ignore_ascii_case(&name)) {
+            self.installed_workshop_extras.push(name);
+        }
+    }
+
+    pub fn forget_revision(&mut self, key: &str) {
+        self.current_hashes.remove(key);
+        self.revisions.remove(key);
+    }
+}
+
 impl Default for AppPersistentState {
     fn default() -> Self {
         Self {
+            parked: HashMap::new(),
+            extra_hashes: HashMap::new(),
+            revisions: HashMap::new(),
+            current_hashes: HashMap::new(),
             cooked_dir: String::new(),
             rl_exe_mtime: 0,
             rl_exe_size: 0,
@@ -632,6 +724,7 @@ impl Drop for AudioPreviewPlayer {
 }
 
 pub(crate) enum WorkerEvent {
+    ReplayListReady(Vec<ReplaySummary>),
     ReplayBackupDone(Result<(usize, PathBuf), String>),
     HealthReady {
         gen: u64,
@@ -935,14 +1028,17 @@ pub(crate) fn save_studio_png_file(filename: &str, img: &RgbaImage, max_dim: u32
     } else {
         img.clone()
     };
-    let path = active_studio_dir().join(filename);
     let mut buf = Vec::new();
     let mut cursor = std::io::Cursor::new(&mut buf);
     image::DynamicImage::ImageRgba8(scaled)
         .write_to(&mut cursor, ImageFormat::Png)
         .ok()?;
-    atomic_write_bytes(&path, &buf).ok()?;
-    Some(filename.to_string())
+    // A previous loadout or undo step may still refer to the original image.
+    let digest = rl_swapper::upk_engine::sha256_bytes(&buf);
+    let name = format!("{}-{filename}", &digest[..20]);
+    let path = active_studio_dir().join(&name);
+    if !path.is_file() { atomic_write_bytes(&path, &buf).ok()?; }
+    Some(name)
 }
 
 pub(crate) fn load_studio_png_b64(filename: &str) -> Option<String> {
@@ -983,15 +1079,15 @@ pub(crate) fn sanitize_folder_label(raw: &str) -> String {
 pub(crate) fn export_rlpack_file(pr: &LoadoutPreset, dest: &Path) -> Result<(), String> {
     use std::io::Write;
     let json = serde_json::to_vec_pretty(pr).map_err(|e| format!("Serialize error: {e}"))?;
-    let file = fs::File::create(dest).map_err(|e| format!("Create .rlpack failed: {e}"))?;
+    let file = std::io::Cursor::new(Vec::new());
     let mut zw = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     zw.start_file("loadout.json", opts)
         .map_err(|e| format!("Zip write error: {e}"))?;
     zw.write_all(&json).map_err(|e| e.to_string())?;
-    zw.finish().map_err(|e| format!("Finalize .rlpack failed: {e}"))?;
-    Ok(())
+    let archive = zw.finish().map_err(|e| format!("Finalize .rlpack failed: {e}"))?;
+    atomic_write_bytes(dest, archive.get_ref())
 }
 
 /// Imports a `LoadoutPreset` from either a compressed `.rlpack` bundle or a raw `.json` file.
@@ -1022,11 +1118,21 @@ pub(crate) fn import_rlpack_or_json_file(src: &Path) -> Result<LoadoutPreset, St
 }
 
 pub(crate) fn preset_folder_for_name(name: &str) -> PathBuf {
-    get_presets_dir().join(sanitize_folder_label(name))
+    let root = get_presets_dir();
+    let label = sanitize_folder_label(name);
+    let old = root.join(&label);
+    if label == name || fs::read(old.join("preset.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<LoadoutPreset>(&bytes).ok())
+        .is_some_and(|p| p.name.eq_ignore_ascii_case(name))
+    {
+        return old;
+    }
+    let digest = rl_swapper::upk_engine::sha256_bytes(name.to_ascii_lowercase().as_bytes());
+    root.join(format!("{label}-{}", &digest[..16]))
 }
 
 pub(crate) fn preset_folder_key(name: &str) -> String {
-    sanitize_folder_label(name).to_ascii_lowercase()
+    preset_folder_for_name(name).to_string_lossy().to_ascii_lowercase()
 }
 
 fn write_b64_png_to_path(b64: &str, dst: &Path) -> Option<()> {
@@ -1047,6 +1153,11 @@ pub(crate) fn read_path_to_b64_png(p: &Path) -> Option<String> {
 /// alongside `preset.json`.
 pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
     let dir = preset_folder_for_name(&pr.name);
+    if dir.join("preset.json").exists() {
+        let data = fs::read(dir.join("preset.json")).ok()?;
+        let existing: LoadoutPreset = serde_json::from_slice(&data).ok()?;
+        if !existing.name.eq_ignore_ascii_case(&pr.name) { return None; }
+    }
     fs::create_dir_all(&dir).ok()?;
 
     let remove_if = |fname: &str, cond: bool| {
@@ -1334,21 +1445,52 @@ pub(crate) fn save_custom_ball_to_library(pack: &AlphaConsoleBallPack) {
     }
 }
 
-pub(crate) fn save_custom_audio_to_library(src: &Path) -> PathBuf {
+/// Publish a completed clip without overwriting an unrelated library file.
+pub(crate) fn store_audio_clip(label: &str, ext: &str, raw: &[u8]) -> Result<PathBuf, String> {
+    if raw.is_empty() { return Err("Audio clip is empty".into()); }
     let dir = get_custom_items_dir("Audio");
-    let fname = src
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("custom_sound.wav");
-    let dst = dir.join(fname);
-    if !src.eq(&dst) {
-        let _ = fs::copy(src, &dst);
+    let base = sanitize_folder_label(label);
+    let digest = rl_swapper::upk_engine::sha256_bytes(raw);
+    let candidate = dir.join(format!("{base}.{ext}"));
+    let fallback = dir.join(format!("{base}-{}.{ext}", &digest[..16]));
+    for dst in [candidate, fallback] {
+        if dst.try_exists().map_err(|e| e.to_string())? {
+            if sha256_file_meta(&dst)?.0 == digest { return Ok(dst); }
+            continue;
+        }
+        let temp = dir.join(format!(".{}-{}-{}.tmp", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(), &digest[..16]));
+        atomic_write_bytes(&temp, raw)?;
+        #[cfg(windows)]
+        let result = {
+            use std::os::windows::ffi::OsStrExt;
+            let source: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
+            let target: Vec<u16> = dst.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: both owned NUL-terminated buffers live for the entire call.
+            // MoveFileW fails if another writer has already published the name.
+            if unsafe { winapi::um::winbase::MoveFileW(source.as_ptr(), target.as_ptr()) } == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        #[cfg(not(windows))]
+        let result = fs::hard_link(&temp, &dst);
+        let _ = fs::remove_file(&temp);
+        match result {
+            Ok(()) => return Ok(dst),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Could not save audio: {e}")),
+        }
     }
-    if dst.is_file() {
-        dst
-    } else {
-        src.to_path_buf()
-    }
+    Err("Audio name already taken by another clip".into())
+}
+
+pub(crate) fn save_custom_audio_to_library(src: &Path) -> Result<PathBuf, String> {
+    if src.parent() == Some(get_custom_items_dir("Audio").as_path()) { return Ok(src.to_owned()); }
+    let label = src.file_stem().and_then(|s| s.to_str()).unwrap_or("custom_sound");
+    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("wav");
+    store_audio_clip(label, ext, &fs::read(src).map_err(|e| e.to_string())?)
 }
 
 pub(crate) fn list_saved_custom_audio() -> Vec<(String, PathBuf)> {
