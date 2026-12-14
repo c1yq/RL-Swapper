@@ -11,6 +11,8 @@ use std::collections::HashMap;
 pub struct AudioCueSpec {
     pub bank_exp_idx: usize,
     pub bank_name: String,
+    pub bank_base_name: String,
+    pub bank_name_num: i32,
     pub cue_exp_idx: usize,
     pub start_event: String,
     pub stop_event: Option<String>,
@@ -64,23 +66,24 @@ fn encode_fstring_ansi(s: &str) -> Vec<u8> {
 /// Inspects a Boost or Goal Explosion `.upk` and returns its primary `AkBank` + `AkSoundCue` audio spec.
 pub fn inspect_primary_audio_cue(upk: &UnpackedUpk) -> Option<AudioCueSpec> {
     // Prefer item-specific AkBank (`SFX_Boost_*` or `SFX_GoalExplosion_*`), skipping generic `SFX_GoalEvent` / `SFX_UI_*`
-    let mut bank_candidates: Vec<(usize, String)> = Vec::new();
+    let mut bank_candidates: Vec<(usize, String, String, i32)> = Vec::new();
     for (i, e) in upk.exports.iter().enumerate() {
         if upk.export_class_name(e) != "AkBank" {
             continue;
         }
-        let nm = upk.resolve_name(e.object_name).to_string();
-        let low = nm.to_ascii_lowercase();
+        let base_nm = upk.resolve_name(e.object_name).to_string();
+        let full_nm = upk.resolve_name_with_num(e.object_name, e.object_name_num);
+        let low = full_nm.to_ascii_lowercase();
         if low.starts_with("sfx_ui_") || low == "sfx_goalevent" {
             continue;
         }
-        bank_candidates.push((i, nm));
+        bank_candidates.push((i, full_nm, base_nm, e.object_name_num));
     }
     if bank_candidates.is_empty() {
         return None;
     }
 
-    for (bank_idx, bank_name) in bank_candidates {
+    for (bank_idx, bank_name, bank_base_name, bank_name_num) in bank_candidates {
         let bank_ref = (bank_idx as i32) + 1;
         for (ci, ce) in upk.exports.iter().enumerate() {
             if upk.export_class_name(ce) != "AkSoundCue" {
@@ -104,6 +107,8 @@ pub fn inspect_primary_audio_cue(upk: &UnpackedUpk) -> Option<AudioCueSpec> {
                     return Some(AudioCueSpec {
                         bank_exp_idx: bank_idx,
                         bank_name,
+                        bank_base_name,
+                        bank_name_num,
                         cue_exp_idx: ci,
                         start_event: se,
                         stop_event: stop_ev.filter(|s| !s.is_empty()),
@@ -234,11 +239,11 @@ pub fn swap_item_audio_only(
     let mut mod_bytes = target_upk.file_bytes.clone();
     let mut added_names = Vec::new();
 
-    // 1. Rename target `AkBank` export to donor's bank name (e.g. `SFX_Boost_Alpha`)
-    let new_bank_ni = ensure_name(&target_upk, &mut added_names, &donor_audio.bank_name);
+    // 1. Rename target `AkBank` export to donor's bank name (preserving UE3 numeric FName suffix, e.g. `SFX_Boost_Rainbow_23`)
+    let new_bank_ni = ensure_name(&target_upk, &mut added_names, &donor_audio.bank_base_name);
     let bank_exp = &target_upk.exports[target_audio.bank_exp_idx];
     write_i32_le(&mut mod_bytes, bank_exp.raw_offset + 12, new_bank_ni);
-    write_i32_le(&mut mod_bytes, bank_exp.raw_offset + 16, 0);
+    write_i32_le(&mut mod_bytes, bank_exp.raw_offset + 16, donor_audio.bank_name_num);
 
     // 2. Rewrite target `AkSoundCue` StartEvent / StopEvent to donor's Wwise event names
     let new_cue_serial = rewrite_aksoundcue_events(

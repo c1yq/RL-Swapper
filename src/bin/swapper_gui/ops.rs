@@ -1374,6 +1374,23 @@ impl RLSwapperGui {
                     let pos = prior.history_index.min(self.state.swap_history.len());
                     self.state.swap_history.insert(pos, last_key);
                     self.state.active_studio.restore_target(&rec.target_pkg, &rec.kind, prior.studio);
+                    if let Some(comp) = sky_lighting_companion_pkg(&rec.target_pkg) {
+                        let clow = comp.to_lowercase();
+                        if let Some(comp_prior) = self.state.revisions.get(&clow).and_then(|v| v.last()).cloned() {
+                            let comp_p = cdir.join(comp);
+                            let comp_cur = self.state.current_hashes.get(&clow).map(String::as_str).unwrap_or("");
+                            if rl_swapper::upk_engine::restore_swap_revision(&comp_p, comp_cur, &comp_prior.digest).is_ok() {
+                                if let Some(cstack) = self.state.revisions.get_mut(&clow) {
+                                    cstack.pop();
+                                    let keep: Vec<_> = cstack.iter().map(|r| r.digest.as_str()).collect();
+                                    rl_swapper::upk_engine::retain_swap_revisions(&comp_p, &keep);
+                                }
+                                self.state.active_swaps.insert(clow.clone(), comp_prior.record);
+                                self.state.current_hashes.insert(clow.clone(), comp_prior.digest);
+                                self.state.active_studio.restore_target(comp, &rec.kind, comp_prior.studio);
+                            }
+                        }
+                    }
                     self.sync_studio_from_active(true);
                     clear_rl_texture_cache();
                     append_swap_history_log(&format!("UNDO REVISION {} ({})", rec.target_desc, rec.target_pkg));
@@ -1476,6 +1493,7 @@ impl RLSwapperGui {
                 }
             }
 
+            let mut externally_updated_first: Option<String> = None;
             for (idx, pkg) in unique_pkgs.into_iter().enumerate() {
                 let _ = tx.send(WorkerEvent::OperationProgress {
                     done: idx,
@@ -1487,7 +1505,7 @@ impl RLSwapperGui {
                 }
                 if pkg.eq_ignore_ascii_case("TAInput.ini") {
                     let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
-                    if bak_ex && restore_input_ini_backup().is_ok() {
+                    if !bak_ex || restore_input_ini_backup().is_ok() {
                         cleared_pkgs.push(pkg);
                     } else {
                         failed_pkgs.push(pkg);
@@ -1496,7 +1514,7 @@ impl RLSwapperGui {
                 }
                 if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
                     let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
-                    if bak_ex && restore_graphics_ini_backup().is_ok() {
+                    if !bak_ex || restore_graphics_ini_backup().is_ok() {
                         cleared_pkgs.push(pkg);
                     } else {
                         failed_pkgs.push(pkg);
@@ -1507,6 +1525,9 @@ impl RLSwapperGui {
                 if restore_or_verify(&tp) {
                     cleared_pkgs.push(pkg);
                 } else {
+                    if externally_updated_first.is_none() && rl_swapper::upk_engine::check_live_identity(&tp).is_err() {
+                        externally_updated_first = Some(pkg.clone());
+                    }
                     failed_pkgs.push(pkg);
                 }
             }
@@ -1531,6 +1552,12 @@ impl RLSwapperGui {
             }
             let message = if all_ok {
                 format!("Restored tracked files to vanilla{note}")
+            } else if let Some(ext_pkg) = externally_updated_first {
+                format!(
+                    "Reset incomplete ({} errors): {} was updated outside RL Swapper (e.g. game patch). Open BACKUPS -> Fix Issues to accept the new vanilla file.",
+                    failed_pkgs.len(),
+                    ext_pkg
+                )
             } else {
                 format!(
                     "Reset incomplete ({} errors). Check original files and Backup Health. First failure: {}",
@@ -2048,10 +2075,10 @@ impl RLSwapperGui {
                     return;
                 }
                 for pkg in &clean_targets {
-                    let valid = if pkg.eq_ignore_ascii_case("TAInput.ini") {
-                        ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file())
-                    } else if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
-                        ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file())
+                    let valid = if pkg.eq_ignore_ascii_case("TAInput.ini")
+                        || pkg.eq_ignore_ascii_case("TASystemSettings.ini")
+                    {
+                        true
                     } else {
                         rl_swapper::upk_engine::check_restore_sources(&cdir.join(pkg)).is_ok()
                     };
@@ -2063,9 +2090,11 @@ impl RLSwapperGui {
                 for pkg in &clean_targets {
                     emit_prog(done_steps, total_steps, format!("Restoring {}...", pkg));
                     let restored = if pkg.eq_ignore_ascii_case("TAInput.ini") {
-                        restore_input_ini_backup().is_ok()
+                        let bak_ex = ta_input_ini_path().is_some_and(|p| ta_input_bak_path(&p).is_file());
+                        !bak_ex || restore_input_ini_backup().is_ok()
                     } else if pkg.eq_ignore_ascii_case("TASystemSettings.ini") {
-                        restore_graphics_ini_backup().is_ok()
+                        let bak_ex = ta_system_settings_path().is_some_and(|p| ta_system_settings_bak_path(&p).is_file());
+                        !bak_ex || restore_graphics_ini_backup().is_ok()
                     } else {
                         restore_or_verify(&cdir.join(pkg))
                     };

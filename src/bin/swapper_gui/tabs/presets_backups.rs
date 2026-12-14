@@ -291,6 +291,9 @@ impl RLSwapperGui {
                                 if sum.cleaned_stale_baks > 0 {
                                     parts.push(format!("cleaned {} stale .bak", sum.cleaned_stale_baks));
                                 }
+                                if sum.adopted_updated_files > 0 {
+                                    parts.push(format!("adopted {} game-updated file(s)", sum.adopted_updated_files));
+                                }
                                 if sum.repaired_borders > 0 {
                                     parts.push(format!("fixed {} border(s)", sum.repaired_borders));
                                 }
@@ -318,6 +321,7 @@ impl RLSwapperGui {
                                     (true, format!("Health check: {}", parts.join(" · ")))
                                 };
                                 let mut cleared_pkgs = sum.cleaned_stale_pkgs;
+                                cleared_pkgs.extend(sum.adopted_updated_pkgs);
                                 cleared_pkgs.extend(sum.repaired_border_pkgs);
                                 let sd = StudioStateDelta {
                                     pfp_preview_dirty: sum.repaired_borders > 0 || sum.healed_contaminated_baks > 0,
@@ -385,6 +389,10 @@ impl RLSwapperGui {
                         ui.add_space(20.0);
                         meta_col(ui, "Stale Backups", &rep.stale_vanilla_baks.len().to_string(), LEMON);
                     }
+                    if !rep.externally_updated_files.is_empty() {
+                        ui.add_space(20.0);
+                        meta_col(ui, "Game-Updated", &rep.externally_updated_files.len().to_string(), LEMON);
+                    }
                 });
                 if !rep.contaminated_backups.is_empty() {
                     ui.add_space(6.0);
@@ -415,6 +423,40 @@ impl RLSwapperGui {
                                     ))
                                     .font(FontId::monospace(10.2))
                                     .color(CORAL),
+                                )
+                                .wrap(),
+                            );
+                        });
+                }
+                if !rep.externally_updated_files.is_empty() {
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, LEMON))
+                        .rounding(Rounding::ZERO)
+                        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                        .show(ui, |ui| {
+                            let sample: Vec<&str> = rep
+                                .externally_updated_files
+                                .iter()
+                                .take(3)
+                                .map(String::as_str)
+                                .collect();
+                            let more = rep.externally_updated_files.len().saturating_sub(sample.len());
+                            let list_str = if more > 0 {
+                                format!("{} (+{} more)", sample.join(", "), more)
+                            } else {
+                                sample.join(", ")
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "INFO: {} file(s) were updated by Rocket League while an older backup was active: {}. Click 'Fix Issues' to archive the old pre-patch backup and accept the new vanilla file.",
+                                        rep.externally_updated_files.len(),
+                                        list_str
+                                    ))
+                                    .font(FontId::monospace(10.2))
+                                    .color(LEMON),
                                 )
                                 .wrap(),
                             );

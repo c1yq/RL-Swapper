@@ -2545,6 +2545,11 @@ impl eframe::App for RLSwapperGui {
                 self.render_update_modal(ctx);
             } else if self.show_reset_modal {
                 self.render_reset_modal(ctx);
+            } else if self.catalog_report.open {
+                if let Some(copied) = self.catalog_report.render(ctx) {
+                    self.status_is_error = false;
+                    self.status_text = format!("Copied {} package entries to clipboard", copied);
+                }
             }
         }
         if let Some(ref mut intro) = self.intro {

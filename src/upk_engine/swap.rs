@@ -1640,6 +1640,7 @@ pub struct CookedHealthReport {
     pub damaged_avatar_borders: Vec<String>,
     pub contaminated_backups: Vec<(String, String)>,
     pub stale_vanilla_baks: Vec<String>,
+    pub externally_updated_files: Vec<String>,
     pub cache_file_count: usize,
     pub cache_bytes: u64,
     pub underpass_swapped: bool,
@@ -1653,8 +1654,10 @@ pub struct HealthRepairSummary {
     pub healed_contaminated_baks: usize,
     pub unrecoverable_contaminated: Vec<String>,
     pub cleaned_stale_baks: usize,
+    pub adopted_updated_files: usize,
     pub cleaned_temp_files: usize,
     pub cleaned_stale_pkgs: Vec<String>,
+    pub adopted_updated_pkgs: Vec<String>,
     pub repaired_border_pkgs: Vec<String>,
 }
 
@@ -1667,6 +1670,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         damaged_avatar_borders: Vec::new(),
         contaminated_backups: Vec::new(),
         stale_vanilla_baks: Vec::new(),
+        externally_updated_files: Vec::new(),
         cache_file_count: 0,
         cache_bytes: 0,
         underpass_swapped: false,
@@ -1706,7 +1710,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
     }
 
     if !bak_check_items.is_empty() {
-        let checked: Vec<(Option<(String, String)>, Option<String>)> = bak_check_items
+        let checked: Vec<(Option<(String, String)>, Option<String>, Option<String>)> = bak_check_items
             .into_par_iter()
             .map(|(base_pkg, bak_p, live_p)| {
                 let contam = detect_file_contamination(&bak_p, Some(&live_p))
@@ -1725,26 +1729,40 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
                         false
                     };
                     if live_eq_bak {
-                        Some(base_pkg)
+                        Some(base_pkg.clone())
                     } else {
                         None
                     }
                 } else {
                     None
                 };
-                (contam, stale)
+                let ext_updated = if stale.is_none()
+                    && live_p.is_file()
+                    && check_live_identity(&live_p).is_err()
+                    && validate_backup_file_integrity(&live_p)
+                    && detect_file_contamination(&live_p, Some(&live_p)).is_none()
+                {
+                    Some(base_pkg)
+                } else {
+                    None
+                };
+                (contam, stale, ext_updated)
             })
             .collect();
-        for (c, s) in checked {
+        for (c, s, u) in checked {
             if let Some(item) = c {
                 rep.contaminated_backups.push(item);
             }
             if let Some(pkg) = s {
                 rep.stale_vanilla_baks.push(pkg);
             }
+            if let Some(pkg) = u {
+                rep.externally_updated_files.push(pkg);
+            }
         }
         rep.contaminated_backups.sort_by(|a, b| a.0.cmp(&b.0));
         rep.stale_vanilla_baks.sort();
+        rep.externally_updated_files.sort();
     }
 
     if !border_candidates.is_empty() {
@@ -1861,6 +1879,15 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
                 sum.cleaned_stale_baks += 1;
                 sum.cleaned_stale_pkgs.push(pkg.clone());
             }
+        }
+    }
+
+    // 3b. Adopt valid post-patch vanilla files updated outside RL Swapper (archiving old vault copy first)
+    for pkg in &rep.externally_updated_files {
+        let live_p = resolve_live_path(pkg);
+        if adopt_externally_updated_vanilla(&live_p).is_ok() {
+            sum.adopted_updated_files += 1;
+            sum.adopted_updated_pkgs.push(pkg.clone());
         }
     }
 

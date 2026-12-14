@@ -1219,7 +1219,7 @@ pub fn validate_backup_file_integrity(path: &Path) -> bool {
 
 /// A live package changed independently of the swapper. Never restore an older
 /// release on top, or silently adopt the change while a swap is active.
-pub(super) fn check_live_identity(path: &Path) -> Result<(), String> {
+pub fn check_live_identity(path: &Path) -> Result<(), String> {
     if !path.try_exists().map_err(|e| e.to_string())? { return Ok(()); }
     let Some(rec) = get_manifest_record(path) else { return Ok(()) };
     let hash = sha256_file_meta(path)?.0;
@@ -1683,6 +1683,48 @@ pub fn check_restore_sources(path: &Path) -> Result<(), String> {
         }
     }
     Err(format!("No verified restore source for {}", path.display()))
+}
+
+/// Adopts a valid, uncontaminated game file that was updated outside RL Swapper
+/// (e.g., by a Rocket League patch or launcher Verify Game Files) while an older
+/// pre-patch `.bak` / manifest entry was still active. Archives the previous
+/// Pristine Vault copy into `Previous versions/` before refreshing the vault.
+pub fn adopt_externally_updated_vanilla(path: &Path) -> Result<(), String> {
+    let lock = acquire_path_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !path.is_file() {
+        return Err(format!("Live file not found: {}", path.display()));
+    }
+    if check_live_identity(path).is_ok() {
+        return Ok(());
+    }
+    if !validate_backup_file_integrity(path) {
+        return Err(format!("Refused invalid or truncated game file: {}", path.display()));
+    }
+    if let Some(reason) = detect_file_contamination(path, Some(path)) {
+        return Err(format!("Refused contaminated live file ({reason}): {}", path.display()));
+    }
+    let (sha, sz, mt) = sha256_file_meta(path)?;
+    if sz == 0 {
+        return Err("Cannot adopt an empty game file".into());
+    }
+    let vpath = vault_backup_path(path);
+    if vpath.is_file() {
+        archive_original(&vpath)?;
+    }
+    atomic_copy_file(path, &vpath)?;
+    if sha256_file_meta(&vpath)?.0 != sha {
+        return Err(format!("Pristine Vault verification failed: {}", vpath.display()));
+    }
+    try_record_pristine(path, sha, sz, mt)?;
+    try_clear_manifest_modded(path)?;
+    let bak = bak_path_for(path);
+    if bak.exists() {
+        remove_file_checked(&bak)?;
+    }
+    prune_revisions_locked(path, &[]);
+    invalidate_avatar_border_cache(path);
+    Ok(())
 }
 
 /// Successful no-op only when the file is proven to match the recorded original.
@@ -2170,5 +2212,50 @@ mod backup_system_tests {
         assert_eq!(strip_bak_suffix_ci("🚀"), "🚀");
         assert_eq!(strip_bak_suffix_ci("a"), "a");
         assert_eq!(strip_bak_suffix_ci("Test.UPK.BAK"), "Test.UPK");
+    }
+
+    #[test]
+    fn health_repair_adopts_externally_updated_vanilla_and_archives_old_vault() {
+        let (root, cooked, _g) = make_isolated_root("adopt_ext_update");
+        let target = cooked.join("Boost_Bubble_SF.upk");
+        let v1 = b"\xc1\x83\x2a\x9eBUBBLE_VANILLA_PRE_PATCH_00000000000000000000000";
+        let modded = b"BUBBLE_SWAPPED_ALPHA_MOD_11111111111111111111111";
+        let v2 = b"\xc1\x83\x2a\x9eBUBBLE_VANILLA_DEC14_PATCH_222222222222222222222";
+
+        fs::write(&target, v1).unwrap();
+        commit_swapped_bytes(&target, modded).unwrap();
+        let old_hash = sha256_bytes(v1);
+
+        // Simulate Rocket League patching the live file while old `.bak` stays behind
+        fs::write(&target, v2).unwrap();
+        assert!(!restore_single_package(&target), "Restore must still refuse to overwrite newer game file");
+
+        let rep = inspect_cooked_health(&cooked);
+        assert!(
+            rep.externally_updated_files.iter().any(|p| p == "Boost_Bubble_SF.upk"),
+            "Health scan must detect externally updated Boost_Bubble_SF.upk: {:?}",
+            rep.externally_updated_files
+        );
+
+        let sum = repair_cooked_health_detailed(&cooked).unwrap();
+        assert_eq!(sum.adopted_updated_files, 1);
+        assert_eq!(sum.adopted_updated_pkgs, vec!["Boost_Bubble_SF.upk".to_string()]);
+        assert!(!bak_path_for(&target).exists(), "Obsolete pre-patch .bak must be removed");
+        assert_eq!(fs::read(&target).unwrap(), v2, "New live vanilla file must remain untouched");
+        assert_eq!(fs::read(vault_backup_path(&target)).unwrap(), v2, "Vault must now hold v2");
+
+        let archived = vault_backup_path(&target)
+            .parent()
+            .unwrap()
+            .join("Previous versions")
+            .join(&old_hash);
+        assert_eq!(fs::read(&archived).unwrap(), v1, "Old pre-patch vault copy must be archived");
+
+        // Subsequent swaps and restores work cleanly against v2
+        commit_swapped_bytes(&target, modded).unwrap();
+        assert!(restore_single_package(&target));
+        assert_eq!(fs::read(&target).unwrap(), v2);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

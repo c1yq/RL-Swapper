@@ -5,10 +5,6 @@ use crate::*;
 impl RLSwapperGui {
     // ── 1. Cosmetics View (Clean Dual Pickers + Plain-English Labels) ────────
     pub(crate) fn render_cosmetics_view(&mut self, ui: &mut egui::Ui) {
-        if let Some(copied) = self.catalog_report.render(ui.ctx()) {
-            self.status_is_error = false;
-            self.status_text = format!("Copied {} package entries to clipboard", copied);
-        }
         self.sync_cosmetic_caches();
         let slot = self.current_slot();
         let is_body_slot = slot == "Body";
