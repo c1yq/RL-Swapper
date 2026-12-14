@@ -131,27 +131,8 @@ impl RLSwapperGui {
         if let Ok(json) = serde_json::to_string_pretty(&self.presets) {
             let _ = atomic_write_bytes(&presets_file_path(), json.as_bytes());
         }
-        let mut active_dirs = HashSet::new();
-        for pr in &self.presets {
-            let pdir = preset_folder_for_name(&pr.name);
-            if !pdir.join("preset.json").is_file() {
-                let _ = save_preset_to_folder(pr);
-            }
-            if let Some(nm) = pdir.file_name().and_then(|s| s.to_str()) {
-                active_dirs.insert(nm.to_lowercase());
-            }
-        }
-        if let Ok(entries) = fs::read_dir(get_presets_dir()) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() && p.join("preset.json").is_file() {
-                    let nm = e.file_name().to_string_lossy().to_lowercase();
-                    if !active_dirs.contains(&nm) {
-                        let _ = fs::remove_dir_all(p);
-                    }
-                }
-            }
-        }
+        // Folder removal belongs only to an explicit delete action. A partial
+        // directory scan or a failed JSON read must never imply deletion.
     }
 
     pub(crate) fn toggle_favorite_pkg(&mut self, pkg_name: &str, item_label: &str) {
@@ -275,110 +256,58 @@ impl RLSwapperGui {
     }
 }
 
-/// Reconciles stale `.bak` / `Pristine Vault` entries right before a manual **Re-Apply All Swaps**:
-/// - Untouched modded files keep their existing `.bak` & `Pristine Vault` intact.
-/// - Files overwritten by a Rocket League update or Verify Game Files clear their stale pre-patch `.bak`
-///   (and stale vault copy if official bytes changed) so re-applying backs up the fresh vanilla files.
-/// Returns `(untouched_preserved, refreshed_updated)`.
-pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> (usize, usize) {
-    let vault_dir = vault_dir_for_cooked(cooked);
-    let _ = cleanup_orphan_temp_files(cooked);
-    let _ = cleanup_orphan_temp_files(&vault_dir);
-
-    let mut bak_entries: Vec<(String, PathBuf, PathBuf)> = Vec::new();
-    let mut handled_low: HashSet<String> = HashSet::new();
-    if let Ok(entries) = fs::read_dir(cooked) {
-        for entry in entries.flatten() {
-            let nm = entry.file_name().to_string_lossy().to_string();
-            let low = nm.to_ascii_lowercase();
-            if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
-                let base = nm[..nm.len() - 4].to_string();
-                let live = cooked.join(&base);
-                handled_low.insert(base.to_ascii_lowercase());
-                bak_entries.push((base, entry.path(), live));
-            }
-        }
-    }
-
-    let mut preserved = 0usize;
-    let mut refreshed = 0usize;
-
-    for (_base_name, bak_path, live_path) in bak_entries {
-        if !live_path.is_file() {
-            preserved += 1;
-            continue;
-        }
-        let Ok((live_sha, _, _)) = sha256_file_meta(&live_path) else {
-            preserved += 1;
-            continue;
-        };
-        let vpath = vault_backup_path(&live_path);
-        let rec = get_manifest_record(&live_path);
-        let matches_mod_manifest = rec.as_ref().and_then(|r| r.modded_sha256.as_ref()).is_some_and(|msha| {
-            let sz_ok = rec
-                .as_ref()
-                .and_then(|r| r.modded_size)
-                .and_then(|ms| fs::metadata(&live_path).ok().map(|m| m.len() == ms))
-                .unwrap_or(true);
-            sz_ok
-                && live_sha == *msha
-                && rec.as_ref().and_then(|r| r.pristine_sha256.as_deref()) != Some(live_sha.as_str())
-        });
-        let live_still_modded =
-            matches_mod_manifest || detect_file_contamination(&live_path, Some(&live_path)).is_some();
-
-        if live_still_modded {
-            preserved += 1;
-            continue;
-        }
-
-        let matches_pristine = sha256_file_meta(&bak_path)
-            .ok()
-            .is_some_and(|(bh, _, _)| live_sha == bh);
-
-        let _ = remove_file_checked(&bak_path);
-        if matches_pristine {
-            clear_manifest_modded(&live_path);
-        } else {
-            let _ = remove_file_checked(&vpath);
-            remove_manifest_record(&live_path);
-        }
-        refreshed += 1;
-    }
-
-    // Also purge any stale vaulted-only copies whose live file was updated to new official bytes
-    if let Ok(entries) = fs::read_dir(&vault_dir) {
-        for entry in entries.flatten() {
-            let vp = entry.path();
-            if !vp.is_file() {
-                continue;
-            }
-            let nm = entry.file_name().to_string_lossy().to_string();
-            let low = nm.to_ascii_lowercase();
-            if handled_low.contains(&low) {
-                continue;
-            }
-            let live = cooked.join(&nm);
-            if !live.is_file() || detect_file_contamination(&live, Some(&live)).is_some() {
-                continue;
-            }
-            let same_bytes = match (fs::metadata(&vp), fs::metadata(&live)) {
-                (Ok(vm), Ok(lm)) if vm.len() == lm.len() => {
-                    match (sha256_file_meta(&vp), sha256_file_meta(&live)) {
-                        (Ok((vh, _, _)), Ok((lh, _, _))) => vh == lh,
-                        _ => false,
-                    }
-                }
-                _ => false,
+/// Only clear redundant backups after the live bytes match the recorded original.
+/// A different digest alone cannot distinguish a game update from a damaged file.
+pub(crate) fn reconcile_stale_backups_before_reapply(cooked: &Path) -> Result<(usize, usize), String> {
+    let vault = vault_dir_for_cooked(cooked);
+    let mut names = HashSet::new();
+    for dir in [cooked, vault.as_path()] {
+        for entry in fs::read_dir(dir).map_err(|e| format!("Cannot inspect {}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let lower = name.to_ascii_lowercase();
+            let base = if dir == cooked {
+                if !lower.ends_with(".bak") { continue; }
+                &name[..name.len() - 4]
+            } else {
+                &name
             };
-            if !same_bytes {
-                let _ = remove_file_checked(&vp);
-                remove_manifest_record(&live);
+            if [".upk", ".bnk", ".bin"].iter().any(|ext| base.to_ascii_lowercase().ends_with(ext)) {
+                names.insert(base.to_owned());
             }
         }
     }
 
-    (preserved, refreshed)
+    let mut preserved = 0;
+    let mut redundant = Vec::new();
+    for name in names {
+        let live = cooked.join(&name);
+        let bak = bak_path_for(&live);
+        let vp = vault_backup_path(&live);
+        if !live.try_exists().map_err(|e| format!("{name}: {e}"))? {
+            preserved += 1;
+            continue;
+        }
+        let rec = get_manifest_record(&live).unwrap_or_default();
+        let hash = sha256_file_meta(&live)?.0;
+        if rec.pristine_sha256.as_ref() == Some(&hash) {
+            if bak.try_exists().map_err(|e| format!("{name}: {e}"))? {
+                if sha256_file_meta(&bak)?.0 != hash || sha256_file_meta(&vp)?.0 != hash {
+                    return Err(format!("Backup mismatch for {name}. Run Backup Health before re-applying."));
+                }
+                redundant.push((live, bak));
+            }
+        } else if rec.modded_sha256.as_ref() == Some(&hash) {
+            preserved += 1;
+        } else {
+            return Err(format!("Unrecognized game file {name}. Backups preserved. Verify game files and review backups before re-applying."));
+        }
+    }
+    for (live, bak) in &redundant {
+        remove_file_checked(bak)?;
+        clear_manifest_modded(live);
+    }
+    Ok((preserved, redundant.len()))
 }
 
 impl RLSwapperGui {
@@ -698,7 +627,11 @@ impl RLSwapperGui {
     ) {
         match target {
             CropTarget::Pfp => {
-                let _ = save_custom_image_to_library("PFP", &filename, &cropped);
+                if save_custom_image_to_library("PFP", &filename, &cropped).is_none() {
+                    self.status_is_error = true;
+                    self.status_text = format!("Failed saving '{filename}' to Custom Items/PFP");
+                    return;
+                }
                 self.pfp_custom_img = Some(cropped);
                 self.pfp_custom_path = filename.clone();
                 if source_path.is_some() {
@@ -711,7 +644,11 @@ impl RLSwapperGui {
                 self.status_text = format!("Cut 1:1 avatar '{}' (saved to Custom Items/PFP)", filename);
             }
             CropTarget::Banner => {
-                let _ = save_custom_image_to_library("Banners", &filename, &cropped);
+                if save_custom_image_to_library("Banners", &filename, &cropped).is_none() {
+                    self.status_is_error = true;
+                    self.status_text = format!("Failed saving '{filename}' to Custom Items/Banners");
+                    return;
+                }
                 self.banner_custom_img = Some(cropped);
                 self.banner_custom_path = filename.clone();
                 if source_path.is_some() {
@@ -723,7 +660,11 @@ impl RLSwapperGui {
                 self.status_text = format!("Cut 21:5 banner '{}' (saved to Custom Items/Banners)", filename);
             }
             CropTarget::Flag => {
-                let _ = save_custom_image_to_library("Flags", &filename, &cropped);
+                if save_custom_image_to_library("Flags", &filename, &cropped).is_none() {
+                    self.status_is_error = true;
+                    self.status_text = format!("Failed saving '{filename}' to Custom Items/Flags");
+                    return;
+                }
                 self.flag_custom_img = Some(cropped);
                 self.flag_custom_label = filename.clone();
                 if source_path.is_some() {
@@ -735,7 +676,11 @@ impl RLSwapperGui {
                 self.status_text = format!("Cut 10:7 flag '{}' (saved to Custom Items/Flags)", filename);
             }
             CropTarget::LoadingScreen => {
-                let _ = save_custom_image_to_library("Loading Screens", &filename, &cropped);
+                if save_custom_image_to_library("Loading Screens", &filename, &cropped).is_none() {
+                    self.status_is_error = true;
+                    self.status_text = format!("Failed saving '{filename}' to Custom Items/Loading Screens");
+                    return;
+                }
                 self.loading_custom_img = Some(cropped);
                 self.loading_custom_label = filename.clone();
                 if source_path.is_some() {
@@ -1899,7 +1844,12 @@ impl RLSwapperGui {
             let mut extras_removed_ok = true;
             if refresh_updated_backups {
                 emit_prog(0, 0, "Checking vanilla backups...".into());
-                let _ = reconcile_stale_backups_before_reapply(&cdir);
+                if let Err(message) = reconcile_stale_backups_before_reapply(&cdir) {
+                    let _ = tx.send(WorkerEvent::OperationDone {
+                        success: false, message, swapped_pkgs: vec![], cleared_pkgs: vec![], studio_delta: None,
+                    });
+                    return;
+                }
             }
             let clean_targets: Vec<String> = if clean_first {
                 // Fresh disk scan inside worker (avoids stale cached health_report)
@@ -2680,7 +2630,11 @@ impl RLSwapperGui {
         match import_rlpack_or_json_file(p) {
             Ok(pr) => {
                 let name = pr.name.clone();
-                let _ = save_preset_to_folder(&pr);
+                if save_preset_to_folder(&pr).is_none() {
+                    self.status_is_error = true;
+                    self.status_text = format!("Could not save imported preset '{name}'");
+                    return;
+                }
                 self.presets.retain(|existing| {
                     !existing.name.eq_ignore_ascii_case(&pr.name)
                         && preset_folder_key(&existing.name) != preset_folder_key(&pr.name)

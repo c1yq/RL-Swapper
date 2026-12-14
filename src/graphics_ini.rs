@@ -780,14 +780,8 @@ pub fn apply_graphics_ini_settings(
     let patched = patch_system_settings_ini_text(&existing, &overrides);
     let created_bak = !bak.is_file();
     backup_ini_if_needed(&ini_path, &bak)?;
-    let write_res: Result<(), String> = (|| {
-        if ini_path.is_file() {
-            set_readonly(&ini_path, false)?;
-        }
-        crate::upk_engine::atomic_write_bytes(&ini_path, patched.as_bytes())
-            .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"))?;
-        Ok(())
-    })();
+    let write_res = crate::upk_engine::atomic_write_bytes(&ini_path, patched.as_bytes())
+        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
             let _ = fs::remove_file(&bak);
@@ -858,14 +852,8 @@ pub fn import_custom_graphics_ini(
     let bak = ta_system_settings_bak_path(&ini_path);
     let created_bak = !bak.is_file();
     backup_ini_if_needed(&ini_path, &bak)?;
-    let write_res: Result<(), String> = (|| {
-        if ini_path.is_file() {
-            set_readonly(&ini_path, false)?;
-        }
-        crate::upk_engine::atomic_write_bytes(&ini_path, final_txt.as_bytes())
-            .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"))?;
-        Ok(())
-    })();
+    let write_res = crate::upk_engine::atomic_write_bytes(&ini_path, final_txt.as_bytes())
+        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
             let _ = fs::remove_file(&bak);

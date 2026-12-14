@@ -318,6 +318,15 @@ pub fn get_swapper_hub_dir() -> PathBuf {
             return p;
         }
     }
+    if cfg!(test) {
+        static TEST_ROOT: OnceLock<PathBuf> = OnceLock::new();
+        let root = TEST_ROOT.get_or_init(|| {
+            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            std::env::temp_dir().join(format!("rl-lib-{}-{nonce}", std::process::id()))
+        });
+        ensure_hub_subdirs_and_migrate(root, false);
+        return root.clone();
+    }
     static HUB_DIR: OnceLock<PathBuf> = OnceLock::new();
     HUB_DIR
         .get_or_init(|| {
@@ -472,6 +481,8 @@ pub struct BackupFileRecord {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct BackupManifestFile {
+    #[serde(skip)]
+    load_error: Option<String>,
     #[serde(default)]
     version: u32,
     #[serde(default)]
@@ -495,13 +506,19 @@ fn load_or_init_manifest_locked<'a>(
 ) -> &'a mut BackupManifestFile {
     store.entry(hub.to_path_buf()).or_insert_with(|| {
         let mp = manifest_file_path(hub);
-        if let Ok(raw) = fs::read_to_string(&mp) {
-            if let Ok(mut parsed) = serde_json::from_str::<BackupManifestFile>(&raw) {
-                parsed.version = 1;
-                return parsed;
-            }
-        }
+        let load_error = match fs::read_to_string(&mp) {
+            Ok(raw) => match serde_json::from_str::<BackupManifestFile>(&raw) {
+                Ok(mut parsed) => {
+                    parsed.version = 1;
+                    return parsed;
+                }
+                Err(e) => Some(format!("Invalid backup manifest at {}: {e}", mp.display())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(format!("Cannot read backup manifest at {}: {e}", mp.display())),
+        };
         BackupManifestFile {
+            load_error,
             version: 1,
             primary_install_root: None,
             installs: HashMap::new(),
@@ -509,14 +526,13 @@ fn load_or_init_manifest_locked<'a>(
     })
 }
 
-fn save_manifest_atomic(hub: &Path, manifest: &BackupManifestFile) {
-    let mp = manifest_file_path(hub);
-    if let Some(parent) = mp.parent() {
-        let _ = fs::create_dir_all(parent);
+fn save_manifest_atomic(hub: &Path, manifest: &BackupManifestFile) -> Result<(), String> {
+    if let Some(error) = &manifest.load_error {
+        return Err(error.clone());
     }
-    if let Ok(js) = serde_json::to_string_pretty(manifest) {
-        let _ = atomic_write_bytes(&mp, js.as_bytes());
-    }
+    let js = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
+    atomic_write_bytes(&manifest_file_path(hub), &js)
+        .map_err(|e| format!("Failed saving backup manifest: {e}"))
 }
 
 fn with_manifest<R, F: FnOnce(&mut BackupManifestFile, &Path) -> R>(f: F) -> R {
@@ -549,9 +565,14 @@ pub fn get_manifest_record(target_path: &Path) -> Option<BackupFileRecord> {
 }
 
 pub fn record_manifest_pristine(target_path: &Path, sha256: String, size: u64, mtime_secs: u64) {
+    let _ = try_record_pristine(target_path, sha256, size, mtime_secs);
+}
+
+fn try_record_pristine(target_path: &Path, sha256: String, size: u64, mtime_secs: u64) -> Result<(), String> {
     let (inst_key, file_key, orig) = manifest_lookup_keys(target_path);
     with_manifest(|mf, hub| {
-        let entry = mf
+        let mut next = mf.clone();
+        let entry = next
             .installs
             .entry(inst_key)
             .or_default()
@@ -564,14 +585,21 @@ pub fn record_manifest_pristine(target_path: &Path, sha256: String, size: u64, m
         entry.pristine_sha256 = Some(sha256);
         entry.pristine_size = Some(size);
         entry.pristine_mtime_secs = Some(mtime_secs);
-        save_manifest_atomic(hub, mf);
-    });
+        save_manifest_atomic(hub, &next)?;
+        *mf = next;
+        Ok(())
+    })
 }
 
 pub fn record_manifest_modded(target_path: &Path, sha256: String, size: u64, mtime_secs: u64) {
+    let _ = try_record_modded(target_path, sha256, size, mtime_secs);
+}
+
+fn try_record_modded(target_path: &Path, sha256: String, size: u64, mtime_secs: u64) -> Result<(), String> {
     let (inst_key, file_key, orig) = manifest_lookup_keys(target_path);
     with_manifest(|mf, hub| {
-        let entry = mf
+        let mut next = mf.clone();
+        let entry = next
             .installs
             .entry(inst_key)
             .or_default()
@@ -584,8 +612,10 @@ pub fn record_manifest_modded(target_path: &Path, sha256: String, size: u64, mti
         entry.modded_sha256 = Some(sha256);
         entry.modded_size = Some(size);
         entry.modded_mtime_secs = Some(mtime_secs);
-        save_manifest_atomic(hub, mf);
-    });
+        save_manifest_atomic(hub, &next)?;
+        *mf = next;
+        Ok(())
+    })
 }
 
 pub fn clear_manifest_modded(target_path: &Path) {
@@ -597,7 +627,7 @@ pub fn clear_manifest_modded(target_path: &Path) {
                     rec.modded_sha256 = None;
                     rec.modded_size = None;
                     rec.modded_mtime_secs = None;
-                    save_manifest_atomic(hub, mf);
+                    let _ = save_manifest_atomic(hub, mf);
                 }
             }
         }
@@ -609,7 +639,7 @@ pub fn remove_manifest_record(target_path: &Path) {
     with_manifest(|mf, hub| {
         if let Some(inst) = mf.installs.get_mut(&inst_key) {
             if inst.remove(&file_key).is_some() {
-                save_manifest_atomic(hub, mf);
+                let _ = save_manifest_atomic(hub, mf);
             }
         }
     });
@@ -637,7 +667,7 @@ fn resolve_vault_dir_for_root(inst_root: &str, path_is_temp: bool) -> PathBuf {
         match mf.primary_install_root.as_deref() {
             None => {
                 mf.primary_install_root = Some(inst_root.to_string());
-                save_manifest_atomic(hub_ref, mf);
+                let _ = save_manifest_atomic(hub_ref, mf);
                 true
             }
             Some(p) => p == inst_root,
@@ -736,6 +766,21 @@ fn make_temp_sibling(dst: &Path) -> PathBuf {
     }
 }
 
+fn replace_staged_file(tmp: &Path, dst: &Path) -> Result<(), String> {
+    let original = fs::metadata(dst).ok().map(|m| m.permissions()).filter(|p| p.readonly());
+    if original.is_some() {
+        clear_readonly(dst);
+    }
+    if let Err(e) = fs::rename(tmp, dst) {
+        if let Some(permissions) = original {
+            fs::set_permissions(dst, permissions)
+                .map_err(|err| format!("Failed replacing {}: {e}. Cannot restore read-only flag: {err}", dst.display()))?;
+        }
+        return Err(format!("Failed replacing {}: {e}", dst.display()));
+    }
+    Ok(())
+}
+
 /// Atomically writes `data` to `dst` via a same-directory temp file + rename,
 /// clearing any Windows Read-Only attribute on `dst` before and after replacement.
 pub fn atomic_write_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
@@ -751,14 +796,10 @@ pub fn atomic_write_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Failed creating temp file {}: {e}", tmp.display()))?;
         f.write_all(data)
             .map_err(|e| format!("Failed writing temp file {}: {e}", tmp.display()))?;
-        f.flush()
+        f.sync_all()
             .map_err(|e| format!("Failed flushing temp file {}: {e}", tmp.display()))?;
         drop(f);
-        clear_readonly(dst);
-        fs::rename(&tmp, dst)
-            .map_err(|e| format!("Failed replacing {}: {e}", dst.display()))?;
-        clear_readonly(dst);
-        Ok(())
+        replace_staged_file(&tmp, dst)
     })();
     if write_res.is_err() {
         clear_readonly(&tmp);
@@ -781,11 +822,9 @@ pub fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
         fs::copy(src, &tmp)
             .map_err(|e| format!("Failed copying {} -> {}: {e}", src.display(), tmp.display()))?;
         clear_readonly(&tmp);
-        clear_readonly(dst);
-        fs::rename(&tmp, dst)
-            .map_err(|e| format!("Failed replacing {}: {e}", dst.display()))?;
-        clear_readonly(dst);
-        Ok(())
+        fs::OpenOptions::new().write(true).open(&tmp).and_then(|f| f.sync_all())
+            .map_err(|e| format!("Failed syncing {}: {e}", tmp.display()))?;
+        replace_staged_file(&tmp, dst)
     })();
     if copy_res.is_err() {
         clear_readonly(&tmp);
@@ -1053,6 +1092,23 @@ pub fn detect_file_contamination(path: &Path, target_path_hint: Option<&Path>) -
         .to_string_lossy()
         .to_ascii_lowercase();
 
+    // A backup is trusted by positive identity, not merely by absence of known edits.
+    if path != hint {
+        if let Some(error) = with_manifest(|mf, _| mf.load_error.clone()) {
+            return Some(error);
+        }
+        if let Some(expected) = get_manifest_record(&hint).and_then(|r| r.pristine_sha256) {
+            return match sha256_file_meta(path) {
+                Ok((actual, len, _)) if len > 0 && actual == expected => None,
+                Ok(_) => Some("Backup differs from the pristine SHA-256".into()),
+                Err(e) => Some(format!("Cannot verify backup: {e}")),
+            };
+        }
+        if !validate_backup_file_integrity(path) {
+            return Some("Invalid legacy backup header".into());
+        }
+    }
+
     // 1. Manifest modded hash check (exact cryptographic match against what RL Swapper itself wrote)
     if let Some(rec) = get_manifest_record(&hint) {
         if let Some(ref mod_sha) = rec.modded_sha256 {
@@ -1276,6 +1332,23 @@ struct BackupEnsureOutcome {
 /// overwriting an existing clean `Pristine Vault` copy or backing up an already-modified file,
 /// and WITHOUT destructively overwriting `target_path` with `.bak`.
 fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutcome, String> {
+    if let Some(error) = with_manifest(|mf, _| mf.load_error.clone()) {
+        return Err(error);
+    }
+    let outcome = prepare_pristine_backups(target_path)?;
+    let expected = get_manifest_record(target_path).and_then(|r| r.pristine_sha256)
+        .ok_or("Missing pristine hash after backup")?;
+    for path in [&outcome.bak_path, &vault_backup_path(target_path)] {
+        if sha256_file_meta(path)?.0 != expected {
+            return Err(format!("Backup verification failed: {}", path.display()));
+        }
+    }
+    // A cached record alone cannot prove that the manifest is still writable.
+    with_manifest(|mf, hub| save_manifest_atomic(hub, mf))?;
+    Ok(outcome)
+}
+
+fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, String> {
     let bak = bak_path_for(target_path);
     let vpath = vault_backup_path(target_path);
     let fname = target_path
@@ -1302,22 +1375,21 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
             if vpath_exists && vpath_contam.is_none() {
                 // Self-heal contaminated `.bak` from clean Pristine Vault!
                 atomic_copy_file(&vpath, &bak)?;
-                if let Ok((sha, sz, mt)) = sha256_file_meta(&vpath) {
-                    record_manifest_pristine(target_path, sha, sz, mt);
-                }
+                let (sha, sz, mt) = sha256_file_meta(&vpath)?;
+                try_record_pristine(target_path, sha, sz, mt)?;
                 invalidate_avatar_border_cache(target_path);
                 return Ok(BackupEnsureOutcome {
                     bak_path: bak,
                     created_bak_now: false,
                 });
             }
-            if is_avatar_border_modified(&bak) && repair_avatar_border_upk(&bak) {
+            if get_manifest_record(target_path).and_then(|r| r.pristine_sha256).is_none()
+                && is_avatar_border_modified(&bak) && repair_avatar_border_upk(&bak) {
                 if !vpath_exists || vpath_contam.is_some() {
-                    let _ = atomic_copy_file(&bak, &vpath);
+                    atomic_copy_file(&bak, &vpath)?;
                 }
-                if let Ok((sha, sz, mt)) = sha256_file_meta(&bak) {
-                    record_manifest_pristine(target_path, sha, sz, mt);
-                }
+                let (sha, sz, mt) = sha256_file_meta(&bak)?;
+                try_record_pristine(target_path, sha, sz, mt)?;
                 return Ok(BackupEnsureOutcome {
                     bak_path: bak,
                     created_bak_now: false,
@@ -1333,16 +1405,15 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
         // `.bak` is clean! Populate missing or contaminated Pristine Vault from `.bak` once.
         if !vpath_exists || vpath_contam.is_some() {
             if fs::metadata(&bak).map(|m| m.len() > 0).unwrap_or(false) {
-                let _ = atomic_copy_file(&bak, &vpath);
+                atomic_copy_file(&bak, &vpath)?;
             }
         }
         if get_manifest_record(target_path)
             .and_then(|r| r.pristine_sha256)
             .is_none()
         {
-            if let Ok((sha, sz, mt)) = sha256_file_meta(&bak) {
-                record_manifest_pristine(target_path, sha, sz, mt);
-            }
+            let (sha, sz, mt) = sha256_file_meta(&bak)?;
+            try_record_pristine(target_path, sha, sz, mt)?;
         }
         return Ok(BackupEnsureOutcome {
             bak_path: bak,
@@ -1377,11 +1448,12 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
 
         if live_is_clean_newer_vanilla {
             let (sha, sz, mt) = sha256_file_meta(target_path)?;
-            if sz > 0 {
-                let _ = atomic_copy_file(target_path, &vpath);
+            if sz == 0 {
+                return Err("Cannot back up an empty file".into());
             }
+            atomic_copy_file(target_path, &vpath)?;
             atomic_copy_file(target_path, &bak)?;
-            record_manifest_pristine(target_path, sha, sz, mt);
+            try_record_pristine(target_path, sha, sz, mt)?;
             return Ok(BackupEnsureOutcome {
                 bak_path: bak,
                 created_bak_now: true,
@@ -1393,9 +1465,8 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
             .and_then(|r| r.pristine_sha256)
             .is_none()
         {
-            if let Ok((sha, sz, mt)) = sha256_file_meta(&vpath) {
-                record_manifest_pristine(target_path, sha, sz, mt);
-            }
+            let (sha, sz, mt) = sha256_file_meta(&vpath)?;
+            try_record_pristine(target_path, sha, sz, mt)?;
         }
         return Ok(BackupEnsureOutcome {
             bak_path: bak,
@@ -1408,6 +1479,11 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
         return Err(format!("Target file not found: {}", target_path.display()));
     }
 
+    if let Some(rec) = get_manifest_record(target_path) {
+        if rec.modded_sha256.is_some() && rec.pristine_sha256.as_ref() != Some(&sha256_file_meta(target_path)?.0) {
+            return Err("Cannot rule out an already-modified file. Verify game files before swapping.".into());
+        }
+    }
     if let Some(reason) = detect_file_contamination(target_path, Some(target_path)) {
         if is_avatar_border_modified(target_path) && repair_avatar_border_upk(target_path) {
             // Repaired avatar border cutout cleanly; continue to back it up below
@@ -1421,11 +1497,12 @@ fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutco
 
     let (sha, sz, mt) = sha256_file_meta(target_path)?;
     // Copy once to Pristine Vault and once to `.bak` (fixes the old double-copy bug!)
-    if sz > 0 {
-        let _ = atomic_copy_file(target_path, &vpath);
+    if sz == 0 {
+        return Err("Cannot back up an empty file".into());
     }
+    atomic_copy_file(target_path, &vpath)?;
     atomic_copy_file(target_path, &bak)?;
-    record_manifest_pristine(target_path, sha, sz, mt);
+    try_record_pristine(target_path, sha, sz, mt)?;
 
     Ok(BackupEnsureOutcome {
         bak_path: bak,
@@ -1449,7 +1526,7 @@ pub fn commit_swapped_bytes(target_path: &Path, data: &[u8]) -> Result<PathBuf, 
     }
     let sha = sha256_bytes(data);
     let (sz, mt) = file_size_mtime_secs(target_path).unwrap_or((data.len() as u64, 0));
-    record_manifest_modded(target_path, sha, sz, mt);
+    try_record_modded(target_path, sha, sz, mt)?;
     invalidate_avatar_border_cache(target_path);
     Ok(outcome.bak_path)
 }
@@ -1469,9 +1546,8 @@ pub fn commit_swapped_copy(src_path: &Path, target_path: &Path) -> Result<PathBu
         }
         return Err(e);
     }
-    if let Ok((sha, sz, mt)) = sha256_file_meta(target_path) {
-        record_manifest_modded(target_path, sha, sz, mt);
-    }
+    let (sha, sz, mt) = sha256_file_meta(target_path)?;
+    try_record_modded(target_path, sha, sz, mt)?;
     invalidate_avatar_border_cache(target_path);
     Ok(outcome.bak_path)
 }
@@ -1577,6 +1653,60 @@ mod backup_system_tests {
         let _ = fs::remove_dir_all(&vdir);
         let _ = fs::create_dir_all(&vdir);
         (root, cooked, guard)
+    }
+
+    #[test]
+    fn restore_checks_pristine_hash_and_preserves_unverified_files() {
+        let (_root, cooked, _guard) = make_isolated_root("verify_restore");
+        let p = cooked.join("Coalesced_INT.bin");
+        let original = b"original content 1234";
+        fs::write(&p, original).unwrap();
+        let bak = commit_swapped_bytes(&p, b"custom").unwrap();
+        fs::write(&bak, b"original content 1235").unwrap();
+        assert_eq!(pristine_source_path_for_swap(&p).unwrap(), vault_backup_path(&p));
+        assert!(restore_single_package(&p));
+        assert_eq!(fs::read(&p).unwrap(), original);
+        commit_swapped_bytes(&p, b"custom").unwrap();
+        fs::write(&bak, b"broken").unwrap();
+        fs::write(vault_backup_path(&p), b"also broken").unwrap();
+        assert!(!restore_single_package(&p));
+        assert_eq!(fs::read(&p).unwrap(), b"custom");
+        assert!(bak.exists());
+    }
+
+    #[test]
+    fn failed_replacement_restores_readonly() {
+        let (_root, cooked, _guard) = make_isolated_root("readonly_failure");
+        let p = cooked.join("settings.ini");
+        fs::write(&p, b"original").unwrap();
+        let mut perm = fs::metadata(&p).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&p, perm).unwrap();
+        assert!(replace_staged_file(&cooked.join("missing.tmp"), &p).is_err());
+        assert!(fs::metadata(&p).unwrap().permissions().readonly());
+        clear_readonly(&p);
+    }
+
+    #[test]
+    fn invalid_manifest_is_not_replaced_with_an_empty_manifest() {
+        let (root, _, _guard) = make_isolated_root("invalid_manifest");
+        let path = manifest_file_path(&root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"{truncated").unwrap();
+        let mut store = HashMap::new();
+        let mf = load_or_init_manifest_locked(&mut store, &root);
+        assert!(save_manifest_atomic(&root, mf).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"{truncated");
+    }
+
+    #[test]
+    fn unavailable_vault_blocks_swap() {
+        let (_root, cooked, _guard) = make_isolated_root("vault_failure");
+        let p = cooked.join("Blocked.upk");
+        fs::write(&p, b"original").unwrap();
+        fs::create_dir(vault_backup_path(&p)).unwrap();
+        assert!(commit_swapped_bytes(&p, b"custom").is_err());
+        assert_eq!(fs::read(p).unwrap(), b"original");
     }
 
     #[test]
@@ -1815,7 +1945,7 @@ mod backup_system_tests {
 
         // Also create a second package where live == `.bak` (stale verified-vanilla `.bak`)
         let verified_pkg = cooked.join("Boost_Bubble_SF.upk");
-        let vbytes = b"VERIFIED_VANILLA_BOOST_BYTES_123456";
+        let vbytes = b"\xc1\x83\x2a\x9eVERIFIED_VANILLA_BOOST_BYTES_123456";
         fs::write(&verified_pkg, vbytes).unwrap();
         fs::write(bak_path_for(&verified_pkg), vbytes).unwrap();
 

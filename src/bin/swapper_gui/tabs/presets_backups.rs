@@ -11,7 +11,11 @@ impl RLSwapperGui {
                 let can_save = !self.is_busy && !self.new_preset_name.trim().is_empty();
                 if white_cta_button(rui, can_save, "Save Preset", 114.0) {
                     let preset = self.build_preset_from_active(&self.new_preset_name);
-                    let _ = save_preset_to_folder(&preset);
+                    if save_preset_to_folder(&preset).is_none() {
+                        self.status_is_error = true;
+                        self.status_text = format!("Could not save preset '{}'", preset.name);
+                        return;
+                    }
                     self.state.active_preset_name = Some(preset.name.clone());
                     self.presets.retain(|p| {
                         !p.name.eq_ignore_ascii_case(&preset.name)
@@ -73,7 +77,11 @@ impl RLSwapperGui {
             });
             if enter_save_preset && !self.is_busy && !self.new_preset_name.trim().is_empty() {
                 let preset = self.build_preset_from_active(&self.new_preset_name);
-                let _ = save_preset_to_folder(&preset);
+                if save_preset_to_folder(&preset).is_none() {
+                    self.status_is_error = true;
+                    self.status_text = format!("Could not save preset '{}'", preset.name);
+                    return;
+                }
                 self.state.active_preset_name = Some(preset.name.clone());
                 self.presets.retain(|p| {
                     !p.name.eq_ignore_ascii_case(&preset.name)
@@ -175,7 +183,7 @@ impl RLSwapperGui {
                                                 if let Some(sp) = rfd::FileDialog::new().set_file_name(&default_nm).save_file() {
                                                     match serde_json::to_string_pretty(&fresh)
                                                         .map_err(|e| format!("Serialize error: {e}"))
-                                                        .and_then(|js| fs::write(&sp, js).map_err(|e| format!("Write failed: {e}")))
+                                                        .and_then(|js| atomic_write_bytes(&sp, js.as_bytes()).map_err(|e| format!("Write failed: {e}")))
                                                     {
                                                         Ok(()) => {
                                                             self.status_is_error = false;
@@ -211,6 +219,20 @@ impl RLSwapperGui {
             });
 
             if let Some(i) = delete_idx {
+                let name = &self.presets[i].name;
+                let folder = preset_folder_for_name(name);
+                if folder.exists() {
+                    if !load_preset_from_folder(&folder).is_some_and(|p| p.name == *name) {
+                        self.status_is_error = true;
+                        self.status_text = "Preset folder changed or unreadable. Nothing deleted.".into();
+                        return;
+                    }
+                    if let Err(e) = fs::remove_dir_all(&folder) {
+                        self.status_is_error = true;
+                        self.status_text = format!("Could not delete preset: {e}");
+                        return;
+                    }
+                }
                 let removed = self.presets.remove(i);
                 if self
                     .state

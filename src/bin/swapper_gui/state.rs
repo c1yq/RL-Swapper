@@ -632,6 +632,7 @@ impl Drop for AudioPreviewPlayer {
 }
 
 pub(crate) enum WorkerEvent {
+    ReplayBackupDone(Result<(usize, PathBuf), String>),
     HealthReady {
         gen: u64,
         report: CookedHealthReport,
@@ -1028,10 +1029,9 @@ pub(crate) fn preset_folder_key(name: &str) -> String {
     sanitize_folder_label(name).to_ascii_lowercase()
 }
 
-pub(crate) fn write_b64_png_to_path(b64: &str, dst: &Path) {
-    if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
-        let _ = atomic_write_bytes(dst, &raw);
-    }
+fn write_b64_png_to_path(b64: &str, dst: &Path) -> Option<()> {
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+    atomic_write_bytes(dst, &raw).ok()
 }
 
 pub(crate) fn read_path_to_b64_png(p: &Path) -> Option<String> {
@@ -1057,17 +1057,17 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
 
     if let Some(ref dec) = pr.custom_decal {
         if let Some(ref b64) = dec.skin_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("decal_skin.png"));
+            write_b64_png_to_path(b64, &dir.join("decal_skin.png"))?;
         } else {
             let _ = fs::remove_file(dir.join("decal_skin.png"));
         }
         if let Some(ref b64) = dec.diffuse_base_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("decal_base.png"));
+            write_b64_png_to_path(b64, &dir.join("decal_base.png"))?;
         } else {
             let _ = fs::remove_file(dir.join("decal_base.png"));
         }
         if let Some(ref b64) = dec.mask_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("decal_mask.png"));
+            write_b64_png_to_path(b64, &dir.join("decal_mask.png"))?;
         } else {
             let _ = fs::remove_file(dir.join("decal_mask.png"));
         }
@@ -1077,24 +1077,24 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
         remove_if("decal_mask.png", true);
     }
     if let Some(ref pfp) = pr.custom_pfp {
-        write_b64_png_to_path(&pfp.image_png_b64, &dir.join("pfp.png"));
+        write_b64_png_to_path(&pfp.image_png_b64, &dir.join("pfp.png"))?;
     } else {
         remove_if("pfp.png", true);
     }
     if let Some(ref ban) = pr.custom_banner {
-        write_b64_png_to_path(&ban.image_png_b64, &dir.join("banner.png"));
+        write_b64_png_to_path(&ban.image_png_b64, &dir.join("banner.png"))?;
     } else {
         remove_if("banner.png", true);
     }
     if let Some(ref ball) = pr.custom_ball {
-        write_b64_png_to_path(&ball.diffuse_png_b64, &dir.join("ball_diffuse.png"));
+        write_b64_png_to_path(&ball.diffuse_png_b64, &dir.join("ball_diffuse.png"))?;
         if let Some(ref b64) = ball.normal_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("ball_normal.png"));
+            write_b64_png_to_path(b64, &dir.join("ball_normal.png"))?;
         } else {
             remove_if("ball_normal.png", true);
         }
         if let Some(ref b64) = ball.mask_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("ball_mask.png"));
+            write_b64_png_to_path(b64, &dir.join("ball_mask.png"))?;
         } else {
             remove_if("ball_mask.png", true);
         }
@@ -1104,17 +1104,17 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
         remove_if("ball_mask.png", true);
     }
     if let Some(ref fl) = pr.custom_flag {
-        write_b64_png_to_path(&fl.image_png_b64, &dir.join("flag.png"));
+        write_b64_png_to_path(&fl.image_png_b64, &dir.join("flag.png"))?;
     } else {
         remove_if("flag.png", true);
     }
     if let Some(ref ld) = pr.custom_loading {
-        write_b64_png_to_path(&ld.image_png_b64, &dir.join("loading.png"));
+        write_b64_png_to_path(&ld.image_png_b64, &dir.join("loading.png"))?;
     } else {
         remove_if("loading.png", true);
     }
     if let Some(ref sk) = pr.custom_sky {
-        write_b64_png_to_path(&sk.image_png_b64, &dir.join("sky.png"));
+        write_b64_png_to_path(&sk.image_png_b64, &dir.join("sky.png"))?;
     } else {
         remove_if("sky.png", true);
     }
@@ -1132,7 +1132,7 @@ pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
     }
 
     let json = serde_json::to_string_pretty(pr).ok()?;
-    fs::write(dir.join("preset.json"), json).ok()?;
+    atomic_write_bytes(&dir.join("preset.json"), json.as_bytes()).ok()?;
     Some(dir)
 }
 
@@ -1223,17 +1223,27 @@ pub(crate) fn load_all_presets_from_hub() -> Vec<LoadoutPreset> {
     // Once migrated (marker file exists), manually deleted preset folders are never resurrected.
     let migrated_marker = presets_root.join(".migrated_v4");
     if !migrated_marker.exists() {
-        if let Ok(raw) = fs::read_to_string(presets_file_path()) {
-            if let Ok(legacy_list) = serde_json::from_str::<Vec<LoadoutPreset>>(&raw) {
-                for pr in legacy_list {
-                    if !map.iter().any(|x| x.name.eq_ignore_ascii_case(&pr.name)) {
-                        let _ = save_preset_to_folder(&pr);
-                        map.push(pr);
+        let mut complete = true;
+        match fs::read_to_string(presets_file_path()) {
+            Ok(raw) => match serde_json::from_str::<Vec<LoadoutPreset>>(&raw) {
+                Ok(list) => {
+                    for pr in list {
+                        if !map.iter().any(|x| x.name.eq_ignore_ascii_case(&pr.name)) {
+                            let folder = preset_folder_for_name(&pr.name);
+                            if folder.join("preset.json").exists() || save_preset_to_folder(&pr).is_none() {
+                                complete = false;
+                            }
+                            map.push(pr);
+                        }
                     }
                 }
-            }
+                Err(_) => complete = false,
+            },
+            Err(e) => complete = e.kind() == std::io::ErrorKind::NotFound,
         }
-        let _ = fs::write(&migrated_marker, b"v4");
+        if complete {
+            let _ = atomic_write_bytes(&migrated_marker, b"v4");
+        }
     }
     map
 }
@@ -1247,7 +1257,9 @@ pub(crate) fn save_custom_image_to_library(category: &str, label: &str, img: &Rg
             .unwrap_or(label),
     );
     let dst = dir.join(format!("{}.png", base));
-    img.save(&dst).ok()?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    atomic_write_bytes(&dst, png.get_ref()).ok()?;
     Some(dst)
 }
 

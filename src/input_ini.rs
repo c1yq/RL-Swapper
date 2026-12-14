@@ -437,12 +437,8 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
     let bak = ta_input_bak_path(&ini);
     let created_bak = !bak.is_file();
     backup_input_ini_if_needed(&ini, &bak)?;
-    let write_res: Result<(), String> = (|| {
-        set_readonly_flag(&ini, false)?;
-        crate::upk_engine::atomic_write_bytes(&ini, patched.as_bytes())
-            .map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
-        Ok(())
-    })();
+    let write_res = crate::upk_engine::atomic_write_bytes(&ini, patched.as_bytes())
+        .map_err(|e| format!("Failed writing TAInput.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
             let _ = fs::remove_file(&bak);
@@ -499,14 +495,8 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
     let bak = ta_input_bak_path(&ini);
     let created_bak = !bak.is_file();
     backup_input_ini_if_needed(&ini, &bak)?;
-    let write_res: Result<(), String> = (|| {
-        if ini.is_file() {
-            set_readonly_flag(&ini, false)?;
-        }
-        crate::upk_engine::atomic_write_bytes(&ini, txt.as_bytes())
-            .map_err(|e| format!("Failed writing TAInput.ini: {e}"))?;
-        Ok(())
-    })();
+    let write_res = crate::upk_engine::atomic_write_bytes(&ini, txt.as_bytes())
+        .map_err(|e| format!("Failed writing TAInput.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
             let _ = fs::remove_file(&bak);

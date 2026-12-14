@@ -76,19 +76,15 @@ impl RLSwapperGui {
                     rui.ctx().request_repaint();
                 }
                 if rui
-                    .add_enabled(!self.replays_cache.is_empty(), pill_button("Backup All to Hub", MINT))
+                    .add_enabled(!self.is_busy && !self.replays_cache.is_empty(), pill_button("Backup All to Hub", MINT))
                     .clicked()
                 {
-                    match backup_all_replays_to_hub() {
-                        Ok((cnt, dir)) => {
-                            self.status_is_error = false;
-                            self.status_text = format!("Backed up {} replay(s) to {}", cnt, dir.display());
-                        }
-                        Err(e) => {
-                            self.status_is_error = true;
-                            self.status_text = e;
-                        }
-                    }
+                    self.is_busy = true;
+                    self.status_is_error = false;
+                    self.status_text = "Backing up replays...".into();
+                    self.spawn_op_with_repaint(|tx| {
+                        let _ = tx.send(WorkerEvent::ReplayBackupDone(backup_all_replays_to_hub()));
+                    });
                 }
                 if rui.add(pill_button("Open Folder", TEXT_SECONDARY)).clicked() {
                     let target_dir = selected

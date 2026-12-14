@@ -1722,18 +1722,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
                     } else {
                         false
                     };
-                    // Also flag `.bak` stale if RL updated/verified `live_p` to clean newer official bytes
-                    // (live has no contamination markers and differs from our recorded `modded_sha256`).
-                    let live_updated_to_new_vanilla = if !live_eq_bak
-                        && detect_file_contamination(&live_p, Some(&live_p)).is_none()
-                    {
-                        get_manifest_record(&live_p)
-                            .and_then(|r| r.modded_sha256)
-                            .is_some_and(|msha| sha256_file_meta(&live_p).is_ok_and(|(lh, _, _)| lh != msha))
-                    } else {
-                        false
-                    };
-                    if live_eq_bak || live_updated_to_new_vanilla {
+                    if live_eq_bak {
                         Some(base_pkg)
                     } else {
                         None
@@ -1810,7 +1799,8 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
                 continue;
             }
         }
-        if is_avatar_border_modified(&bak) && repair_avatar_border_upk(&bak) {
+        if get_manifest_record(&live_p).and_then(|r| r.pristine_sha256).is_none()
+            && is_avatar_border_modified(&bak) && repair_avatar_border_upk(&bak) {
             if !vpath.is_file() || detect_file_contamination(&vpath, Some(&live_p)).is_some() {
                 let _ = atomic_copy_file(&bak, &vpath);
             }
@@ -1841,30 +1831,21 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
         }
     }
 
-    // 3. Remove stale `.bak` files where live game file is already clean vanilla (either byte-identical
-    //    to `.bak` or updated by an official RL patch), refreshing Pristine Vault from the live file if newer.
+    // 3. Recheck all copies immediately before removing a redundant backup.
     for pkg in &rep.stale_vanilla_baks {
         let live_p = resolve_live_path(pkg);
         let bak = bak_path_for(&live_p);
         let vpath = vault_backup_path(&live_p);
         if bak.is_file() && detect_file_contamination(&bak, Some(&live_p)).is_none() {
-            if live_p.is_file()
-                && validate_backup_file_integrity(&live_p)
-                && detect_file_contamination(&live_p, Some(&live_p)).is_none()
-            {
-                let live_differs_from_vault = !vpath.is_file()
-                    || sha256_file_meta(&live_p)
-                        .ok()
-                        .zip(sha256_file_meta(&vpath).ok())
-                        .is_some_and(|((lh, _, _), (vh, _, _))| lh != vh);
-                if live_differs_from_vault {
-                    let _ = atomic_copy_file(&live_p, &vpath);
-                }
-                if let Ok((sha, sz, mt)) = sha256_file_meta(&live_p) {
-                    record_manifest_pristine(&live_p, sha, sz, mt);
-                }
-            } else if !vpath.is_file() && validate_backup_file_integrity(&bak) {
-                let _ = atomic_copy_file(&bak, &vpath);
+            let Ok((hash, _, _)) = sha256_file_meta(&bak) else { continue };
+            if !sha256_file_meta(&live_p).is_ok_and(|(h, _, _)| h == hash) {
+                continue;
+            }
+            if !vpath.exists() && atomic_copy_file(&bak, &vpath).is_err() {
+                continue;
+            }
+            if !sha256_file_meta(&vpath).is_ok_and(|(h, _, _)| h == hash) {
+                continue;
             }
             if remove_file_checked(&bak).is_ok() {
                 clear_manifest_modded(&live_p);
@@ -1918,6 +1899,9 @@ fn rl_tagame_cache_dir() -> Option<PathBuf> {
 
 /// Clears Rocket League's local cooked cache so swapped items & maps appear immediately.
 pub fn clear_rl_texture_cache() {
+    if cfg!(test) || std::env::var_os("RL_SWAPPER_HUB_OVERRIDE").is_some() {
+        return;
+    }
     if let Some(cache_dir) = rl_tagame_cache_dir() {
         if cache_dir.is_dir() {
             if let Ok(entries) = fs::read_dir(&cache_dir) {

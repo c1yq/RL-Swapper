@@ -74,13 +74,12 @@ pub(crate) use rl_swapper::templates::{
 };
 pub(crate) use rl_swapper::upk_engine::{
     append_swap_history_log, atomic_write_bytes, bak_path_for, body_hitbox_for_item,
-    cleanup_orphan_temp_files,
-    clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label, detect_file_contamination,
+    clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label,
     discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_config_dir,
     get_custom_items_dir,
     get_manifest_record, get_presets_dir, get_swapper_hub_dir, infer_platform_from_cooked_dir,
     inspect_cooked_health, inspect_item_color_profile_opt, is_rocket_league_running,
-    load_catalog_items, official_paints, package_needs_restore, remove_file_checked, remove_manifest_record,
+    load_catalog_items, official_paints, package_needs_restore, remove_file_checked,
     repair_cooked_health_detailed, restart_rocket_league,
     restore_single_package, sha256_file_meta, swap_item_packages_with_options,
     swap_item_packages_with_paint_options, vault_backup_path, vault_dir_for_cooked, CarHitbox,
@@ -1543,6 +1542,14 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                 }
+                WorkerEvent::ReplayBackupDone(result) => {
+                    self.is_busy = false;
+                    self.status_is_error = result.is_err();
+                    self.status_text = match result {
+                        Ok((count, dir)) => format!("Backed up {count} replay(s) to {}", dir.display()),
+                        Err(e) => e,
+                    };
+                }
                 WorkerEvent::WorkerPanicked(msg) => {
                     self.is_busy = false;
                     self.op_progress = None;
@@ -2781,6 +2788,7 @@ mod tests {
 
     #[test]
     fn ordered_slots_and_catalog_coverage() {
+        test_hub();
         let items = load_catalog_items(None);
         let mut by_slot: HashMap<String, Vec<CatalogItem>> = HashMap::new();
         for it in items {
@@ -2802,6 +2810,7 @@ mod tests {
 
     #[test]
     fn cosmetic_filtering_hitbox_search_and_swapped_only() {
+        test_hub();
         let dir = std::env::temp_dir().join("rl_gui_test_cosmetic_filter");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -2873,6 +2882,7 @@ mod tests {
 
     #[test]
     fn fifo_eviction_and_paint_specs() {
+        test_hub();
         let mut map = HashMap::new();
         let mut order = VecDeque::new();
         for i in 0..5 {
@@ -2894,6 +2904,7 @@ mod tests {
 
     #[test]
     fn workshop_filtering_sorting_and_counts() {
+        test_hub();
         let ws_items = vec![
             OnlineWorkshopItem {
                 name: "Neon Rings".into(),
@@ -2942,6 +2953,7 @@ mod tests {
 
     #[test]
     fn dropped_file_classifier_and_preset_json_roundtrip() {
+        test_hub();
         let dir = std::env::temp_dir().join("rl_gui_test_drops");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -3309,6 +3321,7 @@ mod tests {
 
     #[test]
     fn slot_switch_with_active_search_never_panics_and_post_swap_resets_paint_and_search() {
+        test_hub();
         let dir = std::env::temp_dir().join("rl_gui_test_slot_switch_and_reset");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -3345,6 +3358,7 @@ mod tests {
 
     #[test]
     fn clicking_exact_item_text_selects_row_via_egui() {
+        test_hub();
         let ctx = egui::Context::default();
         let run_frame = |events: Vec<egui::Event>, time: f64| -> (egui::Rect, (bool, bool)) {
             let mut row_rect = egui::Rect::NOTHING;
@@ -3399,6 +3413,7 @@ mod tests {
 
     #[test]
     fn presets_save_and_restore_custom_studio_decal_pfp_banner_ball() {
+        test_hub();
         let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join("rl_gui_test_studio_preset");
         let _ = fs::remove_dir_all(&dir);
@@ -3497,10 +3512,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // Set once for the entire GUI test process, including any worker threads.
+    fn test_hub() -> &'static PathBuf {
+        static HUB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        HUB.get_or_init(|| {
+            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let root = std::env::temp_dir().join(format!("rl-gui-{}-{nonce}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &root);
+            root
+        })
+    }
+
     static TEST_HUB_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn sync_studio_from_active_reloads_and_resets_studio_widgets() {
+        test_hub();
         let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join("rl_gui_test_sync_studio");
         let _ = fs::remove_dir_all(&dir);
@@ -3571,6 +3599,7 @@ mod tests {
 
     #[test]
     fn crop_target_and_apply_crop_result_produce_exact_aspect_assets() {
+        test_hub();
         let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join("rl_gui_test_crop_apply");
         let _ = fs::remove_dir_all(&dir);
@@ -3611,12 +3640,33 @@ mod tests {
     }
 
     #[test]
-    fn hub_dir_preset_folders_custom_library_and_favorites_work() {
+    fn failed_migration_retries_and_unreadable_presets_survive_saves() {
         let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let hub = std::env::temp_dir().join("rl_gui_test_hub_v8");
-        let _ = fs::remove_dir_all(&hub);
-        std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &hub);
+        let root = test_hub();
+        let marker = get_presets_dir().join(".migrated_v4");
+        let _ = fs::remove_file(&marker);
+        let pr = LoadoutPreset { name: "Retry migration".into(), ..Default::default() };
+        let folder = preset_folder_for_name(&pr.name);
+        fs::create_dir_all(&folder).unwrap();
+        let metadata = folder.join("preset.json");
+        fs::write(&metadata, b"{truncated").unwrap();
+        atomic_write_bytes(&presets_file_path(), &serde_json::to_vec(&[pr]).unwrap()).unwrap();
+        let mut app = make_test_gui(root);
+        app.presets = load_all_presets_from_hub();
+        assert!(!marker.exists());
+        app.save_presets();
+        assert_eq!(fs::read(&metadata).unwrap(), b"{truncated");
+        fs::remove_file(metadata).unwrap();
+        load_all_presets_from_hub();
+        assert!(marker.exists());
+        assert!(load_preset_from_folder(&folder).is_some());
+    }
 
+    #[test]
+    fn hub_dir_preset_folders_custom_library_and_favorites_work() {
+        test_hub();
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hub = test_hub().clone();
         assert_eq!(get_swapper_hub_dir(), hub);
         assert!(get_presets_dir().is_dir());
         assert!(get_custom_items_dir("Decals").is_dir());
@@ -3686,12 +3736,11 @@ mod tests {
         sort_cosmetic_indices_with_favorites(&mut idxs, &items, &favs);
         assert_eq!(idxs, vec![1, 0], "Favorited Octane must sort before Aftershock");
 
-        std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
-        let _ = fs::remove_dir_all(&hub);
     }
 
     #[test]
     fn ascii_bird_intro_flaps_cleanly_from_logo_silhouette() {
+        test_hub();
         let intro = AsciiBirdIntro::new(include_bytes!("../../../assets/logo.png"))
             .expect("AsciiBirdIntro must decode embedded logo.png");
         let count_lit = |t: f32| -> (usize, Vec<bool>) {
@@ -3754,6 +3803,7 @@ mod tests {
 
     #[test]
     fn rounded_icon_has_transparent_corners_and_visible_bird() {
+        test_hub();
         let icon = make_rounded_icon_rgba(include_bytes!("../../../assets/logo.png"), 64)
             .expect("rounded icon must decode logo.png");
         assert_eq!(icon.dimensions(), (64, 64));
@@ -3768,6 +3818,7 @@ mod tests {
 
     #[test]
     fn cosmetics_search_keeps_focus_when_two_tone_row_toggles() {
+        test_hub();
         let dir = std::env::temp_dir().join("rl_gui_test_search_focus_lock");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -3834,14 +3885,13 @@ mod tests {
     }
 
     #[test]
-    fn reapply_backup_reconciliation_refreshes_updated_files_and_keeps_untouched_modded_backups() {
+    fn reapply_preserves_unknown_bytes_and_only_clears_verified_duplicates() {
+        test_hub();
         let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join("rl_gui_test_reapply_reconcile");
         let _ = fs::remove_dir_all(&root);
-        let hub = root.join("Hub");
         let cooked = root.join("TAGame").join("CookedPCConsole");
         fs::create_dir_all(&cooked).unwrap();
-        std::env::set_var("RL_SWAPPER_HUB_OVERRIDE", &hub);
 
         // File A: swapped & UNTOUCHED -> keep .bak & Pristine Vault!
         let file_a = cooked.join("Park_P.upk");
@@ -3864,14 +3914,19 @@ mod tests {
         rl_swapper::upk_engine::commit_swapped_bytes(&file_c, b"BOOST_ALPHA_MOD").unwrap();
         fs::write(&file_c, b"BOOST_VANILLA_ORIGINAL").unwrap();
 
-        let (preserved, refreshed) = ops::reconcile_stale_backups_before_reapply(&cooked);
+        assert!(ops::reconcile_stale_backups_before_reapply(&cooked).is_err());
+        assert!(bak_b.is_file() && vault_backup_path(&file_b).is_file());
+        assert_eq!(fs::read(&file_b).unwrap(), b"OCTANE_NEW_POST_PATCH_OFFICIAL");
+        assert!(bak_path_for(&file_c).is_file());
+        fs::write(&file_b, b"OCTANE_OLD_VANILLA").unwrap();
+        let (preserved, refreshed) = ops::reconcile_stale_backups_before_reapply(&cooked).unwrap();
         assert_eq!(preserved, 1);
         assert_eq!(refreshed, 2);
 
         assert!(bak_path_for(&file_a).is_file(), "Untouched modded file .bak MUST be preserved");
         assert!(vault_backup_path(&file_a).is_file(), "Untouched modded file Vault MUST be preserved");
         assert!(!bak_b.exists(), "Updated file's read-only .bak MUST be removed before re-apply");
-        assert!(!vault_backup_path(&file_b).exists(), "Updated file's stale Vault MUST be removed before re-apply");
+        assert!(vault_backup_path(&file_b).is_file());
         assert!(!bak_path_for(&file_c).exists(), "Verified-vanilla .bak MUST be removed before re-apply");
         assert!(vault_backup_path(&file_c).is_file(), "Identical vanilla Vault copy should be preserved");
 
@@ -3880,18 +3935,18 @@ mod tests {
         fs::write(&file_d, b"DOMINUS_VANILLA").unwrap();
         rl_swapper::upk_engine::commit_swapped_bytes(&file_d, b"DOMINUS_MODDED").unwrap();
         fs::remove_file(&file_d).unwrap();
-        let (pres_d, refr_d) = ops::reconcile_stale_backups_before_reapply(&cooked);
+        let (pres_d, refr_d) = ops::reconcile_stale_backups_before_reapply(&cooked).unwrap();
         assert_eq!(pres_d, 2); // file_a + file_d
         assert_eq!(refr_d, 0);
         assert!(bak_path_for(&file_d).is_file(), "Missing live file .bak MUST be preserved");
         assert!(vault_backup_path(&file_d).is_file(), "Missing live file Vault MUST be preserved");
 
-        std::env::remove_var("RL_SWAPPER_HUB_OVERRIDE");
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn compute_waveform_peaks_normalizes_and_clamps() {
+        test_hub();
         let empty = DecodedPcmAudio {
             sample_rate: 48_000,
             channels: 2,
@@ -3923,6 +3978,7 @@ mod tests {
 
     #[test]
     fn ui_terminal_click_synthesis_generates_clean_stereo_pcm_without_clipping() {
+        test_hub();
         let pcm = ui_sound::synthesize_terminal_click_pcm();
         assert!(pcm.len() >= 256 && pcm.len() % 2 == 0);
         let peak = pcm.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
@@ -3934,6 +3990,7 @@ mod tests {
 
     #[test]
     fn oled_theme_stays_pitch_black_under_windows_light_mode_and_swatch_row_fits_label() {
+        test_hub();
         let ctx = egui::Context::default();
         configure_minimal_black_style(&ctx);
 
