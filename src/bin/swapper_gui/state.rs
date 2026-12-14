@@ -1461,21 +1461,7 @@ pub(crate) fn store_audio_clip(label: &str, ext: &str, raw: &[u8]) -> Result<Pat
         let temp = dir.join(format!(".{}-{}-{}.tmp", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(), &digest[..16]));
         atomic_write_bytes(&temp, raw)?;
-        #[cfg(windows)]
-        let result = {
-            use std::os::windows::ffi::OsStrExt;
-            let source: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
-            let target: Vec<u16> = dst.as_os_str().encode_wide().chain([0]).collect();
-            // SAFETY: both owned NUL-terminated buffers live for the entire call.
-            // MoveFileW fails if another writer has already published the name.
-            if unsafe { winapi::um::winbase::MoveFileW(source.as_ptr(), target.as_ptr()) } == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        };
-        #[cfg(not(windows))]
-        let result = fs::hard_link(&temp, &dst);
+        let result = rl_swapper::upk_engine::publish_new_file(&temp, &dst);
         let _ = fs::remove_file(&temp);
         match result {
             Ok(()) => return Ok(dst),

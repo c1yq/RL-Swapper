@@ -744,7 +744,7 @@ fn clear_readonly(path: &Path) {
     clear_file_readonly(path);
 }
 
-fn make_temp_sibling(dst: &Path) -> PathBuf {
+pub(crate) fn make_temp_sibling(dst: &Path) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let id = SEQ.fetch_add(1, AtomicOrdering::Relaxed);
     let pid = std::process::id();
@@ -772,6 +772,29 @@ fn replace_staged_file(tmp: &Path, dst: &Path) -> Result<(), String> {
         return Err(format!("Failed replacing {}: {e}", dst.display()));
     }
     Ok(())
+}
+
+/// Publish a fully flushed sibling without replacing an earlier backup or clip.
+/// The caller removes the staging path after success or failure.
+pub fn publish_new_file(temp: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let source: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
+        let target: Vec<u16> = dst.as_os_str().encode_wide().chain([0]).collect();
+        if source[..source.len() - 1].contains(&0) || target[..target.len() - 1].contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        // SAFETY: both owned NUL-terminated buffers live for the entire call.
+        // MoveFileW fails if another writer has already published the name.
+        if unsafe { winapi::um::winbase::MoveFileW(source.as_ptr(), target.as_ptr()) } == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    fs::hard_link(temp, dst)
 }
 
 /// Atomically writes `data` to `dst` via a same-directory temp file + rename,

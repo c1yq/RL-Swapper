@@ -14,6 +14,7 @@
 //! 4. `DoubleTapTime` (`[TAGame.PlayerInput_TA]` double-tap registration window)
 //! 5. `bEnableMouseSmoothing` (`[Engine.PlayerInput]` raw vs UE3 frame-smoothed mouse delta)
 
+use crate::graphics_ini::ini_section;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,36 +144,77 @@ const STANDARD_TRIGGER_PAIRS: [(&str, &str); 6] = [
     ("IPT_XBOX_ONE", "XboxTypeS_RightTriggerAxis"),
 ];
 
-fn trigger_value(line: &str) -> Option<std::ops::Range<usize>> {
+struct TriggerEntry<'a> {
+    controller: Option<&'a str>,
+    axis: &'a str,
+    value: std::ops::Range<usize>,
+}
+
+fn trigger_entry(line: &str) -> Option<TriggerEntry<'_>> {
     let (key, rhs) = line.split_once('=')?;
-    if !key.trim().eq_ignore_ascii_case("GamepadDeadzones") || !rhs.to_ascii_lowercase().contains("triggeraxis") {
+    if !key.trim().trim_start_matches(['+', '.']).eq_ignore_ascii_case("GamepadDeadzones") {
         return None;
     }
-    let start = line.len() - rhs.len();
-    let mut offset = start;
-    for part in rhs.split([',', '(', ')']) {
+    let mut controller = None;
+    let mut axis = None;
+    let mut range = None;
+    let mut offset = line.len() - rhs.len();
+    let data = rhs.split([';', '#']).next()?;
+    for part in data.split([',', '(', ')']) {
         if let Some((field, value)) = part.split_once('=') {
-            if field.trim().eq_ignore_ascii_case("DeadZone") {
-                let v = value.trim();
-                if !v.parse::<f32>().ok()?.is_finite() { return None; }
-                let index = offset + part.len() - value.trim_start().len();
-                return Some(index..index + v.len());
+            let field = field.trim();
+            let v = value.trim().trim_matches('"');
+            if field.eq_ignore_ascii_case("Key") {
+                axis = Some(v);
+            } else if field.eq_ignore_ascii_case("Type") {
+                controller = Some(v);
+            } else if field.eq_ignore_ascii_case("DeadZone") {
+                if !v.parse::<f32>().ok()?.is_finite() {
+                    return None;
+                }
+                let index = offset + part.len() - value.len() + value.find(v)?;
+                range = Some(index..index + v.len());
             }
         }
         offset += part.len() + 1;
     }
-    None
+    let axis = axis?;
+    if !STANDARD_TRIGGER_PAIRS.iter().any(|(_, key)| axis.eq_ignore_ascii_case(key)) {
+        return None;
+    }
+    Some(TriggerEntry { controller, axis, value: range? })
 }
 
 fn parse_trigger_deadzone_line(line: &str) -> Option<f32> {
-    line[trigger_value(line)?].parse().ok()
+    line[trigger_entry(line)?.value].parse().ok()
 }
 
 fn patch_trigger_deadzone_line(line: &str, new_dz: f32) -> Option<String> {
-    let range = trigger_value(line)?;
     let mut out = line.to_owned();
-    out.replace_range(range, &fmt_f32_clean(new_dz.clamp(0.0, 0.45)));
+    out.replace_range(trigger_entry(line)?.value, &fmt_f32_clean(new_dz.clamp(0.0, 0.45)));
     Some(out)
+}
+
+/// A file can contain only one trigger or split its entries across repeated sections.
+fn missing_triggers(text: &str) -> [bool; STANDARD_TRIGGER_PAIRS.len()] {
+    let mut missing = [true; STANDARD_TRIGGER_PAIRS.len()];
+    let mut in_player_input = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(line) = ini_section(line) {
+            in_player_input = line.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]");
+        } else if in_player_input {
+            if let Some(entry) = trigger_entry(line) {
+                for (i, (controller, key)) in STANDARD_TRIGGER_PAIRS.iter().enumerate() {
+                    if entry.axis.eq_ignore_ascii_case(key)
+                        && entry.controller.is_none_or(|v| v.eq_ignore_ascii_case(controller))
+                    {
+                        missing[i] = false;
+                    }
+                }
+            }
+        }
+    }
+    missing
 }
 
 pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
@@ -189,7 +231,7 @@ pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
 
     for raw_line in clean.lines() {
         let t = raw_line.trim();
-        if t.starts_with('[') && t.ends_with(']') {
+        if let Some(t) = ini_section(t) {
             sec = if t.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]") {
                 Sec::TaPlayerInput
             } else if t.eq_ignore_ascii_case("[Engine.PlayerInput]") {
@@ -246,7 +288,8 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
     let mut saw_player_input_sec = false;
     let mut saw_engine_input_sec = false;
     let mut wrote_mouse_smoothing = false;
-    // [look_scale, tap_time, double_tap_time, any_trigger_deadzone]
+    let missing = missing_triggers(clean);
+    // [look_scale, tap_time, double_tap_time, missing_triggers_added]
     let mut wrote_ta = [false; 4];
 
     let mouse_smooth_str = if cfg.raw_mouse_input { "false" } else { "true" };
@@ -266,7 +309,10 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
             wrote[2] = true;
         }
         if !wrote[3] {
-            for (ipt, key) in STANDARD_TRIGGER_PAIRS {
+            for ((ipt, key), absent) in STANDARD_TRIGGER_PAIRS.into_iter().zip(missing) {
+                if !absent {
+                    continue;
+                }
                 lines.push(format!(
                     "GamepadDeadzones=( Type={}, Key={}, DeadZone={} )",
                     ipt, key, trig_str
@@ -278,7 +324,7 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
 
     for raw_line in clean.lines() {
         let t = raw_line.trim();
-        if t.starts_with('[') && t.ends_with(']') {
+        if let Some(t) = ini_section(t) {
             if in_engine_input && !wrote_mouse_smoothing {
                 out_lines.push(format!("bEnableMouseSmoothing={}", mouse_smooth_str));
                 wrote_mouse_smoothing = true;
@@ -326,7 +372,6 @@ pub fn patch_input_ini_text(txt: &str, cfg: &InputIniSettings) -> String {
         if in_player_input && !t.starts_with(';') && !t.starts_with('#') {
             if let Some(patched_trig) = patch_trigger_deadzone_line(raw_line, cfg.trigger_deadzone) {
                 out_lines.push(patched_trig);
-                wrote_ta[3] = true;
                 continue;
             }
             if let Some((k, _)) = t.split_once('=') {
@@ -433,12 +478,12 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
     if !ini.is_file() {
         return Err(format!("TAInput.ini not found at {}", ini.display()));
     }
-    let orig = crate::graphics_ini::read_ini_text_lossy(&ini)?;
+    let (orig, encoding) = crate::graphics_ini::read_ini_for_edit(&ini)?;
     let patched = patch_input_ini_text(&orig, cfg);
     let bak = ta_input_bak_path(&ini);
     let created_bak = !bak.is_file();
     backup_input_ini_if_needed(&ini, &bak)?;
-    let write_res = crate::upk_engine::atomic_write_bytes(&ini, patched.as_bytes())
+    let write_res = encoding.write(&ini, &patched)
         .map_err(|e| format!("Failed writing TAInput.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
@@ -465,10 +510,8 @@ pub fn restore_input_ini_backup() -> Result<String, String> {
     if !bak.is_file() {
         return Err("No TAInput.ini.swapper-bak backup found.".into());
     }
-    if ini.is_file() {
-        set_readonly_flag(&ini, false)?;
-    }
-    let was_absent = fs::read(&bak).is_ok_and(|b| b == INPUT_INI_ABSENT_MARKER);
+    let was_absent = fs::read(&bak)
+        .map_err(|e| format!("Failed reading TAInput.ini backup: {e}"))? == INPUT_INI_ABSENT_MARKER;
     if was_absent {
         if ini.is_file() {
             crate::upk_engine::remove_file_checked(&ini)
@@ -486,9 +529,9 @@ pub fn restore_input_ini_backup() -> Result<String, String> {
 
 pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String, String> {
     let ini = ta_input_ini_path().ok_or("Could not locate Rocket League Config folder.")?;
-    let txt = crate::graphics_ini::read_ini_text_lossy(src)?;
-    if !txt.contains('[') {
-        return Err("Selected file does not look like a valid Rocket League .ini file.".into());
+    let (txt, encoding) = crate::graphics_ini::read_ini_for_edit(src)?;
+    if !crate::graphics_ini::has_ini_settings(&txt, &["[TAGame.PlayerInput_TA]", "[Engine.PlayerInput]"]) {
+        return Err("Select an input INI with settings under [TAGame.PlayerInput_TA] or [Engine.PlayerInput].".into());
     }
     if let Some(parent) = ini.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -496,7 +539,7 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
     let bak = ta_input_bak_path(&ini);
     let created_bak = !bak.is_file();
     backup_input_ini_if_needed(&ini, &bak)?;
-    let write_res = crate::upk_engine::atomic_write_bytes(&ini, txt.as_bytes())
+    let write_res = encoding.write(&ini, &txt)
         .map_err(|e| format!("Failed writing TAInput.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
@@ -516,6 +559,29 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_partial_trigger_config_keeps_sticks_and_updates_both_axes() {
+        let sample = "[TAGame.PlayerInput_TA]\nGamepadDeadzones=(Type=IPT_PS4,Key=XboxTypeS_LeftX,DeadZone=0.31) ; TriggerAxis settings below\nGamepadDeadzones=(Key=\"XboxTypeS_RightTriggerAxis\", Type=IPT_PS4, DeadZone=0.05)\n";
+        assert_eq!(parse_input_ini_text(sample).trigger_deadzone, 0.05);
+        let cfg = InputIniSettings { trigger_deadzone: 0.2, ..Default::default() };
+        let patched = patch_input_ini_text(sample, &cfg);
+        assert!(patched.contains("LeftX,DeadZone=0.31)"));
+        assert_eq!(patched.matches("DeadZone=0.2").count(), 6);
+        assert_eq!(patched.matches("RightTriggerAxis").count(), 3);
+        assert_eq!(patched.matches("LeftTriggerAxis").count(), 3);
+        assert_eq!(patch_input_ini_text(&patched, &cfg), patched);
+    }
+
+    #[test]
+    fn controller_sections_with_comments_do_not_leak_or_duplicate_triggers() {
+        let input = "[TAGame.PlayerInput_TA] ; first\nGamepadDeadzones=(Type=IPT_PS4,Key=XboxTypeS_LeftTriggerAxis,DeadZone=0.1)\n[Other] ; preserve\nTapTime=42\n[TAGame.PlayerInput_TA]\n+GamepadDeadzones=(Type=IPT_PS4,Key=XboxTypeS_RightTriggerAxis,DeadZone=0.1)\n";
+        let cfg = InputIniSettings { trigger_deadzone: 0.25, ..Default::default() };
+        let patched = patch_input_ini_text(input, &cfg);
+        assert_eq!(patched.matches("DeadZone=0.25").count(), 6);
+        assert!(patched.contains("[Other] ; preserve\nTapTime=42\n"));
+        assert_eq!(patch_input_ini_text(&patched, &cfg), patched);
+    }
 
     #[test]
     fn spaced_trigger_value_is_replaced_once() {

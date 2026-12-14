@@ -14,16 +14,9 @@ impl RLSwapperGui {
         }
     }
 
-    pub(crate) fn render_replays_tab(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn sync_replay_selection(&mut self) -> Vec<usize> {
         let was_dirty = std::mem::take(&mut self.replays_refreshed);
-        let prev_selected_path = self.replays_rename_path.clone();
-        self.ensure_replays_loaded();
-        if self.replays_loading {
-            ui.label("Reading replay headers...");
-            return;
-        }
-
-        let q = self.replays_search.trim().to_ascii_lowercase();
+        let q = self.replays_search.trim().to_lowercase();
         let filtered_idxs: Vec<usize> = self
             .replays_cache
             .iter()
@@ -39,20 +32,33 @@ impl RLSwapperGui {
             .map(|(i, _)| i)
             .collect();
 
-        if was_dirty {
-            if let Some(ref pp) = prev_selected_path {
-                if let Some(pos) = filtered_idxs
-                    .iter()
-                    .position(|&ri| self.replays_cache.get(ri).is_some_and(|r| &r.path == pp))
-                {
-                    self.replays_selected_idx = pos;
-                }
+        // A row number may refer to a different match after a search or refresh.
+        if let Some(path) = self.replays_rename_path.as_ref() {
+            if filtered_idxs.get(self.replays_selected_idx)
+                .is_none_or(|&idx| self.replays_cache[idx].path != *path)
+            {
+                self.replays_selected_idx = filtered_idxs.iter()
+                    .position(|&idx| self.replays_cache[idx].path == *path)
+                    .unwrap_or(0);
             }
+        }
+        if was_dirty {
             self.replays_rename_path = None;
         }
         if self.replays_selected_idx >= filtered_idxs.len() {
             self.replays_selected_idx = filtered_idxs.len().saturating_sub(1);
         }
+        filtered_idxs
+    }
+
+    pub(crate) fn render_replays_tab(&mut self, ui: &mut egui::Ui) {
+        self.ensure_replays_loaded();
+        if self.replays_loading {
+            ui.label("Reading replay headers...");
+            return;
+        }
+
+        let filtered_idxs = self.sync_replay_selection();
         let selected = filtered_idxs
             .get(self.replays_selected_idx)
             .and_then(|&ri| self.replays_cache.get(ri))
@@ -117,7 +123,9 @@ impl RLSwapperGui {
 
             ui.columns(2, |cols| {
                 cols[0].vertical(|ui| {
-                    search_line(ui, &mut self.replays_search, "Search name, arena, player, date...");
+                    if search_line(ui, &mut self.replays_search, "Search name, arena, player, date...") {
+                        self.replays_confirm_delete = None;
+                    }
                     ui.add_space(6.0);
                     list_frame().show(ui, |lui| {
                         if filtered_idxs.is_empty() {
@@ -261,7 +269,11 @@ impl RLSwapperGui {
                                         .hint_text("Enter replay name...")
                                         .font(FontId::monospace(11.0)),
                                 );
-                                if hui.add_enabled(!self.is_busy, pill_button("Save Name", MINT)).clicked() {
+                                if hui.add_enabled(!self.is_busy && r.crc_valid, pill_button("Save Name", MINT))
+                                    .on_disabled_hover_text(if r.crc_valid { "Another operation is running" }
+                                        else { "The header CRC failed. You can still export a copy." })
+                                    .clicked()
+                                {
                                     match rename_replay_in_place(&r.path, &self.replays_rename_buf) {
                                         Ok(()) => {
                                             self.status_is_error = false;
@@ -382,7 +394,10 @@ impl RLSwapperGui {
             });
 
             if let Some(pos) = pick_pos {
-                self.replays_selected_idx = pos;
+                if self.replays_selected_idx != pos {
+                    self.replays_selected_idx = pos;
+                    self.replays_rename_path = None;
+                }
                 self.replays_confirm_delete = None;
             }
         });

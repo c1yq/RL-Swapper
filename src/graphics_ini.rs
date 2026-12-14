@@ -23,7 +23,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn rl_config_dir() -> Option<PathBuf> {
-    if cfg!(test) || std::env::var_os("RL_SWAPPER_HUB_OVERRIDE").is_some() {
+    if cfg!(test) {
+        // Unit tests can run concurrently with unrelated hub override tests.
+        thread_local! {
+            static ROOT: PathBuf = std::env::temp_dir().join(format!(
+                "rl-ini-{}-{:?}-{}", std::process::id(), std::thread::current().id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+            ));
+        }
+        return Some(ROOT.with(Clone::clone));
+    }
+    if std::env::var_os("RL_SWAPPER_HUB_OVERRIDE").is_some() {
         return Some(crate::upk_engine::get_swapper_hub_dir().join("Test Config"));
     }
     let docs = dirs::document_dir()
@@ -469,7 +479,7 @@ pub fn compute_graphics_ini_diff_from_text(
     let mut in_sec = false;
     for raw in txt.lines() {
         let t = raw.trim();
-        if t.starts_with('[') && t.ends_with(']') {
+        if let Some(t) = ini_section(t) {
             in_sec = t.eq_ignore_ascii_case("[SystemSettings]");
             continue;
         }
@@ -504,22 +514,87 @@ pub fn compute_graphics_ini_diff_from_text(
 /// Reads an `.ini` file cleanly across UTF-16 LE/BE BOMs and UTF-8 (stripping any leading UTF-8 BOM).
 pub fn read_ini_text_lossy(path: &Path) -> Result<String, String> {
     let raw = fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
-    let txt = if raw.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else if raw.starts_with(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        String::from_utf8_lossy(&raw).into_owned()
-    };
-    Ok(txt.strip_prefix('\u{feff}').unwrap_or(&txt).to_string())
+    Ok(decode_ini(&raw).0)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum IniEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl IniEncoding {
+    fn encode(self, text: &str) -> Vec<u8> {
+        let mut bytes = match self {
+            Self::Utf8 => Vec::new(),
+            Self::Utf8Bom => vec![0xef, 0xbb, 0xbf],
+            Self::Utf16Le => vec![0xff, 0xfe],
+            Self::Utf16Be => vec![0xfe, 0xff],
+        };
+        match self {
+            Self::Utf8 | Self::Utf8Bom => bytes.extend_from_slice(text.as_bytes()),
+            Self::Utf16Le => bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
+            Self::Utf16Be => bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes)),
+        }
+        bytes
+    }
+
+    pub(crate) fn write(self, path: &Path, text: &str) -> Result<(), String> {
+        crate::upk_engine::atomic_write_bytes(path, &self.encode(text))
+    }
+}
+
+fn decode_ini(raw: &[u8]) -> (String, IniEncoding) {
+    match raw {
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            let little = raw[0] == 0xff;
+            let convert = if little { u16::from_le_bytes } else { u16::from_be_bytes };
+            let units: Vec<_> = rest.chunks_exact(2).map(|p| convert([p[0], p[1]])).collect();
+            let encoding = if little { IniEncoding::Utf16Le } else { IniEncoding::Utf16Be };
+            (String::from_utf16_lossy(&units), encoding)
+        }
+        [0xef, 0xbb, 0xbf, rest @ ..] => (String::from_utf8_lossy(rest).into_owned(), IniEncoding::Utf8Bom),
+        _ => (String::from_utf8_lossy(raw).into_owned(), IniEncoding::Utf8),
+    }
+}
+
+/// A preview can be lossy. An edit must first round-trip the original bytes exactly.
+pub(crate) fn read_ini_for_edit(path: &Path) -> Result<(String, IniEncoding), String> {
+    let raw = fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    let (text, encoding) = decode_ini(&raw);
+    if text.contains('\0') || encoding.encode(&text) != raw {
+        return Err(format!("{} has incomplete or unsupported text encoding. No changes were made.", path.display()));
+    }
+    Ok((text, encoding))
+}
+
+/// Preserve section boundaries even when the header has a trailing comment.
+pub(crate) fn ini_section(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if !line.starts_with('[') {
+        return None;
+    }
+    let (header, tail) = line.split_at(line.find(']')? + 1);
+    let tail = tail.trim_start();
+    (tail.is_empty() || tail.starts_with([';', '#']) || tail.starts_with("//")).then_some(header)
+}
+
+/// Only a real section with at least one active assignment qualifies for import.
+pub(crate) fn has_ini_settings(text: &str, sections: &[&str]) -> bool {
+    let mut in_section = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = ini_section(line)
+                .is_some_and(|header| sections.iter().any(|name| header.eq_ignore_ascii_case(name)));
+        } else if in_section && !line.starts_with([';', '#', '/'])
+            && line.split_once('=').is_some_and(|(key, _)| !key.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Reads the live `TASystemSettings.ini` and computes the diff against `cfg`.
@@ -547,7 +622,7 @@ pub fn patch_system_settings_ini_text(existing_ini: &str, overrides: &[(String, 
 
     for raw in clean_ini.lines() {
         let trimmed = raw.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        if let Some(trimmed) = ini_section(trimmed) {
             if in_sec {
                 for (k, v) in overrides {
                     let lk = k.to_ascii_lowercase();
@@ -596,7 +671,8 @@ pub fn patch_system_settings_ini_text(existing_ini: &str, overrides: &[(String, 
         }
     }
 
-    out_lines.join("\r\n") + "\r\n"
+    let eol = if clean_ini.contains('\n') && !clean_ini.contains("\r\n") { "\n" } else { "\r\n" };
+    out_lines.join(eol) + eol
 }
 
 /// Parses `[SystemSettings]` from `TASystemSettings.ini` text into a `GraphicsIniSettings` snapshot.
@@ -607,7 +683,7 @@ pub fn parse_graphics_settings_from_text(txt_raw: &str) -> GraphicsIniSettings {
     let mut in_sec = false;
     for raw in txt.lines() {
         let t = raw.trim();
-        if t.starts_with('[') && t.ends_with(']') {
+        if let Some(t) = ini_section(t) {
             in_sec = t.eq_ignore_ascii_case("[SystemSettings]");
             continue;
         }
@@ -770,20 +846,20 @@ pub fn apply_graphics_ini_settings(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let bak = ta_system_settings_bak_path(&ini_path);
-    let existing = if ini_path.is_file() {
-        read_ini_text_lossy(&ini_path).map_err(|e| {
+    let (existing, encoding) = if ini_path.is_file() {
+        read_ini_for_edit(&ini_path).map_err(|e| {
             format!(
                 "Failed reading existing TASystemSettings.ini (aborted to avoid data loss): {e}"
             )
         })?
     } else {
-        String::new()
+        (String::new(), IniEncoding::Utf8)
     };
     let overrides = cfg.to_kv_overrides();
     let patched = patch_system_settings_ini_text(&existing, &overrides);
     let created_bak = !bak.is_file();
     backup_ini_if_needed(&ini_path, &bak)?;
-    let write_res = crate::upk_engine::atomic_write_bytes(&ini_path, patched.as_bytes())
+    let write_res = encoding.write(&ini_path, &patched)
         .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
@@ -809,9 +885,9 @@ pub fn import_custom_graphics_ini(
     keep_res: bool,
     lock_readonly: bool,
 ) -> Result<String, String> {
-    let incoming = read_ini_text_lossy(src_ini)?;
-    if !incoming.to_ascii_lowercase().contains("[systemsettings]") {
-        return Err("Selected file does not contain a [SystemSettings] section.".into());
+    let (incoming, encoding) = read_ini_for_edit(src_ini)?;
+    if !has_ini_settings(&incoming, &["[SystemSettings]"]) {
+        return Err("Select a graphics INI with settings under [SystemSettings].".into());
     }
     let ini_path = ta_system_settings_path().ok_or("Could not locate Rocket League Config folder")?;
     if let Some(parent) = ini_path.parent() {
@@ -819,43 +895,44 @@ pub fn import_custom_graphics_ini(
     }
     let mut final_txt = incoming;
     if keep_res && ini_path.is_file() {
-        if let Ok(cur_txt) = read_ini_text_lossy(&ini_path) {
-            let cur_txt = cur_txt.trim_start_matches('\u{feff}');
-            let mut keep_pairs = Vec::new();
-            let mut in_sec = false;
-            for line in cur_txt.lines() {
-                let t = line.trim();
-                if t.starts_with('[') && t.ends_with(']') {
-                    in_sec = t.eq_ignore_ascii_case("[SystemSettings]");
-                    continue;
-                }
-                if in_sec && !t.starts_with(';') && !t.starts_with('#') {
-                    if let Some((k, v)) = t.split_once('=') {
-                        let lk = k.trim().to_ascii_lowercase();
-                        if matches!(
-                            lk.as_str(),
-                            "resx"
-                                | "resy"
-                                | "fullscreen"
-                                | "borderless"
-                                | "usevsync"
-                                | "uncappedframerate"
-                                | "customfps"
-                        ) {
-                            keep_pairs.push((k.trim().to_string(), v.trim().to_string()));
-                        }
+        let (cur_txt, _) = read_ini_for_edit(&ini_path)?;
+        let cur_txt = cur_txt.trim_start_matches('\u{feff}');
+        let mut keep_pairs = Vec::<(String, String)>::new();
+        let mut in_sec = false;
+        for line in cur_txt.lines() {
+            let t = line.trim();
+            if let Some(t) = ini_section(t) {
+                in_sec = t.eq_ignore_ascii_case("[SystemSettings]");
+                continue;
+            }
+            if in_sec && !t.starts_with(';') && !t.starts_with('#') {
+                if let Some((k, v)) = t.split_once('=') {
+                    let lk = k.trim().to_ascii_lowercase();
+                    if matches!(
+                        lk.as_str(),
+                        "resx"
+                            | "resy"
+                            | "fullscreen"
+                            | "borderless"
+                            | "usevsync"
+                            | "uncappedframerate"
+                            | "customfps"
+                    ) {
+                        // Use the effective (last) setting even if the import omits this key.
+                        keep_pairs.retain(|(old, _)| !old.eq_ignore_ascii_case(k.trim()));
+                        keep_pairs.push((k.trim().to_string(), v.trim().to_string()));
                     }
                 }
             }
-            if !keep_pairs.is_empty() {
-                final_txt = patch_system_settings_ini_text(&final_txt, &keep_pairs);
-            }
+        }
+        if !keep_pairs.is_empty() {
+            final_txt = patch_system_settings_ini_text(&final_txt, &keep_pairs);
         }
     }
     let bak = ta_system_settings_bak_path(&ini_path);
     let created_bak = !bak.is_file();
     backup_ini_if_needed(&ini_path, &bak)?;
-    let write_res = crate::upk_engine::atomic_write_bytes(&ini_path, final_txt.as_bytes())
+    let write_res = encoding.write(&ini_path, &final_txt)
         .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
     if let Err(e) = write_res {
         if created_bak {
@@ -881,7 +958,7 @@ fn parse_borderless_from_ini(txt_raw: &str) -> Option<bool> {
     let mut borderless: Option<bool> = None;
     for raw in txt.lines() {
         let t = raw.trim();
-        if t.starts_with('[') && t.ends_with(']') {
+        if let Some(t) = ini_section(t) {
             in_sec = t.eq_ignore_ascii_case("[SystemSettings]");
             if in_sec {
                 found_sec = true;
@@ -925,23 +1002,24 @@ pub fn set_rl_borderless_mode() -> Result<String, String> {
         .map(|m| m.permissions().readonly())
         .unwrap_or(false);
     let bak = ta_system_settings_bak_path(&ini_path);
-    let existing =
-        read_ini_text_lossy(&ini_path).map_err(|e| format!("Failed reading TASystemSettings.ini: {e}"))?;
+    let (existing, encoding) =
+        read_ini_for_edit(&ini_path).map_err(|e| format!("Failed reading TASystemSettings.ini: {e}"))?;
     let overrides = vec![
         ("Fullscreen".to_string(), "False".to_string()),
         ("Borderless".to_string(), "True".to_string()),
     ];
     let patched = patch_system_settings_ini_text(&existing, &overrides);
+    let created_bak = !bak.is_file();
     backup_ini_if_needed(&ini_path, &bak)?;
-    if was_readonly {
-        set_readonly(&ini_path, false)?;
+    if let Err(e) = encoding.write(&ini_path, &patched) {
+        if created_bak {
+            let _ = fs::remove_file(&bak);
+        }
+        return Err(format!("Failed writing TASystemSettings.ini: {e}"));
     }
-    let write_res = crate::upk_engine::atomic_write_bytes(&ini_path, patched.as_bytes())
-        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
     if was_readonly {
-        let _ = set_readonly(&ini_path, true);
+        set_readonly(&ini_path, true)?;
     }
-    write_res?;
     Ok("Switched Rocket League to Borderless (Fullscreen=False, Borderless=True) — restart RL to apply.".into())
 }
 
@@ -953,10 +1031,8 @@ pub fn restore_graphics_ini_backup() -> Result<String, String> {
     if !bak.is_file() {
         return Err("No TASystemSettings.ini backup found yet.".into());
     }
-    if ini_path.is_file() {
-        set_readonly(&ini_path, false)?;
-    }
-    let was_absent = fs::read(&bak).is_ok_and(|b| b == INI_ABSENT_MARKER);
+    let was_absent = fs::read(&bak)
+        .map_err(|e| format!("Failed reading TASystemSettings.ini backup: {e}"))? == INI_ABSENT_MARKER;
     if was_absent {
         if ini_path.is_file() {
             crate::upk_engine::remove_file_checked(&ini_path)
@@ -975,6 +1051,89 @@ pub fn restore_graphics_ini_backup() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_invalid_ini_imports_do_not_overwrite_either_config() {
+        let root = rl_config_dir().unwrap();
+        assert!(root.starts_with(std::env::temp_dir()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("unrelated.ini");
+        fs::write(&file, "; [SystemSettings]\r\n[Unrelated]\r\nTest=True\r\n").unwrap();
+        let gfx_path = ta_system_settings_path().unwrap();
+        let input_path = crate::input_ini::ta_input_ini_path().unwrap();
+        fs::write(&gfx_path, b"graphics settings").unwrap();
+        fs::write(&input_path, b"control bindings").unwrap();
+        let gfx = import_custom_graphics_ini(&file, false, false);
+        let input = crate::input_ini::import_custom_input_ini(&file, false);
+        assert!(gfx.is_err() && input.is_err(), "{gfx:?}, {input:?}");
+        assert_eq!(fs::read(gfx_path).unwrap(), b"graphics settings");
+        assert_eq!(fs::read(input_path).unwrap(), b"control bindings");
+    }
+
+    #[test]
+    fn regression_ini_edits_keep_encoding_and_restore_original_bytes() {
+        use crate::input_ini::*;
+        let root = rl_config_dir().unwrap();
+        assert!(root.starts_with(std::env::temp_dir()));
+        fs::create_dir_all(&root).unwrap();
+        let config = ta_input_ini_path().unwrap();
+        let original = "[TAGame.PlayerInput_TA]\r\n; Caf\u{e9} \u{65e5}\r\nTapTime=0.3\r\n";
+        let cfg = InputPresetId::FastSwivelQuickTap.config();
+        for bom in [&[0xff, 0xfe][..], &[0xfe, 0xff], &[0xef, 0xbb, 0xbf]] {
+            let mut raw = bom.to_vec();
+            match bom[0] {
+                0xff => raw.extend(original.encode_utf16().flat_map(u16::to_le_bytes)),
+                0xfe => raw.extend(original.encode_utf16().flat_map(u16::to_be_bytes)),
+                _ => raw.extend_from_slice(original.as_bytes()),
+            }
+            fs::write(&config, &raw).unwrap();
+            apply_input_ini_settings(&cfg, false).unwrap();
+            assert!(fs::read(&config).unwrap().starts_with(bom));
+            let text = read_ini_text_lossy(&config).unwrap();
+            assert!(text.contains("Caf\u{e9} \u{65e5}"));
+            assert_eq!(parse_input_ini_text(&text).tap_time, cfg.tap_time);
+            restore_input_ini_backup().unwrap();
+            assert_eq!(fs::read(&config).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn graphics_import_keeps_effective_resolution_and_separate_commented_sections() {
+        let root = rl_config_dir().unwrap();
+        assert!(root.starts_with(std::env::temp_dir()));
+        fs::create_dir_all(&root).unwrap();
+        let ini = ta_system_settings_path().unwrap();
+        let source = root.join("community.ini");
+        let original = b"[SystemSettings]\nResX=1280\nResX=2560\nResY=1440\n";
+        fs::write(&ini, original).unwrap();
+        let text = "[SystemSettings] ; game\nFullscreen=True\n[SystemSettingsScreenshot] # photo\nResX=4096\nFullscreen=True\n";
+        fs::write(&source, IniEncoding::Utf16Le.encode(text)).unwrap();
+        import_custom_graphics_ini(&source, true, true).unwrap();
+        set_rl_borderless_mode().unwrap();
+        let data = fs::read(&ini).unwrap();
+        assert!(data.starts_with(&[0xff, 0xfe]));
+        assert!(fs::metadata(&ini).unwrap().permissions().readonly());
+        let edited = read_ini_text_lossy(&ini).unwrap();
+        assert_eq!(parse_borderless_from_ini(&edited), Some(true));
+        assert!(edited.contains("ResX=2560\nResY=1440\n"));
+        assert!(!edited.contains("ResX=1280"));
+        assert!(edited.ends_with("[SystemSettingsScreenshot] # photo\nResX=4096\nFullscreen=True\n"));
+        restore_graphics_ini_backup().unwrap();
+        assert_eq!(fs::read(ini).unwrap(), original);
+    }
+
+    #[test]
+    fn malformed_utf16_is_not_rewritten_or_promoted_to_backup() {
+        let dir = rl_config_dir().unwrap();
+        assert!(dir.starts_with(std::env::temp_dir()));
+        fs::create_dir_all(&dir).unwrap();
+        let ini = ta_system_settings_path().unwrap();
+        let bad = [0xffu8, 0xfe, 0x5b, 0, 0x41];
+        fs::write(&ini, bad).unwrap();
+        assert!(apply_graphics_ini_settings(&GraphicsPresetId::ProEsport.config(), false).is_err());
+        assert_eq!(fs::read(&ini).unwrap(), bad);
+        assert!(!ta_system_settings_bak_path(&ini).exists());
+    }
 
     #[test]
     fn dark_textures_preset_emits_only_verified_dx11_keys_and_preserves_res() {

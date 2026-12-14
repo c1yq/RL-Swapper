@@ -1542,7 +1542,8 @@ impl eframe::App for RLSwapperGui {
                     self.is_busy = false;
                     self.status_is_error = result.is_err();
                     self.status_text = match result {
-                        Ok((count, dir)) => format!("Backed up {count} replay(s) to {}", dir.display()),
+                        Ok((0, _)) => "No new replay copies needed".into(),
+                        Ok((count, dir)) => format!("Saved {count} new replay backup(s) in {}", dir.display()),
                         Err(e) => e,
                     };
                 }
@@ -4068,6 +4069,30 @@ mod tests {
             assert_eq!(fs::read(&bak).unwrap(), b"Original package contents");
             assert_eq!(fs::read(vault_backup_path(&live)).unwrap(), b"Original package contents");
         }
+    }
+
+    #[test]
+    fn replay_search_preserves_the_selected_match_and_folds_unicode() {
+        let _lock = TEST_HUB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = test_hub().join("ReplaySearch");
+        let mut app = make_test_gui(&root);
+        app.replays_cache = ["Warmup", "\u{c9}lite One", "\u{c9}lite Two"].iter().enumerate()
+            .map(|(i, name)| ReplaySummary {
+                path: root.join(format!("{i}.replay")), replay_name: name.to_string(),
+                filename: format!("{i}.replay"), platform: "Epic".into(), size_bytes: 0,
+                modified_epoch: 0, map_name: String::new(), friendly_map: String::new(),
+                date_str: String::new(), match_type: String::new(), team0_score: 0,
+                team1_score: 0, team_size: 1, total_seconds: 0.0, record_fps: 30.0,
+                player_name: String::new(), goals: vec![], crc_valid: true,
+            }).collect();
+        app.replays_rename_path = Some(app.replays_cache[1].path.clone());
+        app.replays_selected_idx = 1;
+        app.replays_search = "\u{c9}LI".into();
+        assert_eq!(app.sync_replay_selection(), [1, 2]);
+        assert_eq!(app.replays_selected_idx, 0);
+        app.replays_search.clear();
+        assert_eq!(app.sync_replay_selection(), [0, 1, 2]);
+        assert_eq!(app.replays_selected_idx, 1);
     }
 
     #[test]

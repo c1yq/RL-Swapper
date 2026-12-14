@@ -1,6 +1,9 @@
 //! Rocket League `.replay` browser, CRC-32 verifier, metadata parser & in-place renamer.
 
-use crate::upk_engine::{get_swapper_hub_dir, read_i32_le, read_u32_le};
+use crate::upk_engine::{
+    atomic_copy_file, get_swapper_hub_dir, make_temp_sibling, publish_new_file, read_i32_le,
+    read_u32_le, sha256_file_meta,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -52,6 +55,8 @@ pub fn discover_replay_dirs() -> Vec<(String, PathBuf)> {
     }
     out
 }
+
+const MAX_REPLAY_HEADER: usize = 16 * 1024 * 1024;
 
 const RL_CRC32_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
@@ -424,7 +429,7 @@ pub fn parse_replay_header_bytes(
     }
     let header_size = read_u32_le(bytes, 0) as usize;
     let header_crc = read_u32_le(bytes, 4);
-    if header_size < 12 || 8 + header_size > bytes.len() {
+    if !(12..=MAX_REPLAY_HEADER).contains(&header_size) || 8 + header_size > bytes.len() {
         return Err(format!("Invalid replay header size ({header_size})"));
     }
     let header = &bytes[8..8 + header_size];
@@ -478,7 +483,7 @@ fn read_replay_header_slice(path: &Path) -> Result<(Vec<u8>, u64, u64), String> 
     let mut prefix = [0u8; 8];
     f.read_exact(&mut prefix).map_err(|e| e.to_string())?;
     let header_size = read_u32_le(&prefix, 0) as usize;
-    if header_size < 12 || header_size > 16 * 1024 * 1024 {
+    if !(12..=MAX_REPLAY_HEADER).contains(&header_size) {
         return Err("Invalid replay header size".into());
     }
     let mut buf = vec![0u8; 8 + header_size];
@@ -521,10 +526,16 @@ pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String>
         return Err("Replay file too small".into());
     }
     let header_size = read_u32_le(&bytes, 0) as usize;
-    if header_size < 12 || 8 + header_size > bytes.len() {
+    if !(12..=MAX_REPLAY_HEADER).contains(&header_size) || 8 + header_size > bytes.len() {
         return Err("Invalid replay header size".into());
     }
     let header = &bytes[8..8 + header_size];
+    if calc_rl_replay_crc32(header) != read_u32_le(&bytes, 4) {
+        return Err("Replay header CRC mismatch. The original file was left unchanged.".into());
+    }
+    if new_name.contains('\0') || new_name.len() > MAX_REPLAY_HEADER {
+        return Err("Invalid replay name. Use a shorter name without null characters.".into());
+    }
     let body = &bytes[8 + header_size..];
 
     let mut off = locate_header_properties_start(header)
@@ -553,7 +564,11 @@ pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String>
         return Err("Could not locate ReplayName slot in header".into());
     };
 
-    let mut new_header = Vec::with_capacity(header.len() + replacement.len());
+    let new_len = header.len() - (splice_end - splice_start) + replacement.len();
+    if new_len > MAX_REPLAY_HEADER {
+        return Err("Replay name would exceed the supported header size.".into());
+    }
+    let mut new_header = Vec::with_capacity(new_len);
     new_header.extend_from_slice(&header[..splice_start]);
     new_header.extend_from_slice(&replacement);
     new_header.extend_from_slice(&header[splice_end..]);
@@ -569,8 +584,11 @@ pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String>
 
     // Verify self-parse before writing to disk
     let check = parse_replay_header_bytes(&out, path.to_path_buf(), "Check", out.len() as u64, 0)?;
-    if !check.crc_valid {
-        return Err("Internal CRC verification failed before writing replay".into());
+    if !check.crc_valid || check.replay_name != cleaned {
+        return Err("Replay name or CRC verification failed before writing replay".into());
+    }
+    if out == bytes {
+        return Ok(());
     }
 
     crate::upk_engine::atomic_write_bytes(path, &out)
@@ -588,21 +606,66 @@ pub fn export_replay_copy(src: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies all discovered `.replay` files into `Downloads\RL Swapper\Backups\Replays\<platform>\`.
+/// Preserve the original filename on the first backup. Different bytes under the
+/// same name get a content-based suffix. Repeated backups reuse identical copies.
+fn backup_replay(src: &Path, folder: &Path) -> Result<bool, String> {
+    let (digest, _, _) = sha256_file_meta(src)?;
+    let name = src.file_name().ok_or("Missing replay filename")?;
+    let stem = src.file_stem().ok_or("Missing replay filename")?;
+    let mut version = stem.to_os_string();
+    version.push(format!("-{}.replay", &digest[..16]));
+    for dst in [folder.join(name), folder.join(version)] {
+        if dst.try_exists().map_err(|e| e.to_string())? {
+            if sha256_file_meta(&dst)?.0 == digest {
+                return Ok(false);
+            }
+            continue;
+        }
+        // Copy to a short staging filename to avoid doubling long replay names.
+        let temp = make_temp_sibling(&folder.join("replay"));
+        let result = (|| {
+            atomic_copy_file(src, &temp)?;
+            if sha256_file_meta(&temp)?.0 != digest {
+                return Err("Replay changed during the backup. Try again when it has finished saving.".to_string());
+            }
+            match publish_new_file(&temp, &dst) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(format!("Cannot save {}: {e}", dst.display())),
+            }
+        })();
+        let _ = fs::remove_file(&temp);
+        if result? {
+            return Ok(true);
+        }
+        if sha256_file_meta(&dst)?.0 == digest {
+            return Ok(false);
+        }
+    }
+    Err(format!("Both backup names are occupied for {}", src.display()))
+}
+
+/// Returns the number of new copies saved in the platform-specific replay folders.
 pub fn backup_all_replays_to_hub() -> Result<(usize, PathBuf), String> {
     let dest_dir = get_swapper_hub_dir().join("Backups").join("Replays");
+    backup_replay_dirs(discover_replay_dirs(), dest_dir)
+}
+
+fn backup_replay_dirs(sources: Vec<(String, PathBuf)>, dest_dir: PathBuf) -> Result<(usize, PathBuf), String> {
     fs::create_dir_all(&dest_dir).map_err(|e| format!("Failed creating backup folder: {e}"))?;
     let mut copied = 0usize;
-    for (plat, src_dir) in discover_replay_dirs() {
+    for (plat, src_dir) in sources {
         let plat_dir = dest_dir.join(plat.to_ascii_lowercase());
         let entries = fs::read_dir(&src_dir).map_err(|e| format!("Cannot read {}: {e}", src_dir.display()))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("Cannot list {}: {e}", src_dir.display()))?;
             let p = entry.path();
-            if p.extension().is_some_and(|ex| ex.eq_ignore_ascii_case("replay")) {
-                crate::upk_engine::atomic_copy_file(&p, &plat_dir.join(entry.file_name()))
+            if p.extension().is_some_and(|ex| ex.eq_ignore_ascii_case("replay"))
+                && entry.file_type().map_err(|e| e.to_string())?.is_file()
+            {
+                let saved = backup_replay(&p, &plat_dir)
                     .map_err(|e| format!("Replay backup stopped after {copied} file(s): {e}"))?;
-                copied += 1;
+                copied += usize::from(saved);
             }
         }
     }
@@ -655,11 +718,57 @@ mod tests {
         full
     }
 
+    fn replay_fixture_dir() -> PathBuf {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rl-replays-{}-{nonce}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn regression_replay_rename_checks_crc_and_name_before_writing() {
+        let root = replay_fixture_dir();
+        let path = root.join("bad-crc.replay");
+        let valid = build_synthetic_replay(Some("Game"));
+        let mut damaged = valid.clone();
+        damaged[4] ^= 1;
+        fs::write(&path, &damaged).unwrap();
+        assert!(rename_replay_in_place(&path, "Next").is_err());
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+        fs::write(&path, &valid).unwrap();
+        assert!(rename_replay_in_place(&path, "two\0names").is_err());
+        assert_eq!(fs::read(&path).unwrap(), valid);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn regression_replay_backups_keep_each_version_once() {
+        let root = replay_fixture_dir();
+        let src = root.join("DemosEpic");
+        fs::create_dir_all(&src).unwrap();
+        let dest = root.join("Backups");
+        let path = src.join("match.replay");
+        let backup = || backup_replay_dirs(vec![("Epic".into(), src.clone())], dest.clone()).unwrap().0;
+        let original = build_synthetic_replay(Some("Game"));
+        fs::write(&path, &original).unwrap();
+        assert_eq!(backup(), 1);
+        let renamed = build_synthetic_replay(Some("Renamed"));
+        fs::write(&path, &renamed).unwrap();
+        assert_eq!(backup(), 1);
+        let copies = dest.join("epic");
+        assert_eq!(fs::read(copies.join("match.replay")).unwrap(), original);
+        fs::create_dir(src.join("folder.replay")).unwrap();
+        assert_eq!(backup(), 0);
+        let bytes: Vec<_> = fs::read_dir(&copies).unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+        assert_eq!(bytes.len(), 2);
+        assert!(bytes.contains(&renamed));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn rename_replay_roundtrip_updates_name_and_preserves_valid_crc() {
-        let dir = std::env::temp_dir().join("rl_test_replay_rename");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = replay_fixture_dir();
         let p = dir.join("sample.replay");
 
         // Case 1: Add ReplayName where none existed
