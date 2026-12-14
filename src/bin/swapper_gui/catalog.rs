@@ -174,7 +174,7 @@ impl CatalogReport {
                 let desc = if self.show_missing {
                     "These catalog packages are absent from this install and hidden in the pickers (Esc closes)."
                 } else {
-                    "These installed filenames suggest cosmetics. Their item mappings are unverified, so this list is read-only (Esc closes)."
+                    "These installed packages aren't in the catalog yet (most require newer AES keys in Config\\keys.txt). Read-only (Esc closes)."
                 };
                 ui.add(
                     egui::Label::new(
@@ -337,6 +337,21 @@ mod tests {
             let item = catalog.iter().find(|it| it.id == id).unwrap();
             assert_eq!(item.product, name);
             assert!(item.asset_package.contains("honduel"));
+        }
+        // Guard against mangled spacing, empty names, or double-spaces in catalog entries
+        for it in &catalog {
+            let p = it.product.as_str();
+            assert!(!p.is_empty(), "Empty product name for {}", it.asset_package);
+            assert_eq!(p.trim(), p, "Leading/trailing whitespace in '{}'", p);
+            assert!(!p.contains("  "), "Double space in '{}'", p);
+            let bytes = p.as_bytes();
+            let mangled_pairs = bytes.len() >= 6
+                && bytes[0].is_ascii_uppercase()
+                && bytes[1] == b' '
+                && bytes[2].is_ascii_uppercase()
+                && bytes[3].is_ascii_lowercase()
+                && bytes[4] == b' ';
+            assert!(!mangled_pairs, "Mangled spacing in '{}' ({})", p, it.asset_package);
         }
     }
 }
