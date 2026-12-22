@@ -496,14 +496,19 @@ fn restore_legacy_scoreboard_packages(cooked_dir: &Path) -> Vec<String> {
                 return false;
             };
             let low = nm.to_ascii_lowercase();
-            low.starts_with("gameinfo_") && low.ends_with("_sf.upk") && bak_path_for(p).is_file()
+            low.starts_with("gameinfo_")
+                && low.ends_with("_sf.upk")
+                && (bak_path_for(p).is_file() || crate::upk_engine::vault_backup_path(p).is_file())
         })
         .collect();
 
     let gi_cleared: Vec<String> = gi_paths
         .par_iter()
         .filter_map(|pkg_path| {
-            let bak = bak_path_for(pkg_path);
+            let pristine_src = pristine_source_path_or_live(pkg_path);
+            if pristine_src == *pkg_path {
+                return None;
+            }
             let fname = pkg_path.file_name()?.to_str()?.to_string();
             let (upk, orig_raw) = unpack_upk_from_disk(pkg_path).ok()?;
             let targets: Vec<(usize, String)> = upk
@@ -525,7 +530,7 @@ fn restore_legacy_scoreboard_packages(cooked_dir: &Path) -> Vec<String> {
             if targets.is_empty() {
                 return None;
             }
-            let (bak_upk, _) = unpack_upk_from_disk(&bak).ok()?;
+            let (bak_upk, _) = unpack_upk_from_disk(&pristine_src).ok()?;
             let mut mod_bytes = upk.file_bytes.clone();
             let mut restored_any = false;
             for (idx, fp_low) in targets {
@@ -556,7 +561,7 @@ fn restore_legacy_scoreboard_packages(cooked_dir: &Path) -> Vec<String> {
             verify_written_upk(&built, pkg_path, None).ok()?;
             // If restoring scorebug exports made the package byte-identical to vanilla `.bak`, restore fully & remove `.bak`
             let built_sha = sha256_bytes(&built);
-            if sha256_file_meta(&bak).is_ok_and(|(bak_sha, _, _)| bak_sha == built_sha) {
+            if sha256_file_meta(&pristine_src).is_ok_and(|(bak_sha, _, _)| bak_sha == built_sha) {
                 if restore_single_package(pkg_path) {
                     return Some(fname);
                 }

@@ -21,7 +21,8 @@ fn main() {
     }
 
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "4.1.0".into());
-    let mut nums: Vec<u16> = version
+    let ver_core = version.split(['-', '+']).next().unwrap_or(&version);
+    let mut nums: Vec<u16> = ver_core
         .split('.')
         .filter_map(|p| p.parse::<u16>().ok())
         .collect();
@@ -29,10 +30,11 @@ fn main() {
         nums.push(0);
     }
     let ver_commas = format!("{},{},{},{}", nums[0], nums[1], nums[2], nums[3]);
-    let ico_rc_path = ico_path.to_string_lossy().replace('\\', "/");
+    let assets_dir = manifest_dir.join("assets");
 
     let rc_contents = format!(
-        r#"1 ICON "{ico}"
+        r#"#pragma code_page(65001)
+1 ICON "icon.ico"
 
 1 VERSIONINFO
 FILEVERSION {ver_commas}
@@ -63,7 +65,6 @@ BEGIN
     END
 END
 "#,
-        ico = ico_rc_path,
         ver_commas = ver_commas,
         ver_str = version,
     );
@@ -87,6 +88,8 @@ END
                 }
             }
             let status = cmd
+                .arg("--include-dir")
+                .arg(&assets_dir)
                 .arg("--input")
                 .arg(&rc_path)
                 .arg("--output-format=coff")
@@ -116,6 +119,9 @@ END
         let res_path = out_dir.join("app_resource.res");
         let status = Command::new(&rc_exe)
             .arg("/nologo")
+            .arg("/c65001")
+            .arg("/i")
+            .arg(&assets_dir)
             .arg("/fo")
             .arg(&res_path)
             .arg(&rc_path)
@@ -354,10 +360,10 @@ fn write_resource_object(
     }
 
     // Assemble COFF object file
-    let (machine, reloc_type): (u16, u16) = if arch == "x86" {
-        (0x014c, 0x0007) // IMAGE_FILE_MACHINE_I386, IMAGE_REL_I386_DIR32NB
-    } else {
-        (0x8664, 0x0003) // IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB
+    let (machine, reloc_type): (u16, u16) = match arch {
+        "x86" => (0x014c, 0x0007),     // IMAGE_FILE_MACHINE_I386, IMAGE_REL_I386_DIR32NB
+        "aarch64" => (0xaa64, 0x0002), // IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB
+        _ => (0x8664, 0x0003),         // IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB
     };
 
     let raw_data_off = 20u32 + 40u32;

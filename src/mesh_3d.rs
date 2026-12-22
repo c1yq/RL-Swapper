@@ -856,13 +856,23 @@ fn sample_rgba_bilinear(img: &RgbaImage, u: f32, v: f32) -> [f32; 4] {
     let vf = v.rem_euclid(1.0) * (h.saturating_sub(1) as f32);
     let x0 = (uf.floor() as u32).min(w - 1);
     let y0 = (vf.floor() as u32).min(h - 1);
-    let px = img.get_pixel(x0, y0).0;
-    [
-        px[0] as f32 / 255.0,
-        px[1] as f32 / 255.0,
-        px[2] as f32 / 255.0,
-        px[3] as f32 / 255.0,
-    ]
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = uf - x0 as f32;
+    let fy = vf - y0 as f32;
+    let p00 = img.get_pixel(x0, y0).0;
+    let p10 = img.get_pixel(x1, y0).0;
+    let p01 = img.get_pixel(x0, y1).0;
+    let p11 = img.get_pixel(x1, y1).0;
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    let mut out = [0.0f32; 4];
+    for c in 0..4 {
+        out[c] = (p00[c] as f32 * w00 + p10[c] as f32 * w10 + p01[c] as f32 * w01 + p11[c] as f32 * w11) / 255.0;
+    }
+    out
 }
 
 /// Renders an interactive 3D car viewport (`dim x dim`) using 2x2 SSAA software z-buffering,
@@ -1363,17 +1373,27 @@ pub fn bake_orthographic_sticker_onto_uv(
                             continue;
                         }
                         let dst = uv_canvas.get_pixel(px as u32, py as u32).0;
+                        let da = dst[3] as f32 / 255.0;
                         let inv = 1.0 - sa;
-                        uv_canvas.put_pixel(
-                            px as u32,
-                            py as u32,
-                            Rgba([
-                                (spx[0] * 255.0 * sa + dst[0] as f32 * inv).clamp(0.0, 255.0) as u8,
-                                (spx[1] * 255.0 * sa + dst[1] as f32 * inv).clamp(0.0, 255.0) as u8,
-                                (spx[2] * 255.0 * sa + dst[2] as f32 * inv).clamp(0.0, 255.0) as u8,
-                                (sa * 255.0 + dst[3] as f32 * inv).clamp(0.0, 255.0) as u8,
-                            ]),
-                        );
+                        let out_a = sa + da * inv;
+                        if out_a > 1e-5 {
+                            uv_canvas.put_pixel(
+                                px as u32,
+                                py as u32,
+                                Rgba([
+                                    (((spx[0] * sa + (dst[0] as f32 / 255.0) * da * inv) / out_a) * 255.0)
+                                        .round()
+                                        .clamp(0.0, 255.0) as u8,
+                                    (((spx[1] * sa + (dst[1] as f32 / 255.0) * da * inv) / out_a) * 255.0)
+                                        .round()
+                                        .clamp(0.0, 255.0) as u8,
+                                    (((spx[2] * sa + (dst[2] as f32 / 255.0) * da * inv) / out_a) * 255.0)
+                                        .round()
+                                        .clamp(0.0, 255.0) as u8,
+                                    (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+                                ]),
+                            );
+                        }
                     }
                 }
             }

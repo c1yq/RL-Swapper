@@ -215,6 +215,19 @@ impl RLSwapperGui {
         self.audio_pkg_bnk_cache.clear();
         self.audio_pkg_resolving.clear();
         self.audio_item_bnk_map.clear();
+        self.audio_bnk_cache.clear();
+        self.audio_bnk_cache_key = (String::new(), 0);
+        self.audio_bnk_scanning = false;
+        self.audio_bnk_scan_gen = self.audio_bnk_scan_gen.wrapping_add(1);
+        self.gameplay_sfx_cache.clear();
+        self.gameplay_sfx_cache_key = (String::new(), 0);
+        self.gameplay_sfx_scanning = false;
+        self.gameplay_sfx_scan_gen = self.gameplay_sfx_scan_gen.wrapping_add(1);
+        self.audio_cached_donors.clear();
+        self.audio_cached_targets.clear();
+        self.audio_donor_cache_key = (usize::MAX, String::new(), 0, 0);
+        self.audio_target_cache_key = (usize::MAX, String::new(), 0, 0);
+        self.decal_failed_meshes.clear();
         self.workshop_missing_deps.clear();
         self.stop_audio_preview();
     }
@@ -242,6 +255,28 @@ impl RLSwapperGui {
         self.loading_targets = list_loading_screen_targets(&folder);
         self.sky_arenas = list_sky_arenas(&folder);
         self.decal_meshes.clear();
+        self.decal_failed_meshes.clear();
+        // Reconcile shared Documents INI backups across Epic <-> Steam install switches
+        if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+            self.gfx_cfg = cfg;
+            self.gfx_ini_readonly_now = ro;
+            self.gfx_has_backup = bak;
+            self.gfx_diff_cache_dirty = true;
+            if !bak {
+                self.state.active_swaps.remove("tasystemsettings.ini");
+                self.state.swap_history.retain(|x| x != "tasystemsettings.ini");
+                self.state.active_graphics_preset = None;
+            }
+        }
+        if let Some((cfg, ro, bak)) = read_current_input_settings() {
+            self.inp_cfg = cfg;
+            self.inp_ini_readonly_now = ro;
+            self.inp_has_backup = bak;
+            if !bak {
+                self.state.active_swaps.remove("tainput.ini");
+                self.state.swap_history.retain(|x| x != "tainput.ini");
+            }
+        }
         // Refresh RocketLeague.exe fingerprint for the newly selected folder so switching Epic <-> Steam
         // never triggers a false-positive patch wipe on next launch.
         if let Some(rl_exe) = folder
@@ -843,12 +878,12 @@ impl RLSwapperGui {
         if low.starts_with("avatarborder_") {
             self.pfp_preview_dirty = true;
         }
-        if (low == "gameinfo_soccar_sf.upk"
-            || low.starts_with("gameinfo_")
-            || low == "mutators_sf.upk"
-            || low == "mutators_balls_sf.upk")
-            && !self.state.active_swaps.values().any(|r| r.kind == "BALL")
-            && !self.is_pkg_swapped("GameInfo_Soccar_SF.upk")
+        if low == "gameinfo_soccar_sf.upk"
+            || ((low.starts_with("gameinfo_")
+                || low == "mutators_sf.upk"
+                || low == "mutators_balls_sf.upk")
+                && !self.state.active_swaps.values().any(|r| r.kind == "BALL")
+                && !self.is_pkg_swapped("GameInfo_Soccar_SF.upk"))
         {
             self.state.active_studio.ball = None;
             self.ac_ball_packs.clear();
@@ -864,9 +899,17 @@ impl RLSwapperGui {
                     self.ball_orb_dirty = true;
                 }
             }
+        } else if (low == "mutators_sf.upk" || low == "mutators_balls_sf.upk")
+            && !self.is_pkg_swapped("Mutators_SF.upk")
+            && !self.is_pkg_swapped("Mutators_Balls_SF.upk")
+        {
+            if let Some(ref mut bl) = self.state.active_studio.ball {
+                bl.include_mutators = false;
+            }
         }
-        if HUD_PACKAGES.iter().any(|h| h.eq_ignore_ascii_case(pkg_name))
-            && !HUD_PACKAGES.iter().any(|h| self.is_pkg_swapped(h))
+        if low == "gfx_hud_sf.upk"
+            || (HUD_PACKAGES.iter().any(|h| h.eq_ignore_ascii_case(pkg_name))
+                && !HUD_PACKAGES.iter().any(|h| self.is_pkg_swapped(h)))
         {
             self.state.active_studio.hud = None;
         }
@@ -1063,6 +1106,9 @@ impl RLSwapperGui {
             }
         }
 
+        if !self.has_active_loadout() {
+            self.state.active_preset_name = None;
+        }
         clear_rl_texture_cache();
         self.bump_swaps_revision();
         self.save_state();
@@ -1376,8 +1422,8 @@ impl RLSwapperGui {
                     self.state.active_studio.restore_target(&rec.target_pkg, &rec.kind, prior.studio);
                     if let Some(comp) = sky_lighting_companion_pkg(&rec.target_pkg) {
                         let clow = comp.to_lowercase();
+                        let comp_p = cdir.join(comp);
                         if let Some(comp_prior) = self.state.revisions.get(&clow).and_then(|v| v.last()).cloned() {
-                            let comp_p = cdir.join(comp);
                             let comp_cur = self.state.current_hashes.get(&clow).map(String::as_str).unwrap_or("");
                             if rl_swapper::upk_engine::restore_swap_revision(&comp_p, comp_cur, &comp_prior.digest).is_ok() {
                                 if let Some(cstack) = self.state.revisions.get_mut(&clow) {
@@ -1389,6 +1435,18 @@ impl RLSwapperGui {
                                 self.state.current_hashes.insert(clow.clone(), comp_prior.digest);
                                 self.state.active_studio.restore_target(comp, &rec.kind, comp_prior.studio);
                             }
+                        } else if !self.state.active_studio.sky.as_ref().is_some_and(|s| s.match_lighting)
+                            && (self.is_pkg_swapped(comp) || package_needs_restore(&comp_p))
+                            && restore_or_verify(&comp_p)
+                        {
+                            self.health_bak_set.remove(&clow);
+                            if let Some(ref mut rep) = self.health_report {
+                                rep.bak_filenames.retain(|x| !x.eq_ignore_ascii_case(comp));
+                            }
+                            self.state.active_swaps.remove(&clow);
+                            self.state.forget_revision(&clow);
+                            self.state.swap_history.retain(|x| x != &clow);
+                            self.mark_package_restored_side_effects(comp);
                         }
                     }
                     self.sync_studio_from_active(true);
@@ -1432,6 +1490,9 @@ impl RLSwapperGui {
                             self.mark_package_restored_side_effects(comp);
                         }
                     }
+                }
+                if !self.has_active_loadout() {
+                    self.state.active_preset_name = None;
                 }
                 clear_rl_texture_cache();
                 append_swap_history_log(&format!("UNDO {} ({})", rec.target_desc, rec.target_pkg));
@@ -1682,13 +1743,29 @@ impl RLSwapperGui {
     }
 
     fn build_preset_from_active_ex(&self, name: &str, use_direct_audio_paths: bool) -> LoadoutPreset {
-        let item_swaps: Vec<ActiveSwapRecord> = self
+        let mut item_swaps: Vec<ActiveSwapRecord> = Vec::new();
+        let mut seen_keys: HashSet<String> = HashSet::new();
+        for key in &self.state.swap_history {
+            if let Some(r) = self.state.active_swaps.get(key) {
+                if !r.donor_pkg.is_empty() && !r.target_pkg.is_empty() && seen_keys.insert(key.clone()) {
+                    item_swaps.push(r.clone());
+                }
+            }
+        }
+        let mut leftover_keys: Vec<&String> = self
             .state
             .active_swaps
-            .values()
-            .filter(|r| !r.donor_pkg.is_empty() && !r.target_pkg.is_empty())
-            .cloned()
+            .keys()
+            .filter(|k| !seen_keys.contains(*k))
             .collect();
+        leftover_keys.sort();
+        for key in leftover_keys {
+            if let Some(r) = self.state.active_swaps.get(key) {
+                if !r.donor_pkg.is_empty() && !r.target_pkg.is_empty() {
+                    item_swaps.push(r.clone());
+                }
+            }
+        }
 
         let custom_decal = self.state.active_studio.decal.as_ref().and_then(|d| {
             let skin_png_b64 = d.skin_file.as_deref().and_then(load_studio_png_b64);
@@ -2548,6 +2625,14 @@ impl RLSwapperGui {
                                 });
                             }
                             for (title, pkg) in &succ {
+                                if !sk.match_lighting && !clean_first {
+                                    if let Some(comp) = sky_lighting_companion_pkg(pkg) {
+                                        let comp_p = cdir.join(comp);
+                                        if package_needs_restore(&comp_p) && restore_or_verify(&comp_p) {
+                                            actually_cleared.push(comp.to_string());
+                                        }
+                                    }
+                                }
                                 applied_recs.push(ActiveSwapRecord {
                                     target_pkg: pkg.clone(),
                                     donor_desc: sk.label.clone(),
@@ -3054,11 +3139,16 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn ensure_car_mesh_loaded(&mut self, car_label: &str) {
-        if self.decal_meshes.contains_key(car_label) {
+        if self.decal_meshes.contains_key(car_label) || self.decal_failed_meshes.contains(car_label) {
             return;
         }
-        if let Ok(m) = load_car_body_mesh(Path::new(&self.cooked_dir), car_label) {
-            self.decal_meshes.insert(car_label.to_string(), m);
+        match load_car_body_mesh(Path::new(&self.cooked_dir), car_label) {
+            Ok(m) => {
+                self.decal_meshes.insert(car_label.to_string(), m);
+            }
+            Err(_) => {
+                self.decal_failed_meshes.insert(car_label.to_string());
+            }
         }
     }
 

@@ -1326,10 +1326,20 @@ pub fn inject_paint_color_with_options(
                             .find(|ep| matches!(ep.name.as_str(), "PaintParameterName" | "Key" | "ParameterName") && ep.size >= 8)
                             .map(|kn| upk.resolve_name(read_i32_le(buf, arr_abs + kn.value_offset)))
                             .unwrap_or("");
+                        let allow_primary = plan.matches_target_param(key_nm)
+                            && !is_protected_non_paint_param(key_nm, plan.is_skin_pkg);
                         let chosen = if let Some((snm, srgb)) = sec_param_opt {
-                            if key_nm.eq_ignore_ascii_case(snm) { Some(srgb) } else { primary_rgb }
-                        } else {
+                            if key_nm.eq_ignore_ascii_case(snm) {
+                                Some(srgb)
+                            } else if allow_primary {
+                                primary_rgb
+                            } else {
+                                None
+                            }
+                        } else if allow_primary {
                             primary_rgb
+                        } else {
+                            None
                         };
                         if let Some((r, g, b)) = chosen {
                             if !is_spatial_vector_param_name(key_nm) {
@@ -1695,7 +1705,7 @@ fn insert_vpv_param_into_mic(
     let mut props = Vec::new();
     let limit = orig_ser.len().min(32);
     for st in (0..limit).step_by(4).chain((0..limit).filter(|x| x % 4 != 0)) {
-        let (end_off, parsed, ok) = parse_property_stream(upk, orig_ser, st);
+        let (end_off, parsed, ok) = parse_property_stream_with_extra(upk, added_names, orig_ser, st);
         if ok && !parsed.is_empty() {
             props_end = end_off;
             props = parsed;
@@ -1736,15 +1746,14 @@ fn insert_vpv_param_into_mic(
             let mut rel = 4usize;
             let mut has_param = false;
             for _ in 0..cnt {
-                let (nr, ep, ok) = parse_property_stream(upk, &orig_ser[vrel..vrel + vpv.size], rel);
+                let (nr, ep, ok) = parse_property_stream_with_extra(upk, added_names, &orig_ser[vrel..vrel + vpv.size], rel);
                 if !ok && ep.is_empty() {
                     break;
                 }
                 if ep.iter().any(|x| {
                     x.name == "ParameterName"
                         && x.size >= 8
-                        && upk
-                            .resolve_name(read_i32_le(orig_ser, vrel + x.value_offset))
+                        && resolve_name_with_extra(upk, added_names, read_i32_le(orig_ser, vrel + x.value_offset))
                             .eq_ignore_ascii_case(param_name)
                 }) {
                     has_param = true;
@@ -1761,8 +1770,7 @@ fn insert_vpv_param_into_mic(
             }
         }
     } else if props_end >= 8
-        && upk
-            .resolve_name(read_i32_le(orig_ser, props_end - 8))
+        && resolve_name_with_extra(upk, added_names, read_i32_le(orig_ser, props_end - 8))
             .eq_ignore_ascii_case("None")
     {
         let mut arr_prop = Vec::with_capacity(28 + elem.len());
@@ -1793,14 +1801,41 @@ pub fn build_paint_resized_replacements_with_glow(
     plan: &UpkPaintPlan,
     glow_scale: f32,
 ) -> (Vec<(usize, Vec<u8>)>, Vec<String>, usize) {
-    let (r, g, b) = color.linear_rgb;
+    let opts = MultiTonePaintOptions {
+        primary: Some(color.clone()),
+        secondary: None,
+        glow_scale,
+    };
+    build_paint_resized_replacements_with_options(upk, mod_bytes, &opts, plan)
+}
+
+fn find_mic_props_start_offset(upk: &UnpackedUpk, added_names: &[String], ser: &[u8]) -> usize {
+    let limit = ser.len().min(32);
+    for st in (0..limit).step_by(4).chain((0..limit).filter(|x| x % 4 != 0)) {
+        let (_, parsed, ok) = parse_property_stream_with_extra(upk, added_names, ser, st);
+        if ok && !parsed.is_empty() {
+            return st;
+        }
+    }
+    0
+}
+
+pub fn build_paint_resized_replacements_with_options(
+    upk: &UnpackedUpk,
+    mod_bytes: &[u8],
+    opts: &MultiTonePaintOptions,
+    plan: &UpkPaintPlan,
+) -> (Vec<(usize, Vec<u8>)>, Vec<String>, usize) {
+    let glow_scale = opts.glow_scale;
     let mut added_names: Vec<String> = Vec::new();
     let mut rep_map: HashMap<usize, Vec<u8>> = HashMap::new();
     let mut edits = 0usize;
 
     // 1. Car Bodies: insert TrimColor into ProductAsset_Body_TA.SkinParameters.VectorParameters
     //    AND into every MIC in MaterialGroups (including Dominus MuscleCar_Chassis_MIC!) + any *trim* MIC
-    if plan.is_body_pkg || plan.b_paint_body {
+    if let Some(ref color) = opts.primary {
+        let (r, g, b) = color.linear_rgb;
+        if plan.is_body_pkg || plan.b_paint_body {
         for (exp_idx, exp) in upk.exports.iter().enumerate() {
             if exp.serial_size < 16 || exp.serial_offset + exp.serial_size > mod_bytes.len() {
                 continue;
@@ -1894,20 +1929,63 @@ pub fn build_paint_resized_replacements_with_glow(
     }
 
     // 2. Non-Body Painted MICs missing primary_param (e.g. Halo `Hat_Halo_MAT_INST` lacking `CustomColor`)
-    if !plan.is_body_pkg && !plan.b_paint_body {
-        let (mut cr, mut cg, mut cb) = plan.calibrated_linear_for_param(&plan.primary_param, color);
-        let g_clamped = glow_scale.clamp(0.20, 3.0);
-        if cr.max(cg).max(cb) > 0.06 {
-            let is_emissive = plan.b_paint_particles
-                || plan.is_boost_or_trail_or_ge
-                || plan.expr_default_max.get(&plan.primary_param.to_ascii_lowercase()).copied().unwrap_or(0.0) > 1.15;
-            if is_emissive {
-                cr = (cr * g_clamped).min(10.0);
-                cg = (cg * g_clamped).min(10.0);
-                cb = (cb * g_clamped).min(10.0);
+        if !plan.is_body_pkg && !plan.b_paint_body {
+            let (mut cr, mut cg, mut cb) = plan.calibrated_linear_for_param(&plan.primary_param, color);
+            let g_clamped = glow_scale.clamp(0.20, 3.0);
+            if cr.max(cg).max(cb) > 0.06 {
+                let is_emissive = plan.b_paint_particles
+                    || plan.is_boost_or_trail_or_ge
+                    || plan.expr_default_max.get(&plan.primary_param.to_ascii_lowercase()).copied().unwrap_or(0.0) > 1.15;
+                if is_emissive {
+                    cr = (cr * g_clamped).min(10.0);
+                    cg = (cg * g_clamped).min(10.0);
+                    cb = (cb * g_clamped).min(10.0);
+                }
+            }
+            for &obj_ref in &plan.preferred_painted_mats {
+                if obj_ref <= 0 {
+                    continue;
+                }
+                let exp_idx = (obj_ref - 1) as usize;
+                if let Some(exp) = upk.exports.get(exp_idx) {
+                    if upk.export_class_name(exp) == "MaterialInstanceConstant" {
+                        if insert_vpv_param_into_mic(
+                            upk,
+                            mod_bytes,
+                            &mut rep_map,
+                            &mut added_names,
+                            exp_idx,
+                            &plan.primary_param,
+                            cr,
+                            cg,
+                            cb,
+                        ) {
+                            edits += 1;
+                        }
+                    }
+                }
             }
         }
-        for &obj_ref in &plan.preferred_painted_mats {
+    }
+
+    // 2b. Secondary paint channel: insert missing vector parameter into target/preferred MICs
+    if let Some(ref sec) = opts.secondary {
+        let (mut sr, mut sg, mut sb) = plan.calibrated_linear_for_param(&sec.param_name, &sec.color);
+        let g_clamped = glow_scale.clamp(0.20, 3.0);
+        if sr.max(sg).max(sb) > 0.06 {
+            let is_emissive = plan.expr_default_max.get(&sec.param_name.to_ascii_lowercase()).copied().unwrap_or(0.0) > 1.15;
+            if is_emissive {
+                sr = (sr * g_clamped).min(10.0);
+                sg = (sg * g_clamped).min(10.0);
+                sb = (sb * g_clamped).min(10.0);
+            }
+        }
+        let target_mats: Vec<i32> = if !plan.preferred_painted_mats.is_empty() {
+            plan.preferred_painted_mats.iter().copied().collect()
+        } else {
+            plan.all_group_mats.iter().copied().collect()
+        };
+        for obj_ref in target_mats {
             if obj_ref <= 0 {
                 continue;
             }
@@ -1920,10 +1998,10 @@ pub fn build_paint_resized_replacements_with_glow(
                         &mut rep_map,
                         &mut added_names,
                         exp_idx,
-                        &plan.primary_param,
-                        cr,
-                        cg,
-                        cb,
+                        &sec.param_name,
+                        sr,
+                        sg,
+                        sb,
                     ) {
                         edits += 1;
                     }
@@ -1938,6 +2016,7 @@ pub fn build_paint_resized_replacements_with_glow(
     //        with the EXACT same Parent material so compiled `UseCustomColor=1` / metallic shaders activate!
     //    (b) For Metallic paints on Car Bodies (e.g. Dominus Gold/Platinum): clone the metallic trim MIC
     //        (`MIC_Vehicle_Trim_Metallic_*`) onto the standard trim MIC (`MIC_Vehicle_Trim_*`).
+    if let Some(ref color) = opts.primary {
     if !plan.is_skin_pkg {
         let mut promote_pairs: Vec<(usize, usize)> = Vec::new(); // (src_painted_exp_idx, dst_unpainted_exp_idx)
 
@@ -2041,9 +2120,44 @@ pub fn build_paint_resized_replacements_with_glow(
                     continue;
                 }
             };
-            rep_map.insert(dst_idx, src_bytes);
+            let dexp = &upk.exports[dst_idx];
+            let dst_orig = rep_map
+                .get(&dst_idx)
+                .cloned()
+                .unwrap_or_else(|| {
+                    if dexp.serial_offset + dexp.serial_size <= mod_bytes.len() {
+                        mod_bytes[dexp.serial_offset..dexp.serial_offset + dexp.serial_size].to_vec()
+                    } else {
+                        Vec::new()
+                    }
+                });
+            let src_ps = find_mic_props_start_offset(upk, &added_names, &src_bytes);
+            let dst_ps = find_mic_props_start_offset(upk, &added_names, &dst_orig);
+            let mut merged = Vec::with_capacity(dst_ps + src_bytes.len().saturating_sub(src_ps));
+            if dst_ps <= dst_orig.len() && src_ps <= src_bytes.len() {
+                merged.extend_from_slice(&dst_orig[..dst_ps]);
+                merged.extend_from_slice(&src_bytes[src_ps..]);
+            } else {
+                merged = src_bytes;
+            }
+            rep_map.insert(dst_idx, merged);
+            if let Some(ref sec) = opts.secondary {
+                let (sr, sg, sb) = plan.calibrated_linear_for_param(&sec.param_name, &sec.color);
+                let _ = insert_vpv_param_into_mic(
+                    upk,
+                    mod_bytes,
+                    &mut rep_map,
+                    &mut added_names,
+                    dst_idx,
+                    &sec.param_name,
+                    sr,
+                    sg,
+                    sb,
+                );
+            }
             edits += 1;
         }
+    }
     }
 
     if rep_map.is_empty() {

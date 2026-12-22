@@ -158,11 +158,14 @@ impl RLSwapperGui {
         }
         let cdir = PathBuf::from(&self.cooked_dir);
         self.audio_bnk_scanning = true;
+        self.audio_bnk_scan_gen = self.audio_bnk_scan_gen.wrapping_add(1);
+        let gen = self.audio_bnk_scan_gen;
         let rev = self.swaps_revision;
         let dir_str = self.cooked_dir.clone();
         self.spawn_op_with_repaint(move |tx| {
             let banks = scan_all_bnk_summaries(&cdir);
             let _ = tx.send(WorkerEvent::AudioBnkIndexReady {
+                gen,
                 cooked_dir: dir_str,
                 revision: rev,
                 banks,
@@ -177,11 +180,14 @@ impl RLSwapperGui {
         }
         let cdir = PathBuf::from(&self.cooked_dir);
         self.gameplay_sfx_scanning = true;
+        self.gameplay_sfx_scan_gen = self.gameplay_sfx_scan_gen.wrapping_add(1);
+        let gen = self.gameplay_sfx_scan_gen;
         let rev = self.swaps_revision;
         let dir_str = self.cooked_dir.clone();
         self.spawn_op_with_repaint(move |tx| {
             let entries = scan_gameplay_sfx_catalog(&cdir);
             let _ = tx.send(WorkerEvent::GameplaySfxCatalogReady {
+                gen,
                 cooked_dir: dir_str,
                 revision: rev,
                 entries,
@@ -378,7 +384,7 @@ impl RLSwapperGui {
         cat_slots: &[(&str, &str, u8)],
     ) {
         self.ensure_saved_custom_audio_cached();
-        let t_q = self.audio_target_search.trim().to_ascii_lowercase();
+        let t_q = self.audio_target_search.trim().to_lowercase();
         let f_cat = self.audio_custom_filter_cat;
         let bnk_len = self.audio_bnk_cache.len();
         let want_t_key = (100 + f_cat, t_q.clone(), self.swaps_revision, bnk_len);
@@ -874,7 +880,7 @@ impl RLSwapperGui {
         self.ensure_gameplay_sfx_cached();
         self.ensure_saved_custom_audio_cached();
 
-        let q = self.gameplay_sfx_search.trim().to_ascii_lowercase();
+        let q = self.gameplay_sfx_search.trim().to_lowercase();
         let gf = self.gameplay_sfx_group_filter;
         let want_group = match gf {
             1 => Some("CAR"),
@@ -892,7 +898,7 @@ impl RLSwapperGui {
             .filter(|(_, e)| {
                 want_group.map_or(true, |g| e.group == g)
                     && (q.is_empty()
-                        || e.label.to_ascii_lowercase().contains(&q)
+                        || contains_case_insensitive_low(&e.label, &q)
                         || e.bnk_filename.to_ascii_lowercase().contains(&q)
                         || e.group.to_ascii_lowercase().contains(&q))
             })
@@ -1494,8 +1500,8 @@ impl RLSwapperGui {
         let is_bnk = mode == 2 || mode == 3;
         let bnk_len = self.audio_bnk_cache.len();
 
-        let d_q = self.audio_donor_search.trim().to_ascii_lowercase();
-        let t_q = self.audio_target_search.trim().to_ascii_lowercase();
+        let d_q = self.audio_donor_search.trim().to_lowercase();
+        let t_q = self.audio_target_search.trim().to_lowercase();
 
         let want_d_key = (cat_idx, d_q.clone(), self.swaps_revision, bnk_len);
         let want_t_key = (cat_idx, t_q.clone(), self.swaps_revision, bnk_len);
@@ -1512,7 +1518,7 @@ impl RLSwapperGui {
                     .enumerate()
                     .filter(|(_, it)| {
                         !it.asset_package.is_empty()
-                            && (d_q.is_empty() || it.product.to_ascii_lowercase().contains(&d_q))
+                            && (d_q.is_empty() || contains_case_insensitive_low(&it.product, &d_q))
                     })
                     .map(|(i, _)| i)
                     .collect();
@@ -1540,8 +1546,8 @@ impl RLSwapperGui {
                     .filter(|(_, b)| {
                         b.category == slot_name
                             && (d_q.is_empty()
-                                || b.label.to_ascii_lowercase().contains(&d_q)
-                                || b.filename.to_ascii_lowercase().contains(&d_q))
+                                || contains_case_insensitive_low(&b.label, &d_q)
+                                || contains_case_insensitive_low(&b.filename, &d_q))
                     })
                     .map(|(i, _)| i)
                     .collect();

@@ -202,6 +202,7 @@ pub(crate) struct RLSwapperGui {
     pub(crate) decal_pitch: f32,
     pub(crate) decal_zoom: f32,
     pub(crate) decal_meshes: HashMap<String, CarMesh3D>,
+    pub(crate) decal_failed_meshes: HashSet<String>,
     pub(crate) decal_finish_override: Option<DecalPaintFinish>,
     pub(crate) decal_cover_glass: bool,
     pub(crate) decal_sticker_view: StickerProjectionView,
@@ -326,6 +327,9 @@ pub(crate) struct RLSwapperGui {
     pub(crate) audio_bnk_cache: Vec<BnkBankSummary>,
     pub(crate) audio_bnk_cache_key: (String, u64),
     pub(crate) audio_bnk_scanning: bool,
+    pub(crate) audio_bnk_scan_gen: u64,
+    pub(crate) gameplay_sfx_scan_gen: u64,
+    pub(crate) modal_was_open: bool,
     pub(crate) audio_donor_cache_key: (usize, String, u64, usize),
     pub(crate) audio_cached_donors: Vec<usize>,
     pub(crate) audio_target_cache_key: (usize, String, u64, usize),
@@ -670,6 +674,7 @@ impl RLSwapperGui {
             decal_pitch: 18.0,
             decal_zoom: 1.05,
             decal_meshes: HashMap::new(),
+            decal_failed_meshes: HashSet::new(),
             decal_finish_override: None,
             decal_cover_glass: false,
             decal_sticker_view: StickerProjectionView::Top,
@@ -779,6 +784,9 @@ impl RLSwapperGui {
             audio_bnk_cache: Vec::new(),
             audio_bnk_cache_key: (String::new(), 0),
             audio_bnk_scanning: false,
+            audio_bnk_scan_gen: 0,
+            gameplay_sfx_scan_gen: 0,
+            modal_was_open: false,
             audio_donor_cache_key: (usize::MAX, String::new(), 0, 0),
             audio_cached_donors: Vec::new(),
             audio_target_cache_key: (usize::MAX, String::new(), 0, 0),
@@ -1222,19 +1230,23 @@ impl eframe::App for RLSwapperGui {
                         self.bump_swaps_revision();
                     }
                 }
-                WorkerEvent::AudioBnkIndexReady { cooked_dir, revision, banks } => {
-                    self.audio_bnk_scanning = false;
-                    if cooked_dir == self.cooked_dir && revision == self.swaps_revision {
-                        self.audio_bnk_cache = banks;
-                        self.audio_bnk_cache_key = (cooked_dir, revision);
-                        self.rebuild_audio_item_bnk_map();
+                WorkerEvent::AudioBnkIndexReady { gen, cooked_dir, revision, banks } => {
+                    if gen == self.audio_bnk_scan_gen {
+                        self.audio_bnk_scanning = false;
+                        if cooked_dir == self.cooked_dir && revision == self.swaps_revision {
+                            self.audio_bnk_cache = banks;
+                            self.audio_bnk_cache_key = (cooked_dir, revision);
+                            self.rebuild_audio_item_bnk_map();
+                        }
                     }
                 }
-                WorkerEvent::GameplaySfxCatalogReady { cooked_dir, revision, entries } => {
-                    self.gameplay_sfx_scanning = false;
-                    if cooked_dir == self.cooked_dir && revision == self.swaps_revision {
-                        self.gameplay_sfx_cache = entries;
-                        self.gameplay_sfx_cache_key = (cooked_dir, revision);
+                WorkerEvent::GameplaySfxCatalogReady { gen, cooked_dir, revision, entries } => {
+                    if gen == self.gameplay_sfx_scan_gen {
+                        self.gameplay_sfx_scanning = false;
+                        if cooked_dir == self.cooked_dir && revision == self.swaps_revision {
+                            self.gameplay_sfx_cache = entries;
+                            self.gameplay_sfx_cache_key = (cooked_dir, revision);
+                        }
                     }
                 }
                 WorkerEvent::AudioPkgBnkResolved { gen, pkg_key, bnk_name } => {
@@ -1721,21 +1733,22 @@ impl eframe::App for RLSwapperGui {
                         if let Some(sk) = sd.sky {
                             if !sd.clean_reset {
                                 if let Some(ref mut cur_sky) = self.state.active_studio.sky {
-                                    let mut merged_pkgs = cur_sky.target_pkgs.clone();
-                                    for (t, p) in sk.target_pkgs {
-                                        if let Some(ex) = merged_pkgs.iter_mut().find(|(_, ep)| ep.eq_ignore_ascii_case(&p)) {
-                                            *ex = (t, p);
-                                        } else {
-                                            merged_pkgs.push((t, p));
+                                    let same_settings = cur_sky.image_file == sk.image_file
+                                        && (cur_sky.brightness - sk.brightness).abs() < 1e-3
+                                        && cur_sky.hide_clouds == sk.hide_clouds
+                                        && cur_sky.match_lighting == sk.match_lighting
+                                        && cur_sky.mapping_mode == sk.mapping_mode;
+                                    if same_settings {
+                                        for (t, p) in sk.target_pkgs {
+                                            if let Some(ex) = cur_sky.target_pkgs.iter_mut().find(|(_, ep)| ep.eq_ignore_ascii_case(&p)) {
+                                                *ex = (t, p);
+                                            } else {
+                                                cur_sky.target_pkgs.push((t, p));
+                                            }
                                         }
+                                    } else {
+                                        self.state.active_studio.sky = Some(sk);
                                     }
-                                    cur_sky.label = sk.label;
-                                    cur_sky.image_file = sk.image_file;
-                                    cur_sky.brightness = sk.brightness;
-                                    cur_sky.hide_clouds = sk.hide_clouds;
-                                    cur_sky.match_lighting = sk.match_lighting;
-                                    cur_sky.mapping_mode = sk.mapping_mode;
-                                    cur_sky.target_pkgs = merged_pkgs;
                                 } else {
                                     self.state.active_studio.sky = Some(sk);
                                 }
@@ -1745,6 +1758,8 @@ impl eframe::App for RLSwapperGui {
                             changed = true;
                         }
                         for (rm_bnk, rm_wems) in sd.custom_audio_remove {
+                            let rm_key = rm_bnk.to_lowercase();
+                            let old_rec_snapshot = self.state.active_swaps.get(&rm_key).cloned();
                             if rm_wems.is_empty() {
                                 self.state.active_studio.custom_audio.retain(|x| !x.target_bnk.eq_ignore_ascii_case(&rm_bnk));
                             } else {
@@ -1759,7 +1774,7 @@ impl eframe::App for RLSwapperGui {
                                     !x.target_wem_ids.is_empty()
                                 });
                             }
-                            if let Some(rec) = self.state.active_swaps.get_mut(&rm_bnk.to_lowercase()) {
+                            if let Some(rec) = self.state.active_swaps.get_mut(&rm_key) {
                                 if let Some(next_ca) = self
                                     .state
                                     .active_studio
@@ -1777,6 +1792,27 @@ impl eframe::App for RLSwapperGui {
                                 } else {
                                     rec.donor_desc = "Custom Audio (Partial)".into();
                                     rec.target_desc = rm_bnk.clone();
+                                }
+                                // Keep `current_hashes` and `revisions` in sync after partial `.bnk` restore so `Ctrl+Z` never wedges
+                                let bnk_path = Path::new(&self.cooked_dir).join(&rm_bnk);
+                                if let Some(new_digest) = get_manifest_record(&bnk_path).and_then(|r| r.modded_sha256) {
+                                    if let (Some(old_rec), Some(before)) = (old_rec_snapshot, self.state.current_hashes.get(&rm_key).cloned()) {
+                                        if before != new_digest {
+                                            let stack = self.state.revisions.entry(rm_key.clone()).or_default();
+                                            stack.push(SwapRevision {
+                                                record: old_rec,
+                                                digest: before,
+                                                studio: prior_studio.clone(),
+                                                history_index: self.state.swap_history.iter().position(|v| v == &rm_key).unwrap_or(0),
+                                            });
+                                            if stack.len() > 8 {
+                                                stack.remove(0);
+                                                let keep: Vec<_> = stack.iter().map(|r| r.digest.as_str()).collect();
+                                                rl_swapper::upk_engine::retain_swap_revisions(&bnk_path, &keep);
+                                            }
+                                        }
+                                    }
+                                    self.state.current_hashes.insert(rm_key.clone(), new_digest);
                                 }
                             }
                             changed = true;
@@ -1889,6 +1925,9 @@ impl eframe::App for RLSwapperGui {
                         }
                     }
                     if changed {
+                        if !self.has_active_loadout() {
+                            self.state.active_preset_name = None;
+                        }
                         self.bump_swaps_revision();
                         self.save_state();
                     }
@@ -2467,10 +2506,24 @@ impl eframe::App for RLSwapperGui {
                 });
             });
 
+        let any_modal_open = self.intro.is_none()
+            && (self.crop_modal.is_some()
+                || self.audio_trim_modal.is_some()
+                || self.show_update_modal
+                || self.show_reset_modal
+                || self.catalog_report.open);
+        if any_modal_open && !self.modal_was_open {
+            if let Some(focused_id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(focused_id));
+            }
+        }
+        self.modal_was_open = any_modal_open;
+
         // Main Workspace Canvas (Pure OLED Black)
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG_CANVAS).inner_margin(egui::Margin::symmetric(14.0, 10.0)))
             .show(ctx, |ui| {
+                ui.add_enabled_ui(!any_modal_open, |ui| {
                 ui.set_max_width(ui.available_width());
                 if !cooked_ok {
                     egui::Frame::none()
@@ -2534,6 +2587,7 @@ impl eframe::App for RLSwapperGui {
                     ActiveTab::Health => self.render_active_health_tab(ui),
                     ActiveTab::Accounts => self.render_epic_accounts_tab(ui),
                 }
+                });
             });
 
         if self.intro.is_none() {
@@ -3120,6 +3174,7 @@ mod tests {
             decal_pitch: 18.0,
             decal_zoom: 1.05,
             decal_meshes: HashMap::new(),
+            decal_failed_meshes: HashSet::new(),
             decal_finish_override: None,
             decal_cover_glass: false,
             decal_sticker_view: StickerProjectionView::Top,
@@ -3229,6 +3284,9 @@ mod tests {
             audio_bnk_cache: Vec::new(),
             audio_bnk_cache_key: (String::new(), 0),
             audio_bnk_scanning: false,
+            audio_bnk_scan_gen: 0,
+            gameplay_sfx_scan_gen: 0,
+            modal_was_open: false,
             audio_donor_cache_key: (usize::MAX, String::new(), 0, 0),
             audio_cached_donors: Vec::new(),
             audio_target_cache_key: (usize::MAX, String::new(), 0, 0),

@@ -430,12 +430,11 @@ fn extract_hirc_plugin_ids(hirc: &[u8]) -> HashMap<u32, u32> {
 }
 
 fn detect_wem_hirc_plugin_id(wem: &[u8]) -> Option<u32> {
-    inspect_wem_header(wem).map(|(_, _, _, fmt_tag)| {
-        if fmt_tag == 0xFFFF {
-            0x0004_0001
-        } else {
-            0x0001_0001
-        }
+    inspect_wem_header(wem).map(|(_, _, _, fmt_tag)| match fmt_tag {
+        0xFFFF => 0x0004_0001,          // Wwise Vorbis
+        0x0002 | 0x0069 => 0x0002_0001, // Wwise IMA ADPCM
+        0x3041 => 0x0013_0001,          // Wwise Opus
+        _ => 0x0001_0001,               // Wwise PCM
     })
 }
 
@@ -516,6 +515,11 @@ pub fn swap_bnk_audio_streams(
         ));
     }
 
+    let donor_hirc_plugins: HashMap<u32, u32> = donor_chunks
+        .iter()
+        .find(|(t, _)| t == b"HIRC")
+        .map(|(_, h)| extract_hirc_plugin_ids(h))
+        .unwrap_or_default();
     let mut new_didx = Vec::with_capacity(target_entries.len() * 12);
     let mut new_data = Vec::new();
     let mut hirc_updates: HashMap<u32, (u32, Option<u32>)> = HashMap::new();
@@ -524,15 +528,16 @@ pub fn swap_bnk_audio_streams(
             new_data.push(0);
         }
         let off = new_data.len() as u32;
-        let payload = &donor_wems[idx % donor_wems.len()].1;
+        let (donor_wem_id, ref payload) = donor_wems[idx % donor_wems.len()];
         new_data.extend_from_slice(payload);
         new_didx.extend_from_slice(&orig_id.to_le_bytes());
         new_didx.extend_from_slice(&off.to_le_bytes());
         new_didx.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        hirc_updates.insert(
-            *orig_id,
-            (payload.len() as u32, detect_wem_hirc_plugin_id(payload)),
-        );
+        let plugin_id = donor_hirc_plugins
+            .get(&donor_wem_id)
+            .copied()
+            .or_else(|| detect_wem_hirc_plugin_id(payload));
+        hirc_updates.insert(*orig_id, (payload.len() as u32, plugin_id));
     }
 
     let mut out = Vec::with_capacity(new_data.len() + new_didx.len() + 8192);
@@ -1206,7 +1211,9 @@ pub fn decode_user_audio_file(path: &Path) -> Result<(DecodedPcmAudio, Option<Ve
         .to_ascii_lowercase();
     if ext == "wem" {
         let pcm = decode_wem_bytes_to_pcm(&bytes)?;
-        return Ok((pcm, Some(bytes)));
+        let is_native_wwise_wem = inspect_wem_header_full(&bytes)
+            .is_some_and(|(_, _, _, fmt_tag, bps)| fmt_tag == 0xFFFF || (fmt_tag == 0xFFFE && bps == 16));
+        return Ok((pcm, is_native_wwise_wem.then_some(bytes)));
     }
     let pcm = decode_symphonia_bytes(bytes, &ext)?;
     Ok((pcm, None))

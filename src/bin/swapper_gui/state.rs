@@ -405,7 +405,14 @@ impl ActiveStudioState {
         restore_field!(pfp, border_pkg);
         restore_field!(banner, banner_pkg);
         restore_field!(flag, antenna_pkg);
-        restore_field!(loading, target_pkg);
+        if kind == "LOADING"
+            && (self.loading.as_ref().is_some_and(|x| x.target_pkg == "__ALL_MAP_IMAGES__")
+                || before.loading.as_ref().is_some_and(|x| x.target_pkg == "__ALL_MAP_IMAGES__"))
+        {
+            self.loading = before.loading;
+        } else {
+            restore_field!(loading, target_pkg);
+        }
         restore_field!(text_edits, target_bin);
         if kind == "BALL" { self.ball = before.ball; }
         if kind == "HUD" { self.hud = before.hud; }
@@ -731,11 +738,13 @@ pub(crate) enum WorkerEvent {
         report: CookedHealthReport,
     },
     AudioBnkIndexReady {
+        gen: u64,
         cooked_dir: String,
         revision: u64,
         banks: Vec<BnkBankSummary>,
     },
     GameplaySfxCatalogReady {
+        gen: u64,
         cooked_dir: String,
         revision: u64,
         entries: Vec<GameplaySfxEntry>,

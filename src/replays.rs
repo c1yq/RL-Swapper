@@ -187,9 +187,17 @@ fn read_replay_fstring(buf: &[u8], off: &mut usize) -> Option<String> {
         if sz > 16 * 1024 * 1024 || *off + sz > buf.len() {
             return None;
         }
-        let s = String::from_utf8_lossy(&buf[*off..*off + sz])
-            .trim_end_matches('\0')
-            .to_string();
+        let raw_s = &buf[*off..*off + sz];
+        let trimmed = raw_s.strip_suffix(&[0]).unwrap_or(raw_s);
+        let s = match std::str::from_utf8(trimmed) {
+            Ok(utf8) => utf8.trim_end_matches('\0').to_string(),
+            Err(_) => trimmed
+                .iter()
+                .map(|&b| b as char)
+                .collect::<String>()
+                .trim_end_matches('\0')
+                .to_string(),
+        };
         *off += sz;
         Some(s)
     } else {
@@ -257,7 +265,10 @@ fn parse_property_map(buf: &[u8], off: &mut usize, top_level: bool, depth: usize
     loop {
         let tag_start = *off;
         let prop_name = read_replay_fstring(buf, off)?;
-        if prop_name == "None" || prop_name.is_empty() {
+        if prop_name.is_empty() {
+            return None;
+        }
+        if prop_name == "None" {
             if top_level && out.none_tag_offset.is_none() {
                 out.none_tag_offset = Some(tag_start);
             }

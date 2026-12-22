@@ -521,20 +521,26 @@ pub fn read_ini_text_lossy(path: &Path) -> Result<String, String> {
 pub(crate) enum IniEncoding {
     Utf8,
     Utf8Bom,
+    Latin1,
     Utf16Le,
     Utf16Be,
 }
 
 impl IniEncoding {
     fn encode(self, text: &str) -> Vec<u8> {
+        if matches!(self, Self::Latin1) && text.chars().any(|c| (c as u32) > 0xFF) {
+            // UE3 upgrades ANSI INI files to UTF-16LE BOM when codepoints > U+00FF are introduced.
+            return Self::Utf16Le.encode(text);
+        }
         let mut bytes = match self {
-            Self::Utf8 => Vec::new(),
+            Self::Utf8 | Self::Latin1 => Vec::new(),
             Self::Utf8Bom => vec![0xef, 0xbb, 0xbf],
             Self::Utf16Le => vec![0xff, 0xfe],
             Self::Utf16Be => vec![0xfe, 0xff],
         };
         match self {
             Self::Utf8 | Self::Utf8Bom => bytes.extend_from_slice(text.as_bytes()),
+            Self::Latin1 => bytes.extend(text.chars().map(|c| c as u8)),
             Self::Utf16Le => bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
             Self::Utf16Be => bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes)),
         }
@@ -556,7 +562,17 @@ fn decode_ini(raw: &[u8]) -> (String, IniEncoding) {
             (String::from_utf16_lossy(&units), encoding)
         }
         [0xef, 0xbb, 0xbf, rest @ ..] => (String::from_utf8_lossy(rest).into_owned(), IniEncoding::Utf8Bom),
-        _ => (String::from_utf8_lossy(raw).into_owned(), IniEncoding::Utf8),
+        _ => match std::str::from_utf8(raw) {
+            Ok(s) => (s.to_owned(), IniEncoding::Utf8),
+            Err(_)
+                if !raw
+                    .iter()
+                    .any(|&b| b == 0 || (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))) =>
+            {
+                (raw.iter().map(|&b| b as char).collect(), IniEncoding::Latin1)
+            }
+            Err(_) => (String::from_utf8_lossy(raw).into_owned(), IniEncoding::Utf8),
+        },
     }
 }
 
@@ -1133,6 +1149,25 @@ mod tests {
         assert!(apply_graphics_ini_settings(&GraphicsPresetId::ProEsport.config(), false).is_err());
         assert_eq!(fs::read(&ini).unwrap(), bad);
         assert!(!ta_system_settings_bak_path(&ini).exists());
+    }
+
+    #[test]
+    fn latin1_ue3_ini_roundtrips_losslessly() {
+        let dir = rl_config_dir().unwrap();
+        assert!(dir.starts_with(std::env::temp_dir()));
+        fs::create_dir_all(&dir).unwrap();
+        let ini = crate::input_ini::ta_input_ini_path().unwrap();
+        // UE3 Windows ANSI/Latin-1 binding with AZERTY `²` (0xB2) and German `Ö` (0xD6)
+        let mut raw = b"[TAGame.PlayerInput_TA]\r\n; Clavier ".to_vec();
+        raw.extend_from_slice(&[0xB2, b' ', 0xD6, b'\r', b'\n']);
+        raw.extend_from_slice(b"TapTime=0.3\r\n");
+        fs::write(&ini, &raw).unwrap();
+        let cfg = crate::input_ini::InputPresetId::FastSwivelQuickTap.config();
+        crate::input_ini::apply_input_ini_settings(&cfg, false).unwrap();
+        let after = fs::read(&ini).unwrap();
+        assert!(after.windows(3).any(|w| w == [0xB2, b' ', 0xD6]), "Latin-1 bytes must be preserved");
+        crate::input_ini::restore_input_ini_backup().unwrap();
+        assert_eq!(fs::read(&ini).unwrap(), raw);
     }
 
     #[test]

@@ -114,17 +114,34 @@ pub fn parse_upk_prefix(raw: &[u8]) -> Result<UpkPrefix, String> {
     // TextureAllocations skip: each FTextureType has 5 i32s (20 bytes) + TArray<i32>
     let texture_allocations_off = pos;
     if pos + 4 <= raw.len() {
-        let ta_count = read_i32_le(raw, pos).max(0) as usize;
-        if ta_count <= 256 {
+        let ta_raw = read_i32_le(raw, pos);
+        if (0..=16384).contains(&ta_raw) {
+            let ta_count = ta_raw as usize;
             let mut tpos = pos + 4;
             let mut ok = true;
             for _ in 0..ta_count {
-                if tpos + 24 > raw.len() {
+                if tpos.checked_add(24).map_or(true, |e| e > raw.len() || e > name_offset) {
                     ok = false;
                     break;
                 }
-                let exp_len = read_i32_le(raw, tpos + 20).max(0) as usize;
-                tpos += 24 + exp_len * 4;
+                let exp_raw = read_i32_le(raw, tpos + 20);
+                if exp_raw < 0 {
+                    ok = false;
+                    break;
+                }
+                let Some(step) = (exp_raw as usize).checked_mul(4).and_then(|b| b.checked_add(24)) else {
+                    ok = false;
+                    break;
+                };
+                let Some(next_tpos) = tpos.checked_add(step) else {
+                    ok = false;
+                    break;
+                };
+                if next_tpos > raw.len() || next_tpos > name_offset {
+                    ok = false;
+                    break;
+                }
+                tpos = next_tpos;
             }
             if ok && tpos <= name_offset {
                 pos = tpos;
@@ -725,8 +742,8 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
     let mut imports = Vec::with_capacity(pfx.import_count.min(file_bytes.len() / 28));
     let mut ipos = pfx.import_offset;
     for i in 0..pfx.import_count {
-        if ipos + 28 > file_bytes.len() {
-            break;
+        if ipos.checked_add(28).map_or(true, |end| end > file_bytes.len()) {
+            return Err("Truncated UPK ImportTable".into());
         }
         imports.push(ImportEntry {
             index: (i + 1) as i32,
@@ -744,8 +761,8 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
     let mut exports = Vec::with_capacity(pfx.export_count.min(file_bytes.len() / 68));
     let mut epos = pfx.export_offset;
     for i in 0..pfx.export_count {
-        if epos + 68 > file_bytes.len() {
-            break;
+        if epos.checked_add(68).map_or(true, |end| end > file_bytes.len()) {
+            return Err("Truncated UPK ExportTable".into());
         }
         let cls_i = read_i32_le(&file_bytes, epos);
         let sup_i = read_i32_le(&file_bytes, epos + 4);
@@ -758,11 +775,11 @@ pub fn unpack_upk_from_raw(orig_raw: Vec<u8>, upk_path: &Path) -> Result<(Unpack
         let ser_off = read_i64_le(&file_bytes, epos + 36).max(0) as usize;
         let net_cnt = read_i32_le(&file_bytes, epos + 48).max(0) as usize;
         if net_cnt > 4096 {
-            break;
+            return Err("Invalid net object count in UPK ExportTable".into());
         }
         let entry_sz = 52 + net_cnt * 4 + 20;
         if epos.checked_add(entry_sz).map_or(true, |end| end > file_bytes.len()) {
-            break;
+            return Err("Truncated UPK ExportTable entry".into());
         }
         exports.push(ExportEntry {
             index: i + 1,
@@ -887,9 +904,10 @@ pub fn rebuild_upk_selective_chunks_to_vec(
     let has_nonce = pfx.licensee_version >= 33 || is_ctr;
     let chunk_table_bytes = serialize_chunk_table(&rebuilt_chunks, has_nonce);
     let c_off = pfx.compressed_chunks_offset;
-    if c_off + chunk_table_bytes.len() <= plain_hdr.len() {
-        plain_hdr[c_off..c_off + chunk_table_bytes.len()].copy_from_slice(&chunk_table_bytes);
+    if c_off.checked_add(chunk_table_bytes.len()).map_or(true, |e| e > plain_hdr.len()) {
+        return Err("CompressedChunks table exceeds decrypted UPK header bounds".into());
     }
+    plain_hdr[c_off..c_off + chunk_table_bytes.len()].copy_from_slice(&chunk_table_bytes);
 
     let new_enc_hdr = if is_ctr {
         let nonce = pfx.ctr_nonce.unwrap_or([0u8; 12]);
@@ -1034,12 +1052,13 @@ pub(super) fn extract_inline_tex2d_alloc_info(
     upk: &UnpackedUpk,
     added_names: &[String],
     serial: &[u8],
-) -> Option<(i32, i32, i32, i32)> {
-    let limit = serial.len().min(32);
+) -> Option<(i32, i32, i32, i32, i32)> {
+    let limit = serial.len().min(64);
     let mut end_off = 0usize;
     let mut sx = 0i32;
     let mut sy = 0i32;
     let mut fmt_name = String::new();
+    let mut srgb = true;
     for st in (0..limit).step_by(4).chain((0..limit).filter(|x| x % 4 != 0)) {
         let (eo, props, ok) = parse_property_stream_with_extra(upk, added_names, serial, st);
         if ok && !props.is_empty() {
@@ -1051,6 +1070,9 @@ pub(super) fn extract_inline_tex2d_alloc_info(
                     "Format" if p.size >= 8 => {
                         let idx = read_i32_le(serial, p.value_offset);
                         fmt_name = resolve_name_with_extra(upk, added_names, idx).to_string();
+                    }
+                    "SRGB" if p.tag_type == "BoolProperty" && p.value_offset < serial.len() => {
+                        srgb = serial[p.value_offset] != 0;
                     }
                     _ => {}
                 }
@@ -1072,30 +1094,41 @@ pub(super) fn extract_inline_tex2d_alloc_info(
     let mut mip_count = 1i32;
     if end_off + 16 <= serial.len() {
         let sa_flags = read_u32_le(serial, end_off);
-        let sa_len = if (sa_flags & 0x21) != 0 { 16 } else { 12 };
-        if end_off + sa_len + 4 <= serial.len() {
-            let mc = read_i32_le(serial, end_off + sa_len);
-            if (1..=16).contains(&mc) {
-                mip_count = mc;
+        // UE3 file_version 868 FUntypedBulkData uses 8-byte i64 BulkDataOffsetInFile -> 20 bytes when unused/empty (0x21)
+        let sa_len = if (sa_flags & 0x21) != 0 { 20 } else { 16 };
+        let mut found_mc = None;
+        for cand_len in [sa_len, 20, 16, 12] {
+            if end_off + cand_len + 8 <= serial.len() {
+                let mc = read_i32_le(serial, end_off + cand_len);
+                let first_mip_flags = read_u32_le(serial, end_off + cand_len + 4);
+                if (1..=16).contains(&mc) && (first_mip_flags & !0xFFFF) == 0 {
+                    found_mc = Some(mc);
+                    break;
+                }
             }
         }
+        if let Some(mc) = found_mc {
+            mip_count = mc;
+        }
     }
-    Some((sx, sy, mip_count, fmt_code))
+    let default_flags = if srgb && fmt_code != 3 { 0x1 } else { 0x0 };
+    Some((sx, sy, mip_count, fmt_code, default_flags))
 }
 
 pub(super) fn build_updated_texture_allocations_bytes(
     orig_raw: &[u8],
     pfx: &UpkPrefix,
-    updates: &HashMap<i32, (i32, i32, i32, i32)>,
+    updates: &HashMap<i32, (i32, i32, i32, i32, i32)>,
 ) -> Option<(Vec<u8>, usize)> {
     if updates.is_empty() || pfx.texture_allocations_off + 4 > pfx.compression_meta_off {
         return None;
     }
     let old_len = pfx.compression_meta_off - pfx.texture_allocations_off;
-    let ta_count = read_i32_le(orig_raw, pfx.texture_allocations_off).max(0) as usize;
-    if ta_count > 256 {
+    let ta_raw = read_i32_le(orig_raw, pfx.texture_allocations_off);
+    if !(0..=16384).contains(&ta_raw) {
         return None;
     }
+    let ta_count = ta_raw as usize;
     let mut tpos = pfx.texture_allocations_off + 4;
     struct TaEntry {
         sx: i32,
@@ -1106,8 +1139,9 @@ pub(super) fn build_updated_texture_allocations_bytes(
         exps: Vec<i32>,
     }
     let mut kept: Vec<TaEntry> = Vec::with_capacity(ta_count + updates.len());
+    let mut orig_flags_by_exp: HashMap<i32, i32> = HashMap::new();
     for _ in 0..ta_count {
-        if tpos + 24 > pfx.compression_meta_off {
+        if tpos.checked_add(24).map_or(true, |e| e > pfx.compression_meta_off) {
             return None;
         }
         let sx = read_i32_le(orig_raw, tpos);
@@ -1115,13 +1149,19 @@ pub(super) fn build_updated_texture_allocations_bytes(
         let mips = read_i32_le(orig_raw, tpos + 8);
         let fmt = read_i32_le(orig_raw, tpos + 12);
         let flags = read_i32_le(orig_raw, tpos + 16);
-        let exp_len = read_i32_le(orig_raw, tpos + 20).max(0) as usize;
-        if tpos + 24 + exp_len * 4 > pfx.compression_meta_off {
+        let exp_raw = read_i32_le(orig_raw, tpos + 20);
+        if exp_raw < 0 {
+            return None;
+        }
+        let exp_len = exp_raw as usize;
+        let step = exp_len.checked_mul(4).and_then(|b| b.checked_add(24))?;
+        if tpos.checked_add(step).map_or(true, |e| e > pfx.compression_meta_off) {
             return None;
         }
         let mut exps = Vec::with_capacity(exp_len);
         for k in 0..exp_len {
             let id = read_i32_le(orig_raw, tpos + 24 + k * 4);
+            orig_flags_by_exp.entry(id).or_insert(flags);
             if !updates.contains_key(&id) && !exps.contains(&id) {
                 exps.push(id);
             }
@@ -1129,18 +1169,19 @@ pub(super) fn build_updated_texture_allocations_bytes(
         if !exps.is_empty() {
             kept.push(TaEntry { sx, sy, mips, fmt, flags, exps });
         }
-        tpos += 24 + exp_len * 4;
+        tpos += step;
     }
     if tpos != pfx.compression_meta_off {
         return None;
     }
 
-    let mut sorted_upd: Vec<(i32, (i32, i32, i32, i32))> = updates.iter().map(|(&k, &v)| (k, v)).collect();
+    let mut sorted_upd: Vec<(i32, (i32, i32, i32, i32, i32))> = updates.iter().map(|(&k, &v)| (k, v)).collect();
     sorted_upd.sort_by_key(|(id, _)| *id);
-    for (exp_id, (sx, sy, mips, fmt_code)) in sorted_upd {
+    for (exp_id, (sx, sy, mips, fmt_code, def_flags)) in sorted_upd {
+        let flags = orig_flags_by_exp.get(&exp_id).copied().unwrap_or(def_flags);
         if let Some(existing) = kept
             .iter_mut()
-            .find(|e| e.sx == sx && e.sy == sy && e.mips == mips && e.fmt == fmt_code && e.flags == 0)
+            .find(|e| e.sx == sx && e.sy == sy && e.mips == mips && e.fmt == fmt_code && e.flags == flags)
         {
             if !existing.exps.contains(&exp_id) {
                 existing.exps.push(exp_id);
@@ -1151,7 +1192,7 @@ pub(super) fn build_updated_texture_allocations_bytes(
                 sy,
                 mips,
                 fmt: fmt_code,
-                flags: 0,
+                flags,
                 exps: vec![exp_id],
             });
         }
@@ -1440,8 +1481,17 @@ pub fn rebuild_upk_full_to_vec(
         // Shift ALL ExportEntry serial_offsets in expanded_hdr by +header_delta
         let mut ep_cursor = new_export_rel;
         for _ in 0..new_export_count {
+            if ep_cursor.checked_add(52).map_or(true, |e| e > expanded_hdr.len()) {
+                return Err("Truncated ExportEntry while shifting expanded UPK header".into());
+            }
             let net_cnt = read_i32_le(&expanded_hdr, ep_cursor + 48).max(0) as usize;
+            if net_cnt > 4096 {
+                return Err("Invalid net object count while shifting expanded UPK header".into());
+            }
             let entry_len = 52 + net_cnt * 4 + 20;
+            if ep_cursor.checked_add(entry_len).map_or(true, |e| e > expanded_hdr.len()) {
+                return Err("ExportEntry exceeds expanded UPK header bounds".into());
+            }
             let cur_off = read_i64_le(&expanded_hdr, ep_cursor + 36);
             if cur_off > 0 {
                 write_i64_le(&mut expanded_hdr, ep_cursor + 36, cur_off + header_delta as i64);
@@ -1451,7 +1501,7 @@ pub fn rebuild_upk_full_to_vec(
         plain_hdr = expanded_hdr;
     }
 
-    let mut ta_updates: HashMap<i32, (i32, i32, i32, i32)> = HashMap::new();
+    let mut ta_updates: HashMap<i32, (i32, i32, i32, i32, i32)> = HashMap::new();
     for (sp, new_bytes) in &spans {
         if orig_unpacked.export_class_name(&orig_unpacked.exports[sp.exp_idx]) == "Texture2D" {
             if let Some(info) = extract_inline_tex2d_alloc_info(orig_unpacked, added_names, new_bytes) {
@@ -1495,12 +1545,21 @@ pub fn rebuild_upk_full_to_vec(
         .map(|(new_ta, old_ta_len)| new_ta.len() as isize - *old_ta_len as isize)
         .unwrap_or(0);
 
-    let header_delta = new_depends_rel as isize - depends_rel as isize;
+    let header_delta = (new_depends_rel as isize) - (depends_rel as isize);
     if ta_delta != 0 {
         let mut ep_cursor = new_export_rel;
         for _ in 0..new_export_count {
+            if ep_cursor.checked_add(52).map_or(true, |e| e > plain_hdr.len()) {
+                return Err("Truncated ExportEntry while applying TextureAllocations delta".into());
+            }
             let net_cnt = read_i32_le(&plain_hdr, ep_cursor + 48).max(0) as usize;
+            if net_cnt > 4096 {
+                return Err("Invalid net object count while applying TextureAllocations delta".into());
+            }
             let entry_len = 52 + net_cnt * 4 + 20;
+            if ep_cursor.checked_add(entry_len).map_or(true, |e| e > plain_hdr.len()) {
+                return Err("ExportEntry exceeds header bounds while applying TextureAllocations delta".into());
+            }
             let cur_off = read_i64_le(&plain_hdr, ep_cursor + 36);
             if cur_off > 0 {
                 write_i64_le(&mut plain_hdr, ep_cursor + 36, cur_off + ta_delta as i64);
@@ -1596,9 +1655,10 @@ pub fn rebuild_upk_full_to_vec(
     let has_nonce = pfx.licensee_version >= 33 || is_ctr;
     let chunk_table_bytes = serialize_chunk_table(&rebuilt_chunks, has_nonce);
     let c_off = (pfx.compressed_chunks_offset as isize + header_delta).max(0) as usize;
-    if c_off + chunk_table_bytes.len() <= plain_hdr.len() {
-        plain_hdr[c_off..c_off + chunk_table_bytes.len()].copy_from_slice(&chunk_table_bytes);
+    if c_off.checked_add(chunk_table_bytes.len()).map_or(true, |e| e > plain_hdr.len()) {
+        return Err("CompressedChunks table exceeds expanded UPK header bounds".into());
     }
+    plain_hdr[c_off..c_off + chunk_table_bytes.len()].copy_from_slice(&chunk_table_bytes);
     plain_hdr.resize(new_enc_aligned, 0);
 
     let new_enc_hdr = if is_ctr {

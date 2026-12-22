@@ -419,7 +419,8 @@ fn normalize_path_key(p: &Path) -> String {
 fn is_under_temp_dir(p: &Path) -> bool {
     let tmp = normalize_path_key(&std::env::temp_dir());
     let cand = normalize_path_key(p);
-    !tmp.is_empty() && cand.starts_with(&tmp)
+    !tmp.is_empty()
+        && (cand == tmp || cand.strip_prefix(&tmp).is_some_and(|rest| rest.starts_with('\\')))
 }
 
 /// Normalizes a game file's parent into a per-installation root key so `CookedPCConsole\*.upk`
@@ -656,12 +657,29 @@ fn resolve_vault_dir_for_root(inst_root: &str, path_is_temp: bool) -> PathBuf {
         return dir;
     }
 
+    let primary_dir = hub.join("Backups").join("Pristine Vault");
     let use_primary = with_manifest(|mf, hub_ref| {
         match mf.primary_install_root.as_deref() {
             None => {
-                mf.primary_install_root = Some(inst_root.to_string());
-                let _ = save_manifest_atomic(hub_ref, mf);
-                true
+                // If another install already recorded roots in the manifest and `inst_root` is not among them,
+                // while `Backups\Pristine Vault` already holds files, avoid hijacking the legacy vault on a read-only scan.
+                let other_roots_exist = !mf.installs.is_empty() && !mf.installs.contains_key(inst_root);
+                let vault_occupied = fs::read_dir(&primary_dir)
+                    .ok()
+                    .and_then(|mut it| it.find(|e| e.as_ref().is_ok_and(|x| x.path().is_file())))
+                    .is_some();
+                if other_roots_exist && vault_occupied {
+                    false
+                } else {
+                    let prev = mf.primary_install_root.clone();
+                    mf.primary_install_root = Some(inst_root.to_string());
+                    if save_manifest_atomic(hub_ref, mf).is_ok() {
+                        true
+                    } else {
+                        mf.primary_install_root = prev;
+                        true
+                    }
+                }
             }
             Some(p) => p == inst_root,
         }
@@ -1083,6 +1101,12 @@ fn detect_upk_header_markers(path: &Path, clean_name_low: &str) -> Option<String
     let key_lookup_path = target_path_without_bak(path);
     let (plain, _, _) = decrypt_upk_header(&key_lookup_path, &head_buf, &pfx).ok()?;
 
+    if plain.windows(13).any(|w| w == b"RLSwapperMod\0") {
+        return Some("Contains RLSwapperMod swapped-package marker".into());
+    }
+    if plain.windows(17).any(|w| w == b"__swapped_shadow_") {
+        return Some("Contains __swapped_shadow_ surgical rewire marker".into());
+    }
     if plain.windows(14).any(|w| w == b"RLSwapper_Sky\0") {
         return Some("Contains injected RLSwapper_Sky skybox export".into());
     }
@@ -1284,12 +1308,20 @@ pub fn pristine_source_path_for_swap(target_path: &Path) -> Result<PathBuf, Stri
         let live_is_clean_newer_vanilla = if target_path.is_file()
             && detect_file_contamination(target_path, Some(target_path)).is_none()
         {
-            let is_actively_modded_in_manifest = get_manifest_record(target_path)
-                .and_then(|r| r.modded_sha256)
+            let rec_opt = get_manifest_record(target_path);
+            let is_actively_modded_in_manifest = rec_opt
+                .as_ref()
+                .and_then(|r| r.modded_sha256.as_ref())
                 .is_some();
             if !is_actively_modded_in_manifest {
                 match (sha256_file_meta(target_path), sha256_file_meta(&vpath)) {
-                    (Ok((lh, _, _)), Ok((vh, _, _))) => lh != vh,
+                    (Ok((lh, _, _)), Ok((vh, _, _))) => {
+                        lh != vh
+                            && rec_opt
+                                .and_then(|r| r.pristine_sha256)
+                                .as_deref()
+                                == Some(vh.as_str())
+                    }
                     _ => false,
                 }
             } else {
@@ -1332,12 +1364,20 @@ pub fn pristine_source_path_or_live(target_path: &Path) -> PathBuf {
     let live_clean = target_path.is_file() && detect_file_contamination(target_path, Some(target_path)).is_none();
     if vpath.is_file() && detect_file_contamination(&vpath, Some(target_path)).is_none() {
         let live_is_clean_newer_vanilla = if live_clean && validate_backup_file_integrity(target_path) {
-            let is_actively_modded_in_manifest = get_manifest_record(target_path)
-                .and_then(|r| r.modded_sha256)
+            let rec_opt = get_manifest_record(target_path);
+            let is_actively_modded_in_manifest = rec_opt
+                .as_ref()
+                .and_then(|r| r.modded_sha256.as_ref())
                 .is_some();
             if !is_actively_modded_in_manifest {
                 match (sha256_file_meta(target_path), sha256_file_meta(&vpath)) {
-                    (Ok((lh, _, _)), Ok((vh, _, _))) => lh != vh,
+                    (Ok((lh, _, _)), Ok((vh, _, _))) => {
+                        lh != vh
+                            && rec_opt
+                                .and_then(|r| r.pristine_sha256)
+                                .as_deref()
+                                == Some(vh.as_str())
+                    }
                     _ => false,
                 }
             } else {
@@ -1483,12 +1523,20 @@ fn prepare_pristine_backups(target_path: &Path) -> Result<BackupEnsureOutcome, S
         let live_is_clean_newer_vanilla = if target_path.is_file()
             && detect_file_contamination(target_path, Some(target_path)).is_none()
         {
-            let is_actively_modded_in_manifest = get_manifest_record(target_path)
-                .and_then(|r| r.modded_sha256)
+            let rec_opt = get_manifest_record(target_path);
+            let is_actively_modded_in_manifest = rec_opt
+                .as_ref()
+                .and_then(|r| r.modded_sha256.as_ref())
                 .is_some();
             if !is_actively_modded_in_manifest {
                 match (sha256_file_meta(target_path), sha256_file_meta(&vpath)) {
-                    (Ok((lh, _, _)), Ok((vh, _, _))) => lh != vh,
+                    (Ok((lh, _, _)), Ok((vh, _, _))) => {
+                        lh != vh
+                            && rec_opt
+                                .and_then(|r| r.pristine_sha256)
+                                .as_deref()
+                                == Some(vh.as_str())
+                    }
                     _ => false,
                 }
             } else {

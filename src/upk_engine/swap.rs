@@ -26,13 +26,25 @@ pub(super) fn ue3_split_fname(text: &str) -> (String, i32) {
 }
 
 pub(super) fn serialize_name_entry(name: &str, flags: u64) -> Vec<u8> {
-    let raw = name.as_bytes();
-    let mut out = Vec::with_capacity(4 + raw.len() + 1 + 8);
-    out.extend_from_slice(&((raw.len() as i32) + 1).to_le_bytes());
-    out.extend_from_slice(raw);
-    out.push(0);
-    out.extend_from_slice(&flags.to_le_bytes());
-    out
+    if name.is_ascii() {
+        let raw = name.as_bytes();
+        let mut out = Vec::with_capacity(4 + raw.len() + 1 + 8);
+        out.extend_from_slice(&((raw.len() as i32) + 1).to_le_bytes());
+        out.extend_from_slice(raw);
+        out.push(0);
+        out.extend_from_slice(&flags.to_le_bytes());
+        out
+    } else {
+        let mut u16s: Vec<u16> = name.encode_utf16().collect();
+        u16s.push(0);
+        let mut out = Vec::with_capacity(4 + u16s.len() * 2 + 8);
+        out.extend_from_slice(&(-(u16s.len() as i32)).to_le_bytes());
+        for w in u16s {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        out.extend_from_slice(&flags.to_le_bytes());
+        out
+    }
 }
 
 /// Reads the target UPK's own decrypted ExportTable so every segment's exact `(base_name, stored_instance)`
@@ -440,12 +452,12 @@ pub(super) fn rewire_header_surgical(
         (names_list.len() - 1, stored_inst)
     }
 
-    // Template Core.Package export (12-byte None stub)
+    // Template Core.Package export (8- or 12-byte None stub)
     let donor_out = exps[donor_pa_pos].out_i;
     let tpl_pkg = if donor_out > 0 && (donor_out as usize) <= exps.len() {
         let c = &exps[(donor_out - 1) as usize];
         if cls_name_of(&exps, &names_list, c.cls_i).eq_ignore_ascii_case("package")
-            && c.serial_sz == 12
+            && c.serial_sz >= 8
             && c.serial_off > 0
         {
             Some((c.cls_i, c.obj_flags, c.serial_sz, c.serial_off, c.exp_flags))
@@ -458,7 +470,7 @@ pub(super) fn rewire_header_surgical(
     .or_else(|| {
         exps.iter().find_map(|c| {
             if cls_name_of(&exps, &names_list, c.cls_i).eq_ignore_ascii_case("package")
-                && c.serial_sz == 12
+                && c.serial_sz >= 8
                 && c.serial_off > 0
             {
                 Some((c.cls_i, c.obj_flags, c.serial_sz, c.serial_off, c.exp_flags))
@@ -640,11 +652,27 @@ pub(super) fn rewire_header_surgical(
             cur_outer = exps[rpos].idx1;
         } else {
             let (seg_nm_i, seg_inst_i) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, seg_base, *seg_inst);
+            let fallback_pkg_cls = if let Some(ci) = pkg_import_cls_idx {
+                ci
+            } else {
+                let (core_ni, _) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, "Core", 0);
+                let (class_ni, _) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, "Class", 0);
+                let (pkg_ni, _) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, "Package", 0);
+                let mut raw_imp = [0u8; 28];
+                write_i32_le(&mut raw_imp, 0, core_ni as i32);
+                write_i32_le(&mut raw_imp, 8, class_ni as i32);
+                write_i32_le(&mut raw_imp, 20, pkg_ni as i32);
+                imp_blob.extend_from_slice(&raw_imp);
+                new_imp_count += 1;
+                let ci = -(new_imp_count as i32);
+                pkg_import_cls_idx = Some(ci);
+                ci
+            };
             let (p_cls, p_oflags, p_ssz, p_soff, p_eflags) = tpl_pkg.unwrap_or((
-                pkg_import_cls_idx.unwrap_or(-1),
+                fallback_pkg_cls,
                 0x0007_0004_0000_0000,
-                0,
-                0,
+                exps[donor_pa_pos].serial_sz.min(8),
+                exps[donor_pa_pos].serial_off,
                 1,
             ));
             let p_pflags: i32 = if cur_outer == 0 { 0x2000_0005 } else { 0 };
@@ -712,12 +740,17 @@ pub(super) fn rewire_header_surgical(
     });
     if !sf_exists {
         let dstem_low = donor_pkg_stem.to_lowercase();
+        let mut renamed_sf = false;
         for i in 0..exps.len() {
             if cls_name_of(&exps, &names_list, exps[i].cls_i).eq_ignore_ascii_case("package")
                 && exps[i].out_i == 0
                 && fmt_exp_name(&names_list, exps[i].nm_i, exps[i].inst_i).to_lowercase() == dstem_low
             {
                 let old_sf_idx1 = exps[i].idx1;
+                let sf_owns_children = exps.iter().any(|e| e.idx1 != old_sf_idx1 && e.out_i == old_sf_idx1);
+                if sf_owns_children {
+                    break;
+                }
                 let old_sf_nm_i = exps[i].nm_i;
                 let old_sf_inst_i = exps[i].inst_i;
                 let (sf_nm_i, sf_inst_i) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, sf_base, *sf_inst);
@@ -739,10 +772,42 @@ pub(super) fn rewire_header_surgical(
                         &mut new_imp_count,
                     );
                 }
+                renamed_sf = true;
                 break;
             }
         }
+        if !renamed_sf && !sf_base.is_empty() {
+            if let Some((p_cls, p_oflags, p_ssz, p_soff, p_eflags)) = tpl_pkg {
+                let (sf_nm_i, sf_inst_i) = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, sf_base, *sf_inst);
+                let mut raw_pkg = vec![0u8; 72];
+                write_i32_le(&mut raw_pkg, 0, p_cls);
+                write_i32_le(&mut raw_pkg, 8, 0);
+                write_i32_le(&mut raw_pkg, 12, sf_nm_i as i32);
+                write_i32_le(&mut raw_pkg, 16, sf_inst_i);
+                raw_pkg[24..32].copy_from_slice(&p_oflags.to_le_bytes());
+                write_i32_le(&mut raw_pkg, 32, p_ssz);
+                write_i64_le(&mut raw_pkg, 36, p_soff);
+                write_i32_le(&mut raw_pkg, 44, p_eflags);
+                write_i32_le(&mut raw_pkg, 68, 0x2000_0005);
+                let new_idx1 = (exps.len() + 1) as i32;
+                exps.push(RewireExp {
+                    idx1: new_idx1,
+                    cls_i: p_cls,
+                    out_i: 0,
+                    nm_i: sf_nm_i,
+                    inst_i: sf_inst_i,
+                    obj_flags: p_oflags,
+                    serial_sz: p_ssz,
+                    serial_off: p_soff,
+                    exp_flags: p_eflags,
+                    raw: raw_pkg,
+                });
+            }
+        }
     }
+
+    // Stamp an invisible, zero-impact NameTable marker so every surgically swapped UPK is structurally identifiable
+    let _ = ensure_fname(&mut names_list, &mut extra_nt, default_name_flags, "RLSwapperMod", 0);
 
     let new_nt_len = nt_end + extra_nt.len() + nt_tail.len();
     let new_import_rel = new_nt_len;
@@ -1086,10 +1151,15 @@ pub fn ensure_rl_closed_for_write(cooked_dir: &Path) -> Result<(), String> {
     if std::env::var_os("RL_SWAPPER_ALLOW_LIVE_WRITE").is_some() {
         return Ok(());
     }
-    let tmp_low = std::env::temp_dir().to_string_lossy().to_lowercase();
-    let target_low = cooked_dir.to_string_lossy().to_lowercase();
-    let tmp_prefix = tmp_low.trim_end_matches(['\\', '/']);
-    if !tmp_prefix.is_empty() && target_low.starts_with(tmp_prefix) {
+    let tmp_low = std::env::temp_dir().to_string_lossy().replace('/', "\\").to_lowercase();
+    let target_low = cooked_dir.to_string_lossy().replace('/', "\\").to_lowercase();
+    let tmp_prefix = tmp_low.trim_end_matches('\\');
+    if !tmp_prefix.is_empty()
+        && (target_low == tmp_prefix
+            || target_low
+                .strip_prefix(tmp_prefix)
+                .is_some_and(|rest| rest.starts_with('\\')))
+    {
         return Ok(());
     }
     if is_rocket_league_running() {
@@ -1200,7 +1270,7 @@ pub fn swap_item_packages_with_options(
 ) -> Result<String, String> {
     ensure_rl_closed_for_write(cooked_dir)?;
     let same_pkg = donor_item.asset_package.eq_ignore_ascii_case(&target_item.asset_package)
-        && donor_item.asset_path == target_item.asset_path;
+        && donor_item.asset_path.eq_ignore_ascii_case(&target_item.asset_path);
 
     if same_pkg && strip_owned_paint && paint_color.is_none() {
         let target_path = cooked_dir.join(&target_item.asset_package);
@@ -1213,8 +1283,12 @@ pub fn swap_item_packages_with_options(
         let mut added_names = Vec::new();
         let edits = strip_paint_settings_in_upk(&upk, &mut mod_bytes, &mut added_names);
         if edits == 0 {
+            if package_needs_restore(&target_path) {
+                let _ = restore_or_verify(&target_path);
+                clear_rl_texture_cache();
+            }
             return Ok(format!(
-                "{} has no paintable attributes to strip (left untouched)",
+                "{} has no paintable attributes to strip (restored clean vanilla)",
                 target_item.product
             ));
         }
@@ -1263,7 +1337,7 @@ pub fn swap_item_packages_with_options(
     let target_pfx = parse_upk_prefix(&target_raw)?;
     let (_, target_key, _) = decrypt_upk_header(&target_pristine, &target_raw, &target_pfx)?;
 
-    let donor_path_buf = pristine_source_path_or_live(&donor_raw_path);
+    let donor_path_buf = pristine_source_path_for_swap(&donor_raw_path)?;
     let (donor_upk, donor_orig_raw) = unpack_upk_from_disk(&donor_path_buf)?;
     let mut mod_bytes = donor_upk.file_bytes.clone();
     let mut added_names = Vec::new();
@@ -1328,12 +1402,24 @@ pub fn swap_item_packages_with_paint_options(
         return Err(format!("Donor package not found: {}", donor_raw_path.display()));
     }
 
+    let same_pkg = donor_item.asset_package.eq_ignore_ascii_case(&target_item.asset_package)
+        && donor_item.asset_path.eq_ignore_ascii_case(&target_item.asset_path);
+    if same_pkg && !paint_opts.is_active() && !strip_owned_paint {
+        if package_needs_restore(&target_path) {
+            if !restore_or_verify(&target_path) {
+                return Err(format!("Failed restoring {} to vanilla before identity swap", target_item.asset_package));
+            }
+            clear_rl_texture_cache();
+        }
+        return Ok(format!("Restored {} to clean vanilla ({})", target_item.product, target_item.asset_package));
+    }
+
     let target_pristine = pristine_source_path_for_swap(&target_path)?;
     let target_raw = fs::read(&target_pristine).map_err(|e| e.to_string())?;
     let target_pfx = parse_upk_prefix(&target_raw)?;
     let (_, target_key, _) = decrypt_upk_header(&target_pristine, &target_raw, &target_pfx)?;
 
-    let donor_path_buf = pristine_source_path_or_live(&donor_raw_path);
+    let donor_path_buf = pristine_source_path_for_swap(&donor_raw_path)?;
     let donor_path = donor_path_buf.as_path();
 
     let mut color_edits = 0usize;
@@ -1349,17 +1435,8 @@ pub fn swap_item_packages_with_paint_options(
             .unwrap();
         let paint_plan = UpkPaintPlan::analyze(&donor_upk, &mod_bytes, ref_color);
         color_edits = inject_paint_color_with_options(&donor_upk, &mut mod_bytes, paint_opts, &paint_plan);
-        let (paint_reps, mut all_added_names, resized_edits) = if let Some(ref prim) = paint_opts.primary {
-            build_paint_resized_replacements_with_glow(
-                &donor_upk,
-                &mod_bytes,
-                prim,
-                &paint_plan,
-                paint_opts.glow_scale,
-            )
-        } else {
-            (Vec::new(), Vec::new(), 0)
-        };
+        let (paint_reps, mut all_added_names, resized_edits) =
+            build_paint_resized_replacements_with_options(&donor_upk, &mod_bytes, paint_opts, &paint_plan);
         color_edits += resized_edits;
         if strip_owned_paint {
             stripped_count = strip_paint_settings_in_upk(&donor_upk, &mut mod_bytes, &mut all_added_names);
@@ -1685,7 +1762,11 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
         for entry in entries.flatten() {
             let nm = entry.file_name().to_string_lossy().to_string();
             let low = nm.to_lowercase();
-            if low.ends_with(".upk.bak") || low.ends_with(".bnk.bak") || low.ends_with(".bin.bak") {
+            if low.ends_with(".upk.bak")
+                || low.ends_with(".bnk.bak")
+                || low.ends_with(".bin.bak")
+                || low.ends_with(".bmp.bak")
+            {
                 rep.total_bak_files += 1;
                 let base_pkg = strip_bak_suffix_ci(&nm).to_string();
                 let base_low = base_pkg.to_lowercase();
@@ -1896,15 +1977,22 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
         let live_p = cooked_dir.join(nm);
         if check_live_identity(&live_p).is_err() { continue; }
         let vpath = vault_backup_path(&live_p);
+        let expected_sha = get_manifest_record(&live_p).and_then(|r| r.pristine_sha256);
+        let vault_matches = match expected_sha.as_ref() {
+            Some(exp) => sha256_file_meta(&vpath).is_ok_and(|(h, _, _)| &h == exp),
+            None => true,
+        };
         if vpath.is_file()
+            && vault_matches
             && detect_file_contamination(&vpath, Some(&live_p)).is_none()
             && atomic_copy_file(&vpath, &live_p).is_ok()
         {
+            clear_file_readonly(&live_p);
             invalidate_avatar_border_cache(&live_p);
             clear_manifest_modded(&live_p);
             sum.repaired_borders += 1;
             sum.repaired_border_pkgs.push(nm.clone());
-        } else if repair_avatar_border_upk(&live_p) {
+        } else if expected_sha.is_none() && repair_avatar_border_upk(&live_p) {
             clear_manifest_modded(&live_p);
             sum.repaired_borders += 1;
             sum.repaired_border_pkgs.push(nm.clone());
@@ -2588,7 +2676,7 @@ mod health_tests {
 
         let target_chain = vec![("Body_Octane".to_string(), 0), ("Body_Octane".to_string(), 0)];
         let target_sf = ("Body_Octane_SF".to_string(), 0);
-        let (new_hdr, _delta, new_nc, new_ic, new_ec, new_ioff, new_eoff, _new_doff) = rewire_header_surgical(
+        let (new_hdr, delta, new_nc, new_ic, new_ec, new_ioff, new_eoff, new_doff) = rewire_header_surgical(
             &hdr,
             import_off,
             export_off,
@@ -2608,6 +2696,7 @@ mod health_tests {
         assert_eq!(new_ec, 5, "Must append dedicated Core.Package 'Body_Octane' at EXP[5] while keeping EXP[1] 'body_grain'");
         assert_eq!(new_ic, 6, "Must append preserved Core.Package 'body_grain_SF' import at IMP[-6]");
         assert_eq!(new_eoff - new_ioff, 6 * 28);
+        assert_eq!((chunks_off as isize + delta) as usize - new_doff, chunks_off - depends_off);
 
         let mut new_names = Vec::new();
         let mut p = 0usize;

@@ -232,11 +232,11 @@ impl EncodedTextureBatchCache {
         target_h: u32,
         fmt: &str,
         single_mip: bool,
-    ) -> std::sync::Arc<Vec<(u32, u32, Vec<u8>)>> {
+    ) -> Result<std::sync::Arc<Vec<(u32, u32, Vec<u8>)>>, String> {
         let key = (layer_id, target_w, target_h, single_mip, fmt.to_string());
         if let Ok(guard) = self.chains.lock() {
             if let Some(hit) = guard.get(&key) {
-                return hit.clone();
+                return Ok(hit.clone());
             }
         }
         let mut mips_data: Vec<(u32, u32, Vec<u8>)> = Vec::new();
@@ -244,10 +244,10 @@ impl EncodedTextureBatchCache {
         let mut h = target_h;
         loop {
             let encoded = if w == target_w && h == target_h {
-                encode_single_level_for_fmt(base_img, fmt).unwrap_or_else(|_| encode_dxt5(base_img))
+                encode_single_level_for_fmt(base_img, fmt)?
             } else {
                 let lvl = imageops::resize(base_img, w, h, FilterType::Lanczos3);
-                encode_single_level_for_fmt(&lvl, fmt).unwrap_or_else(|_| encode_dxt5(&lvl))
+                encode_single_level_for_fmt(&lvl, fmt)?
             };
             mips_data.push((w, h, encoded));
             if single_mip || (w == 1 && h == 1) {
@@ -258,9 +258,9 @@ impl EncodedTextureBatchCache {
         }
         let arc = std::sync::Arc::new(mips_data);
         if let Ok(mut guard) = self.chains.lock() {
-            return guard.entry(key).or_insert_with(|| arc).clone();
+            return Ok(guard.entry(key).or_insert_with(|| arc).clone());
         }
-        arc
+        Ok(arc)
     }
 }
 
@@ -398,7 +398,7 @@ pub fn build_single_mip_texture2d_serial_with_names(
     force_dxt5: bool,
     added_names: &mut Vec<String>,
 ) -> Result<(Vec<u8>, usize, String), String> {
-    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, true, Some(added_names), None)
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, true, false, Some(added_names), None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -413,7 +413,7 @@ pub fn build_single_mip_texture2d_serial_cached(
     layer_id: u64,
     cache: &EncodedTextureBatchCache,
 ) -> Result<(Vec<u8>, usize, String), String> {
-    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, true, Some(added_names), Some((layer_id, cache)))
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, true, true, Some(added_names), Some((layer_id, cache)))
 }
 
 /// Converts any `Texture2D` export (inline OR `.tfc`-backed) into a self-contained inline mip
@@ -428,7 +428,7 @@ pub fn build_inline_texture2d_serial_with_names(
     force_dxt5: bool,
     added_names: &mut Vec<String>,
 ) -> Result<(Vec<u8>, usize, String), String> {
-    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, false, Some(added_names), None)
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, false, false, Some(added_names), None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -443,7 +443,7 @@ pub fn build_inline_texture2d_serial_cached(
     layer_id: u64,
     cache: &EncodedTextureBatchCache,
 ) -> Result<(Vec<u8>, usize, String), String> {
-    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, false, Some(added_names), Some((layer_id, cache)))
+    build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, force_dxt5, false, false, Some(added_names), Some((layer_id, cache)))
 }
 
 /// Converts any `Texture2D` export into a self-contained inline mip chain (without growing NameTable).
@@ -454,7 +454,7 @@ pub fn build_inline_texture2d_serial(
     target_w: u32,
     target_h: u32,
 ) -> Result<(Vec<u8>, usize), String> {
-    let (ser, mips, _) = build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, false, false, None, None)?;
+    let (ser, mips, _) = build_inline_texture2d_inner(upk, orig_serial, user_img, target_w, target_h, false, false, false, None, None)?;
     Ok((ser, mips))
 }
 
@@ -467,6 +467,7 @@ pub(super) fn build_inline_texture2d_inner(
     target_h: u32,
     force_dxt5: bool,
     force_single_mip: bool,
+    sanitize_template_sampler: bool,
     mut added_names: Option<&mut Vec<String>>,
     batch_cache: Option<(u64, &EncodedTextureBatchCache)>,
 ) -> Result<(Vec<u8>, usize, String), String> {
@@ -599,10 +600,6 @@ pub(super) fn build_inline_texture2d_inner(
                         | "InternalFormatLODBias"
                         | "UnpackMin"
                         | "UnpackMax"
-                        | "AddressX"
-                        | "AddressY"
-                        | "Filter"
-                        | "LODGroup"
                         | "AdjustBrightness"
                         | "AdjustBrightnessCurve"
                         | "AdjustVibrance"
@@ -610,7 +607,9 @@ pub(super) fn build_inline_texture2d_inner(
                         | "AdjustHue"
                         | "AdjustRGBCurve"
                 ))
-            || (force_single_mip && !force_dxt5 && p.name == "SRGB")
+            || (sanitize_template_sampler
+                && matches!(p.name.as_str(), "AddressX" | "AddressY" | "Filter" | "LODGroup"))
+            || (sanitize_template_sampler && !force_dxt5 && p.name == "SRGB")
         {
             continue;
         }
@@ -705,17 +704,17 @@ pub(super) fn build_inline_texture2d_inner(
     rebuilt_hdr.extend_from_slice(&orig_serial[props_end..mip_off]);
 
     let mips_data: std::sync::Arc<Vec<(u32, u32, Vec<u8>)>> = if let Some((lid, bc)) = batch_cache {
-        bc.get_or_encode_chain(lid, &base_img_arc, target_w, target_h, &fmt, no_mipmaps)
+        bc.get_or_encode_chain(lid, &base_img_arc, target_w, target_h, &fmt, no_mipmaps)?
     } else {
         let mut v: Vec<(u32, u32, Vec<u8>)> = Vec::new();
         let mut w = target_w;
         let mut h = target_h;
         loop {
             let encoded = if w == target_w && h == target_h {
-                encode_single_level_for_fmt(&base_img_arc, &fmt).unwrap_or_else(|_| encode_dxt5(&base_img_arc))
+                encode_single_level_for_fmt(&base_img_arc, &fmt)?
             } else {
                 let lvl = imageops::resize(&*base_img_arc, w, h, FilterType::Lanczos3);
-                encode_single_level_for_fmt(&lvl, &fmt).unwrap_or_else(|_| encode_dxt5(&lvl))
+                encode_single_level_for_fmt(&lvl, &fmt)?
             };
             v.push((w, h, encoded));
             if no_mipmaps || (w == 1 && h == 1) {

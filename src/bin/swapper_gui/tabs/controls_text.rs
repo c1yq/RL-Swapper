@@ -581,7 +581,7 @@ impl RLSwapperGui {
             let Some(ref mut arc) = self.coalesced_archive else {
                 return;
             };
-            let q = self.coalesced_search.trim().to_ascii_lowercase();
+            let q = self.coalesced_search.trim().to_lowercase();
             let cat = self.coalesced_cat_idx;
             let want_key = (self.coalesced_selected_file.clone(), cat, q.clone(), self.coalesced_rev);
             if self.coalesced_rows_cache_key != want_key {
@@ -606,9 +606,9 @@ impl RLSwapperGui {
                                 continue;
                             }
                             if !q.is_empty() {
-                                let hit = kv.value.text.to_ascii_lowercase().contains(&q)
-                                    || kv.key.text.to_ascii_lowercase().contains(&q)
-                                    || s.name.text.to_ascii_lowercase().contains(&q);
+                                let hit = contains_case_insensitive_low(&kv.value.text, &q)
+                                    || contains_case_insensitive_low(&kv.key.text, &q)
+                                    || contains_case_insensitive_low(&s.name.text, &q);
                                 if !hit {
                                     continue;
                                 }

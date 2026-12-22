@@ -15,15 +15,15 @@ impl RLSwapperGui {
             self.sky_arenas = list_sky_arenas(Path::new(&self.cooked_dir));
         }
 
-        let q = self.sky_search.trim().to_ascii_lowercase();
+        let q = self.sky_search.trim().to_lowercase();
         let filtered_idxs: Vec<usize> = self
             .sky_arenas
             .iter()
             .enumerate()
             .filter(|(_, (title, pkg))| {
                 q.is_empty()
-                    || title.to_ascii_lowercase().contains(&q)
-                    || pkg.to_ascii_lowercase().contains(&q)
+                    || contains_case_insensitive_low(title, &q)
+                    || contains_case_insensitive_low(pkg, &q)
             })
             .map(|(i, _)| i)
             .collect();

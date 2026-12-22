@@ -138,6 +138,7 @@ pub fn apply_decal_finish_overrides(
     //    - VectorParameterValues: F1ControlA, F2ControlA, F1ControlB, F2ControlB
     //    - TextureParameterValues: F1DetailNormal, F2DetailNormal (when finish uses a detail normal)
     let arr_t = ensure_name(upk, added_names, "ArrayProperty");
+    let tpv_n = ensure_name(upk, added_names, "TextureParameterValues");
     let spv_n = ensure_name(upk, added_names, "ScalarParameterValues");
     let vpv_n = ensure_name(upk, added_names, "VectorParameterValues");
     let pname_n = ensure_name(upk, added_names, "ParameterName");
@@ -225,7 +226,7 @@ pub fn apply_decal_finish_overrides(
 
         // A. Upsert TextureParameterValues (`F1DetailNormal`, `F2DetailNormal`)
         if !tex_targets.is_empty() {
-            if let Some((_, _, props)) = find_props_bounds_extra(upk, added_names, &mic_ser) {
+            if let Some((_, props_end, props)) = find_props_bounds_extra(upk, added_names, &mic_ser) {
                 if let Some(tpv) = props.iter().find(|p| p.name == "TextureParameterValues" && p.tag_type == "ArrayProperty" && p.size >= 4) {
                     let vrel = tpv.value_offset;
                     if vrel >= 8 && read_i32_le(&mic_ser, vrel - 8) == tpv.size as i32 {
@@ -265,6 +266,17 @@ pub fn apply_decal_finish_overrides(
                             mic_ser.splice(ins..ins, extra);
                         }
                     }
+                } else if props_end >= 8 {
+                    let mut elems = Vec::new();
+                    for &(pidx, _, obj_ref) in &tex_targets {
+                        elems.extend_from_slice(&build_tex_elem(pidx, obj_ref));
+                    }
+                    let mut arr_prop = Vec::with_capacity(28 + elems.len());
+                    push_prop_tag(&mut arr_prop, tpv_n, arr_t, (4 + elems.len()) as i32);
+                    arr_prop.extend_from_slice(&(tex_targets.len() as i32).to_le_bytes());
+                    arr_prop.extend_from_slice(&elems);
+                    let ins = props_end - 8;
+                    mic_ser.splice(ins..ins, arr_prop);
                 }
             }
         }

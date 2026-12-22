@@ -198,13 +198,19 @@ pub fn scan_upk_external_dependencies(map_path: &Path, cooked_dir: &Path) -> Vec
             for i in 0..pfx.import_count {
                 let off = pfx.import_offset + i * 28;
                 let outer = read_i32_le(&raw, off + 16);
-                let cn_idx = read_i32_le(&raw, off + 8) as usize;
-                let on_idx = read_i32_le(&raw, off + 20) as usize;
-                if outer == 0 {
-                    let cname = names.get(cn_idx).map(|s| s.as_str()).unwrap_or("");
+                let cn_raw = read_i32_le(&raw, off + 8);
+                let on_raw = read_i32_le(&raw, off + 20);
+                let on_num = read_i32_le(&raw, off + 24);
+                if outer == 0 && cn_raw >= 0 && on_raw >= 0 {
+                    let cname = names.get(cn_raw as usize).map(|s| s.as_str()).unwrap_or("");
                     if cname.eq_ignore_ascii_case("Package") {
-                        if let Some(pnm) = names.get(on_idx) {
-                            pkg_names.push(pnm.clone());
+                        if let Some(pnm) = names.get(on_raw as usize) {
+                            let full_pkg = if on_num > 0 {
+                                format!("{}_{}", pnm, on_num - 1)
+                            } else {
+                                pnm.clone()
+                            };
+                            pkg_names.push(full_pkg);
                         }
                     }
                 }
@@ -216,7 +222,7 @@ pub fn scan_upk_external_dependencies(map_path: &Path, cooked_dir: &Path) -> Vec
         if let Ok((upk, _)) = unpack_upk_from_disk(map_path) {
             for imp in &upk.imports {
                 if imp.outer_index == 0 && upk.resolve_name(imp.class_name).eq_ignore_ascii_case("Package") {
-                    pkg_names.push(upk.resolve_name(imp.object_name).to_string());
+                    pkg_names.push(upk.resolve_name_with_num(imp.object_name, imp.object_name_num));
                 }
             }
         }
@@ -424,15 +430,20 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
     let mut description = String::from("Imported Workshop Map (.UDK / .UPK)");
 
     let populate_res: Result<(), String> = (|| {
+        const MAX_WORKSHOP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
         if ext == "zip" {
             let f = File::open(src_path).map_err(|e| e.to_string())?;
             let mut archive = ZipArchive::new(f).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+            let mut extracted_sizes: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
             for i in 0..archive.len() {
                 let mut zf = archive.by_index(i).map_err(|e| e.to_string())?;
                 if !zf.is_file() {
                     continue;
                 }
                 let zname = zf.name().to_string();
+                if zname.starts_with("__MACOSX/") || zname.contains("/__MACOSX/") {
+                    continue;
+                }
                 let base_nm = Path::new(&zname)
                     .file_name()
                     .unwrap_or_default()
@@ -448,32 +459,63 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
                     .to_lowercase();
 
                 if f_ext == "udk" || f_ext == "upk" || f_ext == "tfc" {
-                    let out_file = stage_dir.join(&base_nm);
+                    let key_low = base_nm.to_ascii_lowercase();
+                    let tmp_extract = stage_dir.join(format!("._extract_{}.tmp", i));
                     let sz = {
-                        let mut out = File::create(&out_file).map_err(|e| e.to_string())?;
-                        io::copy(&mut zf, &mut out).map_err(|e| e.to_string())?
+                        let mut out = File::create(&tmp_extract).map_err(|e| e.to_string())?;
+                        let mut limited = (&mut zf).take(MAX_WORKSHOP_ENTRY_BYTES + 1);
+                        let copied = io::copy(&mut limited, &mut out).map_err(|e| e.to_string())?;
+                        if copied > MAX_WORKSHOP_ENTRY_BYTES {
+                            let _ = fs::remove_file(&tmp_extract);
+                            return Err(format!("Archive entry '{}' exceeds 512 MB safety limit", base_nm));
+                        }
+                        copied
                     };
+                    if let Some(&prev_sz) = extracted_sizes.get(&key_low) {
+                        if sz <= prev_sz {
+                            let _ = fs::remove_file(&tmp_extract);
+                            continue;
+                        }
+                    }
+                    let out_file = stage_dir.join(&base_nm);
+                    let _ = fs::remove_file(&out_file);
+                    fs::rename(&tmp_extract, &out_file).map_err(|e| e.to_string())?;
+                    let is_dup_name = extracted_sizes.insert(key_low.clone(), sz).is_some();
 
                     let is_primary =
                         f_ext == "udk" || (f_ext == "upk" && base_nm.to_lowercase().ends_with("_p.upk"));
                     if is_primary && (!best_is_primary || sz >= best_map_size) {
+                        extra_files_rel.retain(|x| !x.eq_ignore_ascii_case(&base_nm));
                         if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
-                            extra_files_rel.push(prev);
+                            if !prev.eq_ignore_ascii_case(&base_nm)
+                                && !extra_files_rel.iter().any(|x| x.eq_ignore_ascii_case(&prev))
+                            {
+                                extra_files_rel.push(prev);
+                            }
                         }
                         best_map_size = sz;
                         best_is_primary = true;
                     } else if f_ext == "upk" && !best_is_primary && (map_file_rel.is_none() || sz > best_map_size) {
+                        extra_files_rel.retain(|x| !x.eq_ignore_ascii_case(&base_nm));
                         if let Some(prev) = map_file_rel.replace(base_nm.clone()) {
-                            extra_files_rel.push(prev);
+                            if !prev.eq_ignore_ascii_case(&base_nm)
+                                && !extra_files_rel.iter().any(|x| x.eq_ignore_ascii_case(&prev))
+                            {
+                                extra_files_rel.push(prev);
+                            }
                         }
                         best_map_size = sz;
-                    } else {
+                    } else if !is_dup_name
+                        && !map_file_rel.as_ref().is_some_and(|m| m.eq_ignore_ascii_case(&base_nm))
+                        && !extra_files_rel.iter().any(|x| x.eq_ignore_ascii_case(&base_nm))
+                    {
                         extra_files_rel.push(base_nm.clone());
                     }
                 } else if matches!(f_ext.as_str(), "png" | "jpg" | "jpeg" | "webp") && thumb_file_rel.is_none() {
                     let out_img = stage_dir.join(&base_nm);
                     if let Ok(mut out) = File::create(&out_img) {
-                        if io::copy(&mut zf, &mut out).is_ok() {
+                        let mut limited = (&mut zf).take(32 * 1024 * 1024);
+                        if io::copy(&mut limited, &mut out).is_ok() {
                             thumb_file_rel = Some(base_nm);
                         }
                     }
@@ -564,6 +606,14 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
     Ok(entry)
 }
 
+fn is_single_normal_filename(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\', ':']) {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
 /// Loads a Workshop `.udk`/`.upk` map into the safe offline Free Play slot (`Labs_Underpass_P.upk`)
 /// inside `cooked_dir`, automatically installing any bundled `.upk`/`.tfc` extra files and returning
 /// `(status_message, missing_deps, newly_copied_extra_filenames)`.
@@ -571,6 +621,15 @@ pub fn load_workshop_map_into_underpass_with_extras(
     cooked_dir: &Path,
     entry: &WorkshopMapEntry,
 ) -> Result<(String, Vec<String>, Vec<String>), String> {
+    crate::upk_engine::ensure_rl_closed_for_write(cooked_dir)?;
+    if !is_single_normal_filename(&entry.id) || !is_single_normal_filename(&entry.map_file_rel) {
+        return Err("Invalid Workshop map entry path".into());
+    }
+    for extra in &entry.extra_files_rel {
+        if !is_single_normal_filename(extra) {
+            return Err(format!("Invalid Workshop extra filename: {}", extra));
+        }
+    }
     let target_path = cooked_dir.join(WORKSHOP_SAFE_SLOT);
     if !target_path.exists() {
         return Err(format!("Safe Workshop slot {} not found in {}", WORKSHOP_SAFE_SLOT, cooked_dir.display()));
@@ -635,6 +694,9 @@ pub fn load_workshop_map_into_underpass(
 
 /// Restores `Labs_Underpass_P.upk` back to its pristine Rocket League original.
 pub fn restore_workshop_underpass(cooked_dir: &Path) -> bool {
+    if crate::upk_engine::ensure_rl_closed_for_write(cooked_dir).is_err() {
+        return false;
+    }
     let p = cooked_dir.join(WORKSHOP_SAFE_SLOT);
     let ok = restore_single_package(&p);
     clear_rl_texture_cache();
@@ -854,7 +916,7 @@ pub fn extract_bakkesplugins_download_url(html: &str) -> Option<String> {
             .unwrap_or(sub.len());
         let url = &sub[..end];
         if has_archive_ext(url) {
-            return Some(url.to_string());
+            return Some(url.replace("&amp;", "&"));
         }
         scan = &scan[pos + end.max(1)..];
     }
@@ -864,7 +926,7 @@ pub fn extract_bakkesplugins_download_url(html: &str) -> Option<String> {
             let end = sub
                 .find(|c: char| matches!(c, '"' | '\'' | '<' | '>' | ' ' | '\\'))
                 .unwrap_or(sub.len());
-            return Some(sub[..end].to_string());
+            return Some(sub[..end].replace("&amp;", "&"));
         }
     }
     None
@@ -1410,9 +1472,10 @@ pub fn download_and_install_workshop_textures_with_progress<F>(
     force_redownload: bool,
     mut on_progress: F,
 ) -> Result<(usize, usize, usize, Vec<String>), String>
-where
+    where
     F: FnMut(u64, Option<u64>, &str),
 {
+    crate::upk_engine::ensure_rl_closed_for_write(cooked_dir)?;
     let tex_dir = get_workshop_textures_dir();
     let existing_cached = count_cached_workshop_textures();
     if !force_redownload && existing_cached >= 5 {
@@ -1504,7 +1567,8 @@ where
             if ext == "upk" || ext == "tfc" {
                 let dst = tex_dir.join(&base_nm);
                 let mut out = File::create(&dst).map_err(|e| e.to_string())?;
-                io::copy(&mut zf, &mut out).map_err(|e| e.to_string())?;
+                let mut limited = (&mut zf).take(512 * 1024 * 1024);
+                io::copy(&mut limited, &mut out).map_err(|e| e.to_string())?;
                 extracted += 1;
             }
         }

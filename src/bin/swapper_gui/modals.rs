@@ -177,6 +177,7 @@ impl RLSwapperGui {
             self.reapply_all_active_swaps();
         }
         if trigger_all {
+            self.show_reset_modal = false;
             self.reset_all_swaps();
         }
     }

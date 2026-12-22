@@ -22,6 +22,7 @@ const ERROR_NOT_FOUND: u32 = 1168;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpicAuthInfo {
+    pub account_id: String,
     pub display_name: String,
     pub email: String,
 }
@@ -30,6 +31,7 @@ pub struct EpicAuthInfo {
 pub struct EpicAccountProfile {
     pub folder_name: String,
     pub folder_path: PathBuf,
+    pub account_id: String,
     pub display_name: String,
     pub email: String,
     pub saved_at_label: String,
@@ -421,23 +423,41 @@ mod win_native {
 
 pub fn parse_auth_info_str(raw: &str) -> Option<EpicAuthInfo> {
     let val: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let info = val.get("prod")?.get("account_info")?;
+    let prod = val.get("prod")?;
+    let info = prod.get("account_info");
+    let account_id = prod
+        .get("account_id")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            info.and_then(|i| {
+                i.get("account_id")
+                    .or_else(|| i.get("id"))
+                    .and_then(|v| v.as_str())
+            })
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let display_name = info
-        .get("display_name")
+        .and_then(|i| i.get("display_name"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
     let email = info
-        .get("email")
+        .and_then(|i| i.get("email"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
-    if display_name.is_empty() && email.is_empty() {
+    if account_id.is_empty() && display_name.is_empty() && email.is_empty() {
         return None;
     }
-    Some(EpicAuthInfo { display_name, email })
+    Some(EpicAuthInfo {
+        account_id,
+        display_name,
+        email,
+    })
 }
 
 pub fn read_auth_info(auth_json_path: &Path) -> Option<EpicAuthInfo> {
@@ -532,6 +552,10 @@ pub fn load_profiles_from(root: &Path) -> Vec<EpicAccountProfile> {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
         let info = read_auth_info(&auth_path);
+        let account_id = info
+            .as_ref()
+            .map(|i| i.account_id.clone())
+            .unwrap_or_default();
         let display_name = info
             .as_ref()
             .filter(|i| !i.display_name.is_empty())
@@ -544,6 +568,7 @@ pub fn load_profiles_from(root: &Path) -> Vec<EpicAccountProfile> {
         list.push(EpicAccountProfile {
             folder_name,
             folder_path: dir,
+            account_id,
             display_name,
             email,
             saved_at_label,
@@ -618,9 +643,14 @@ pub fn close_epic_launcher() {
         thread::sleep(Duration::from_millis(200));
     }
 
-    // 2. Force-terminate any remaining launcher instances
+    // 2. Force-terminate any remaining launcher/webhelper instances WITHOUT `/T`
+    //    so child games spawned by Epic Games Launcher are never killed.
     let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "EpicGamesLauncher.exe", "/T"])
+        .args(["/F", "/IM", "EpicGamesLauncher.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "EpicWebHelper.exe"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     thread::sleep(Duration::from_millis(350));
@@ -661,13 +691,25 @@ pub fn save_current_account() -> Result<EpicAccountProfile, String> {
     }
 
     let info = read_auth_info(&auth_src);
+    let account_id = info
+        .as_ref()
+        .map(|i| i.account_id.clone())
+        .unwrap_or_default();
+    let has_real_display_name = info
+        .as_ref()
+        .is_some_and(|i| !i.display_name.is_empty());
     let display_name = info
         .as_ref()
         .filter(|i| !i.display_name.is_empty())
         .map(|i| i.display_name.clone())
         .or_else(|| {
             info.as_ref()
-                .filter(|i| !i.email.is_empty())
+                .filter(|i| !i.account_id.is_empty())
+                .map(|i| format!("Epic_{}", &i.account_id[..i.account_id.len().min(8)]))
+        })
+        .or_else(|| {
+            info.as_ref()
+                .filter(|i| !i.email.is_empty() && !i.email.contains('*'))
                 .map(|i| i.email.clone())
         })
         .unwrap_or_else(|| "EpicAccount".to_string());
@@ -676,13 +718,20 @@ pub fn save_current_account() -> Result<EpicAccountProfile, String> {
     let root = accounts_root_dir();
     fs::create_dir_all(&root).map_err(|e| format!("Failed creating accounts directory: {}", e))?;
 
-    // Reuse existing profile folder if same email or display_name already saved
+    // Match existing profile by unique `account_id` first; never match masked emails (`c***a@gmail.com`)
+    // across distinct display names or reuse the generic `"EpicAccount"` fallback folder.
     let existing = load_profiles_from(&root);
+    let unmasked_email = !email.is_empty() && !email.contains('*');
     let target_dir = existing
         .iter()
         .find(|p| {
-            (!email.is_empty() && p.email.eq_ignore_ascii_case(&email))
-                || p.display_name.eq_ignore_ascii_case(&display_name)
+            if !account_id.is_empty() && !p.account_id.is_empty() {
+                p.account_id.eq_ignore_ascii_case(&account_id)
+            } else if has_real_display_name && p.display_name.eq_ignore_ascii_case(&display_name) {
+                true
+            } else {
+                unmasked_email && !has_real_display_name && p.email.eq_ignore_ascii_case(&email)
+            }
         })
         .map(|p| p.folder_path.clone())
         .unwrap_or_else(|| {
@@ -734,6 +783,7 @@ pub fn save_current_account() -> Result<EpicAccountProfile, String> {
     Ok(EpicAccountProfile {
         folder_name,
         folder_path: target_dir,
+        account_id,
         display_name,
         email,
         saved_at_label,
@@ -742,6 +792,9 @@ pub fn save_current_account() -> Result<EpicAccountProfile, String> {
 }
 
 pub fn switch_to_profile(profile: &EpicAccountProfile) -> Result<String, String> {
+    if crate::upk_engine::is_rocket_league_running() {
+        return Err("Rocket League is currently running — close RocketLeague.exe before switching Epic accounts.".into());
+    }
     let cred_path = profile.folder_path.join("cred.dpapi");
     let meta_path = profile.folder_path.join("cred.meta.json");
     let auth_path = profile.folder_path.join("auth.json");
@@ -796,6 +849,9 @@ pub fn switch_to_profile(profile: &EpicAccountProfile) -> Result<String, String>
 }
 
 pub fn sign_out_and_add_new() -> Result<String, String> {
+    if crate::upk_engine::is_rocket_league_running() {
+        return Err("Rocket League is currently running — close RocketLeague.exe before signing out of Epic Games Launcher.".into());
+    }
     let exe = epic_launcher_exe_path();
     if !exe.is_file() {
         return Err(format!(
@@ -844,6 +900,7 @@ mod tests {
     fn parse_auth_info_extracts_display_name_and_email() {
         let sample = r#"{
             "prod": {
+                "account_id": "abc123def456",
                 "account_info": {
                     "email": "player@example.com",
                     "display_name": "C1yq",
@@ -852,6 +909,7 @@ mod tests {
             }
         }"#;
         let info = parse_auth_info_str(sample).expect("must parse valid EGLv2 auth.json");
+        assert_eq!(info.account_id, "abc123def456");
         assert_eq!(info.display_name, "C1yq");
         assert_eq!(info.email, "player@example.com");
         assert!(parse_auth_info_str("{}").is_none());
