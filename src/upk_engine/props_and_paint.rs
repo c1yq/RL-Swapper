@@ -64,6 +64,9 @@ pub fn load_catalog_items(cooked_dir: Option<&Path>) -> Vec<CatalogItem> {
                     let low = it.asset_package.to_lowercase();
                     if let Some(real_nm) = disk_map.get(&low) {
                         it.asset_package = real_nm.clone();
+                        if it.slot == "Body" {
+                            register_detected_body_hitbox_from_cooked(dir, &it.asset_package);
+                        }
                     }
                 }
             }

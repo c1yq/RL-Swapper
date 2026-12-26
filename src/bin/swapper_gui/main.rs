@@ -74,6 +74,7 @@ pub(crate) use rl_swapper::templates::{
 };
 pub(crate) use rl_swapper::upk_engine::{
     append_swap_history_log, atomic_write_bytes, bak_path_for, body_hitbox_for_item,
+    body_hitbox_x_shift,
     try_clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label,
     discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_config_dir,
     get_custom_items_dir,
@@ -2868,13 +2869,17 @@ mod tests {
             let cnt = by_slot.get(slot).map(|v| v.len()).unwrap_or(0);
             assert!(cnt > 0, "Slot '{}' must have embedded items", slot);
         }
-        // Every Body item must resolve cleanly into one of the 6 hitboxes
+        // Every Body item must resolve cleanly across all hitbox families (6 standard + Custom)
         let bodies = &by_slot["Body"];
         let mut seen_hb = HashSet::new();
         for b in bodies {
             seen_hb.insert(body_hitbox_for_item(&b.product, &b.asset_package).label());
         }
-        assert_eq!(seen_hb.len(), 6, "All 6 hitboxes must appear across Body catalog");
+        assert_eq!(
+            seen_hb.len(),
+            CarHitbox::ALL.len(),
+            "All hitbox families (including Custom) must appear across Body catalog"
+        );
     }
 
     #[test]

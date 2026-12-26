@@ -1558,7 +1558,7 @@ pub fn swap_item_packages(
 
 // ── Car Body Hitbox Compatibility Tags ───────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CarHitbox {
     Octane,
     Dominus,
@@ -1566,9 +1566,20 @@ pub enum CarHitbox {
     Breakout,
     Plank,
     Merc,
+    Custom,
 }
 
 impl CarHitbox {
+    pub const ALL: [CarHitbox; 7] = [
+        CarHitbox::Octane,
+        CarHitbox::Dominus,
+        CarHitbox::Hybrid,
+        CarHitbox::Breakout,
+        CarHitbox::Plank,
+        CarHitbox::Merc,
+        CarHitbox::Custom,
+    ];
+
     pub fn label(&self) -> &'static str {
         match self {
             CarHitbox::Octane => "Octane",
@@ -1577,14 +1588,296 @@ impl CarHitbox {
             CarHitbox::Breakout => "Breakout",
             CarHitbox::Plank => "Plank",
             CarHitbox::Merc => "Merc",
+            CarHitbox::Custom => "Custom",
+        }
+    }
+}
+
+/// Authoritative package-to-hitbox table extracted directly from Rocket League's cooked
+/// `ProductAsset_Body_TA.HandlingPreset` (`HandlingPreset_TA`) imports/exports across all
+/// shipped PC bodies (plus verified legacy/console bodies).
+pub fn static_body_hitbox_for_package(asset_package: &str) -> Option<CarHitbox> {
+    let low = asset_package.trim().to_ascii_lowercase();
+    let stem = low.strip_suffix(".upk").unwrap_or(&low);
+    match stem {
+        // Custom (non-standard HandlingPreset_TA export: Body_Tritip_Handling)
+        "body_tritip_sf" => Some(CarHitbox::Custom),
+        // Merc (Presets.Merc + Sweet Tooth)
+        "body_banjo_sf" | "body_bb_sf" | "body_fbrn_sf" | "body_frog_sf"
+        | "body_galaxy_sf" | "body_greenclaw_sf" | "body_lawrence_sf" | "body_legs_sf"
+        | "body_lime_sf" | "body_maui_sf" | "body_maui_t2_sf" | "body_moonflax_suv_sf"
+        | "body_mudpie_sf" | "body_sweettooth_sf" | "body_umbragenesis_sf" | "body_vanquish_sf"
+        | "p1de5a14868664de6550d_sf" => Some(CarHitbox::Merc),
+        // Plank (Presets.Plank + Batmobile 2016)
+        "body_chip_sf" | "body_cured_sf" | "body_darkcar_sf" | "body_enspier_tier1_sf"
+        | "body_enspier_tier2_sf" | "body_enspier_tier3_sf" | "body_flatbread_sf" | "body_fracture_sf"
+        | "body_orion_sf" | "body_pumpernickel_sf" | "body_scallop_sf" | "body_ten_sf" => {
+            Some(CarHitbox::Plank)
+        }
+        // Breakout (Presets.LongCar + Samus's Gunship)
+        "body_aa_sf" | "body_bawu_sf" | "body_beak_tier1_sf" | "body_beak_tier2_fire_sf"
+        | "body_beak_tier2_ice_sf" | "body_beak_tier2_sf" | "body_bullet_sf" | "body_carcar_sf"
+        | "body_crikey_sf" | "body_eagle_sf" | "body_focaccia_sf" | "body_force_sf"
+        | "body_futura_sf" | "body_garage_sf" | "body_hero_sf" | "body_jinn_sf"
+        | "body_keanu_sf" | "body_manual_sf" | "body_mitty_sf" | "body_muffin_sf"
+        | "body_norton_sf" | "body_norton_tier2_sf" | "body_numb_sf" | "body_pete_sf"
+        | "body_ran_sf" | "body_rebar_tier2_sf" | "body_ryzat2_sf" | "body_safari_sf"
+        | "body_seba_sf" | "body_slick_sf" | "body_smoke_sf" | "body_spike_sf"
+        | "body_squash_sf" | "body_thrice_sf" | "body_turtlemodem_sf" | "body_wheatbread_sf"
+        | "body_whiplash_sf" | "body_zuse_sf" | "p3662d87dbaeade010561_sf" => {
+            Some(CarHitbox::Breakout)
+        }
+        // Hybrid (Presets.Hybrid)
+        "body_bluetorque_sf" | "body_brick_sf" | "body_condormotor_sf" | "body_endo_sf"
+        | "body_fuego_sf" | "body_future_sf" | "body_melonpan_sf" | "body_neobike_sf"
+        | "body_nerd_sf" | "body_peach_sf" | "body_pickle_sf" | "body_retro_sf"
+        | "body_rio_sf" | "body_seasalt_t1_sf" | "body_seasalt_t2_sf" | "body_sheepbolt_sf"
+        | "body_skunkz_sf" | "body_sourdough_sf" | "body_spartan_sf" | "body_tagtiger_sf"
+        | "body_torch2_sf" | "body_torch_sf" | "body_unicorn_sf" | "body_venom_sf"
+        | "body_wedding_sf" | "body_wurst_sf" | "p2e0952cbed2da5a64be9_sf"
+        | "pa904d0d86423b5395a35_sf" | "pfa41cbf9e2912099eb3c_sf" => Some(CarHitbox::Hybrid),
+        // Dominus (Presets.MuscleCar)
+        "body_aftershock_sf" | "body_akuma_t1_sf" | "body_akuma_t2_sf" | "body_alokin_sf"
+        | "body_arrow_sf" | "body_atoyot_sf" | "body_burnishedraven_sf" | "body_butter_t1_sf"
+        | "body_butter_t2_sf" | "body_carrot_sf" | "body_challah_sf" | "body_charged_sf"
+        | "body_chrisp_sf" | "body_claw_sf" | "body_cutie_sf" | "body_diggy_sf"
+        | "body_doggy_sf" | "body_droftwo_sf" | "body_durian_tier1_sf" | "body_durian_tier2_sf"
+        | "body_durian_tier3_sf" | "body_econ_sf" | "body_edison_sf" | "body_eggplant_sf"
+        | "body_fancyflake_sf" | "body_feline_sf" | "body_ghost_sf" | "body_greycar_sf"
+        | "body_heaven_sf" | "body_hydet1_sf" | "body_hydet2_sf" | "body_interceptor_sf"
+        | "body_ivorycascade_sf" | "body_jam_sf" | "body_kusanagi_t1_sf" | "body_kusanagi_t2_sf"
+        | "body_kusanagi_t3_sf" | "body_levain_sf" | "body_lux_sf" | "body_macht_sf"
+        | "body_magnet_sf" | "body_mango_tier1_sf" | "body_mango_tier2_sf"
+        | "body_mango_tier3_sf" | "body_maser_sf" | "body_moonflax_sportscar_sf" | "body_msg_sf"
+        | "body_multigrain_sf" | "body_musclecar2_sf" | "body_musclecar_se_glow_sf"
+        | "body_musclecar_sf" | "body_neocar_sf" | "body_neocar_xbb_sf" | "body_neonmarmot_sf"
+        | "body_neptuneshell_sf" | "body_oblong_sf" | "body_odb_sf" | "body_oramac_sf"
+        | "body_pixie_sf" | "body_quartz_sf" | "body_raddish_tier1_sf" | "body_raddish_tier2_sf"
+        | "body_rafael_sf" | "body_rage_sf" | "body_revivalline_sf" | "body_ron_sf"
+        | "body_rye_tier1_sf" | "body_rye_tier2_sf" | "body_rye_tier3_sf" | "body_sassy_sf"
+        | "body_scar_a_sf" | "body_scar_b_sf" | "body_scar_c_sf" | "body_shark_sf"
+        | "body_sixty_sf" | "body_slime_sf" | "body_sportytack_sf" | "body_sprinkle_sf"
+        | "body_stubbyhog_sf" | "body_sudswobbly_sf" | "body_superomega_sf" | "body_tomb_sf"
+        | "body_topple_sf" | "body_torment_sf" | "body_trackspice_sf" | "body_trap_sf"
+        | "body_zedthirty_sf" | "body_zmoney_sf" | "p8089f6d552e32d801779_sf"
+        | "pf737edeb48d91e8978d5_sf" => Some(CarHitbox::Dominus),
+        // Octane (Presets.Octane + Armadillo / Hogsticker / Mario NSR)
+        "body_amber_sf" | "body_backfire_sf" | "body_berry_sf" | "body_bober_t1_sf"
+        | "body_bober_t2_sf" | "body_bone_sf" | "body_calzone_sf" | "body_cannonboy_sf"
+        | "body_cobaltdagger_sf" | "body_daggy_sf" | "body_drof_sf" | "body_dub_t1_sf"
+        | "body_dub_t2_sf" | "body_elm_sf" | "body_gearscar_sf" | "body_gilliam_sf"
+        | "body_grain_sf" | "body_hic_t1_sf" | "body_hic_t2_sf" | "body_import_sf"
+        | "body_jekyll_sf" | "body_lemonade_sf" | "body_lionsmane_sf" | "body_maple_sf"
+        | "body_marauder_sf" | "body_melon_tier_01_sf" | "body_melon_tier_02_sf"
+        | "body_melon_tier_03_sf" | "body_number6_sf" | "body_o2_sf" | "body_octane_sf"
+        | "body_opticorange_sf" | "body_ramen_sf" | "body_rattrap_sf" | "body_rattrap_tier2_sf"
+        | "body_rhino2_sf" | "body_rhino_sf" | "body_ruckus_sf" | "body_ryzarevt1_sf"
+        | "body_sandscreen_sf" | "body_scarab_sf" | "body_spark_sf" | "body_takumi_ii_sf"
+        | "body_tomahawk_sf" | "body_twinzer_sf" | "body_warthog_sf" | "body_wastelandtruck_sf"
+        | "body_zaku_t1_sf" | "body_zaku_t2_sf" | "body_zippy_sf" | "body_zrf_sf"
+        | "p06e5d5989f3b473d14ca_sf" => Some(CarHitbox::Octane),
+        _ => None,
+    }
+}
+
+/// Returns the longitudinal hitbox shift (`HandlingPresetXOffset`, in Unreal Units)
+/// for bodies whose hitbox is shifted forward (+) or backward (-) relative to the
+/// standard family origin (e.g. Formula 1 -12.50, 1966 Cadillac DeVille +10.25,
+/// Ace +7.75, Lightning McQueen +6.75, Primo +6.50, Mazda RX-7 +3.25).
+pub fn body_hitbox_x_shift(asset_package: &str) -> Option<f32> {
+    let low = asset_package.trim().to_ascii_lowercase();
+    let stem = low.strip_suffix(".upk").unwrap_or(&low);
+    match stem {
+        "body_fracture_sf" => Some(-12.50),       // Formula 1 2021
+        "body_cured_sf" => Some(-12.50),          // Formula 1 2022
+        "body_hero_sf" => Some(-5.00),            // The Incredibile
+        "body_smoke_sf" => Some(10.25),           // 1966 Cadillac DeVille
+        "body_aa_sf" => Some(7.75),               // Ace
+        "body_pixie_sf" => Some(6.75),            // Lightning McQueen
+        "p8089f6d552e32d801779_sf" => Some(6.75), // Lightning McQueen (Variant 2)
+        "body_skunkz_sf" => Some(6.50),           // Primo
+        "body_sandscreen_sf" => Some(6.50),       // Jeep Wrangler
+        "body_banjo_sf" => Some(5.00),            // The Mystery Machine
+        "body_cobaltdagger_sf" => Some(5.00),     // Volkswagen Golf GTI Edition 50
+        "body_greenclaw_sf" => Some(5.00),        // Pizza Planet Delivery Truck
+        "body_opticorange_sf" => Some(5.00),      // Gummi Ship
+        "body_wedding_sf" => Some(5.00),          // Hearse
+        "body_pete_sf" => Some(3.25),             // Fast & Furious Mazda RX-7
+        "body_bluetorque_sf" => Some(3.00),       // Porsche Cayenne Turbo Electric
+        "body_macht_sf" => Some(3.00),            // Mercedes-AMG GT 63 S
+        "body_cutie_sf" => Some(2.00),            // Chevrolet Corvette Stingray
+        "body_sheepbolt_sf" => Some(2.00),        // Rivian R1S
+        "body_tagtiger_sf" => Some(2.00),         // Chrysler Pacifica
+        "body_topple_sf" => Some(2.00),           // BMW M4 GT3 EVO
+        "body_trackspice_sf" => Some(2.00),       // Mercedes-Benz 190E Evo II
+        "p1de5a14868664de6550d_sf" => Some(2.00), // Sandtote
+        _ => None,
+    }
+}
+
+fn detected_hitbox_cache() -> &'static std::sync::RwLock<HashMap<String, CarHitbox>> {
+    static CACHE: OnceLock<std::sync::RwLock<HashMap<String, CarHitbox>>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+}
+
+fn map_handling_preset_name(preset_name: &str) -> CarHitbox {
+    match preset_name.trim().to_ascii_lowercase().as_str() {
+        "octane" => CarHitbox::Octane,
+        "musclecar" | "dominus" => CarHitbox::Dominus,
+        "longcar" | "breakout" => CarHitbox::Breakout,
+        "hybrid" => CarHitbox::Hybrid,
+        "plank" | "batmobile" | "darkcar" => CarHitbox::Plank,
+        "merc" | "van" => CarHitbox::Merc,
+        _ => CarHitbox::Custom,
+    }
+}
+
+/// Parses a decrypted UPK header (`plain_hdr`, starting at `pfx.name_offset`) to detect the
+/// car body's `HandlingPreset_TA` import or custom export without decompressing any chunks.
+pub(crate) fn parse_hitbox_from_decrypted_header(plain_hdr: &[u8], pfx: &UpkPrefix) -> Option<CarHitbox> {
+    let base = pfx.name_offset;
+    let mut names = Vec::with_capacity(pfx.name_count.min(plain_hdr.len() / 12));
+    let mut npos = 0usize;
+    for _ in 0..pfx.name_count {
+        let (s, next_p) = read_fstring_at(plain_hdr, npos)?;
+        if next_p + 8 > plain_hdr.len() {
+            return None;
+        }
+        npos = next_p + 8;
+        names.push(s);
+    }
+
+    let resolve = |idx: i32| -> &str {
+        if idx >= 0 && (idx as usize) < names.len() {
+            &names[idx as usize]
+        } else {
+            ""
+        }
+    };
+
+    // 1. Check ImportTable for a `HandlingPreset_TA` import (standard Presets.* or custom)
+    let mut ipos = pfx.import_offset.checked_sub(base)?;
+    let mut imports: Vec<(i32, i32)> = Vec::with_capacity(pfx.import_count.min(plain_hdr.len() / 28));
+    for _ in 0..pfx.import_count {
+        if ipos.checked_add(28).map_or(true, |end| end > plain_hdr.len()) {
+            return None;
+        }
+        let class_name = read_i32_le(plain_hdr, ipos + 8);
+        let object_name = read_i32_le(plain_hdr, ipos + 20);
+        imports.push((class_name, object_name));
+        if resolve(class_name).eq_ignore_ascii_case("HandlingPreset_TA") {
+            return Some(map_handling_preset_name(resolve(object_name)));
+        }
+        ipos += 28;
+    }
+
+    // 2. Fallback: check ExportTable for an embedded custom `HandlingPreset_TA` export (e.g. Psyclops)
+    let mut epos = pfx.export_offset.checked_sub(base)?;
+    for _ in 0..pfx.export_count {
+        if epos.checked_add(68).map_or(true, |end| end > plain_hdr.len()) {
+            return None;
+        }
+        let cls_i = read_i32_le(plain_hdr, epos);
+        let net_cnt = read_i32_le(plain_hdr, epos + 48).max(0) as usize;
+        if net_cnt > 4096 {
+            return None;
+        }
+        let entry_sz = 52 + net_cnt * 4 + 20;
+        if epos.checked_add(entry_sz).map_or(true, |end| end > plain_hdr.len()) {
+            return None;
+        }
+        if cls_i < 0 {
+            if let Some(&(_, imp_obj_nm)) = imports.get((-cls_i - 1) as usize) {
+                if resolve(imp_obj_nm).eq_ignore_ascii_case("HandlingPreset_TA") {
+                    return Some(CarHitbox::Custom);
+                }
+            }
+        }
+        epos += entry_sz;
+    }
+
+    None
+}
+
+/// Reads a car body's authoritative `CarHitbox` directly from the UPK header on disk
+/// (without decompressing any zlib chunks). Prefers the Pristine Vault backup when present
+/// so active swaps never alter the detected hitbox of an owned body.
+pub fn detect_body_hitbox_from_upk(upk_path: &Path) -> Option<CarHitbox> {
+    let vault = vault_backup_path(upk_path);
+    let read_path = if vault.exists() { vault.as_path() } else { upk_path };
+    let mut file = fs::File::open(read_path).ok()?;
+    let mut pfx_buf = vec![0u8; 512];
+    let n = file.read(&mut pfx_buf).ok()?;
+    pfx_buf.truncate(n);
+    let pfx = parse_upk_prefix(&pfx_buf).ok()?;
+    let enc_size = pfx
+        .total_header_size
+        .saturating_sub(pfx.garbage_size)
+        .saturating_sub(pfx.name_offset);
+    let enc_aligned = (enc_size + 15) & !15;
+    let need = pfx.name_offset.checked_add(enc_aligned)?;
+    if enc_size == 0 || need > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut hdr_raw = pfx_buf;
+    if hdr_raw.len() < need {
+        let cur = hdr_raw.len();
+        hdr_raw.resize(need, 0);
+        file.read_exact(&mut hdr_raw[cur..]).ok()?;
+    }
+    let (plain_hdr, _, _) = decrypt_upk_header(upk_path, &hdr_raw, &pfx).ok()?;
+    parse_hitbox_from_decrypted_header(&plain_hdr, &pfx)
+}
+
+/// Inspects a body `.upk` in `cooked_dir` and caches its real `CarHitbox` for future/unlisted
+/// cars not yet present in `static_body_hitbox_for_package`.
+pub fn register_detected_body_hitbox_from_cooked(cooked_dir: &Path, asset_package: &str) {
+    let low = asset_package.trim().to_ascii_lowercase();
+    let stem = low.strip_suffix(".upk").unwrap_or(&low);
+    if stem.is_empty()
+        || stem == "body_genericmystery_sf"
+        || stem == "blackmarkettest_skin_sf"
+        || static_body_hitbox_for_package(stem).is_some()
+    {
+        return;
+    }
+    if let Ok(guard) = detected_hitbox_cache().read() {
+        if guard.contains_key(stem) {
+            return;
+        }
+    }
+    let path = cooked_dir.join(asset_package);
+    if let Some(hb) = detect_body_hitbox_from_upk(&path) {
+        if let Ok(mut guard) = detected_hitbox_cache().write() {
+            guard.insert(stem.to_string(), hb);
         }
     }
 }
 
 /// Resolves Rocket League's official hitbox family for any Body `CatalogItem`.
+/// Uses the exact UPK-verified package table first, then any runtime UPK header detection
+/// for newly added bodies, and finally cleaned-up name heuristics as an offline fallback.
 pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
+    if let Some(hb) = static_body_hitbox_for_package(asset_package) {
+        return hb;
+    }
+
+    let low_f = asset_package.trim().to_ascii_lowercase();
+    let stem = low_f.strip_suffix(".upk").unwrap_or(&low_f);
+    if !stem.is_empty() {
+        if let Ok(guard) = detected_hitbox_cache().read() {
+            if let Some(&hb) = guard.get(stem) {
+                return hb;
+            }
+        }
+    }
+
     let low_p = product.to_lowercase();
-    let low_f = asset_package.to_lowercase();
+
+    // Custom Hitbox
+    if low_p == "psyclops" {
+        return CarHitbox::Custom;
+    }
 
     // Merc Hitbox (avoid matching "mercedes" as "merc"!)
     if ((low_p == "merc" || low_p.starts_with("merc ") || low_p.contains(" merc") || low_f.contains("body_merc"))
@@ -1592,12 +1885,14 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
         || low_p.contains("battle bus")
         || low_p.contains("nomad")
         || low_p.contains("sweet tooth")
-        || low_p.contains("patty wagon")
         || low_p.contains("turtle van")
         || low_p.contains("behemoth")
-        || low_p.contains("gummi ship")
-        || low_p.contains("homer")
         || low_p.contains("defender")
+        || low_p.contains("bronco")
+        || low_p.contains("mystery machine")
+        || low_p.contains("pizza planet")
+        || low_p.contains("wrangler rubicon")
+        || low_p.contains("chevrolet astro")
         || low_f.contains("vanquish")
     {
         return CarHitbox::Merc;
@@ -1608,11 +1903,11 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
         || low_p == "mantis"
         || low_p == "paladin"
         || low_p == "sentinel"
+        || low_p == "centio"
         || low_p.contains("twin mill")
         || low_p.starts_with("artemis")
         || low_p.contains("formula 1")
-        || low_p.contains("mclaren")
-        || low_p.contains("1989")
+        || low_p.contains("bugatti")
     {
         return CarHitbox::Plank;
     }
@@ -1620,15 +1915,28 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
     // Breakout Hitbox
     if low_p.starts_with("breakout")
         || low_p.contains("animus")
-        || low_p == "centio"
         || low_p == "cyclone"
         || low_p == "komodo"
         || low_p == "samurai"
         || low_p == "whiplash"
-        || low_p == "quadra"
+        || low_p.contains("quadra")
         || low_p.contains("ferrari f40")
+        || low_p.contains("ferrari fxx")
+        || low_p.contains("mclaren 765")
+        || low_p.contains("mclaren senna")
+        || low_p.contains("porsche 918")
+        || low_p.contains("corvette zr1")
+        || low_p.contains("cadillac deville")
+        || low_p.contains("firebird")
+        || low_p.contains("rx-7")
+        || low_p.contains("ioniq 6")
+        || low_p.starts_with("emperor")
+        || low_p.starts_with("nexus")
+        || low_p == "fuse"
+        || low_p == "diesel"
         || low_p.contains("azura")
         || low_p.contains("redline")
+        || low_p.contains("samus")
         || low_f.contains("body_force")
         || low_f.contains("body_carcar")
     {
@@ -1646,16 +1954,17 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
         || low_p.starts_with("x-devil")
         || low_p == "insidio"
         || low_p.contains("skyline")
-        || low_p.contains("nissan")
-        || low_p.contains("rx-7")
-        || low_p.contains("ioniq")
+        || low_p.contains("silvia")
         || low_p.contains("fiero")
         || low_p.contains("cybertruck")
-        || low_p == "diesel"
-        || low_p.contains("fuse")
-        || low_p.contains("shokunin")
+        || low_p.contains("escalade")
+        || low_p.contains("cayenne")
+        || low_p.contains("urus")
+        || low_p.contains("rivian")
+        || low_p.contains("pacifica")
+        || low_p.contains("sierra 2500")
+        || low_p.contains("ram 1500")
         || low_p.contains("primo")
-        || low_p.contains("corlay")
     {
         return CarHitbox::Hybrid;
     }
@@ -1663,14 +1972,15 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
     // Dominus Hitbox
     if low_p.starts_with("dominus")
         || low_p == "aftershock"
+        || low_p.contains("audi r8")
         || low_p.contains("time machine")
         || low_p.contains("charger")
         || low_p.contains("diestro")
         || low_p.contains("viper")
         || low_p == "ecto-1"
-        || low_p.starts_with("emperor")
-        || low_p.contains("mustang")
-        || low_p.contains("bmw")
+        || (low_p.contains("mustang") && !low_p.contains("mach-e"))
+        || (low_p.contains("bmw") && !low_p.contains("1 series"))
+        || low_p.contains("mclaren")
         || low_p.contains("gazella")
         || low_p.starts_with("guardian")
         || low_p == "hotshot"
@@ -1685,25 +1995,31 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
         || low_p.contains("mercedes")
         || low_p.contains("corvette")
         || low_p.contains("cadillac")
-        || low_p.contains("aston martin")
+        || (low_p.contains("aston martin") && !low_p.contains("db5"))
         || low_p.contains("bumblebee")
         || low_p.contains("maestro")
         || low_p.contains("chikara")
         || low_p == "masamune"
-        || low_p.contains("firebird")
         || low_p.contains("maserati")
         || low_p.contains("k.i.t.t.")
         || low_p == "nemesis"
-        || low_p.contains("nexus")
         || low_p.contains("peregrine")
         || low_p.contains("lockjaw")
         || low_p.contains("tyranno")
+        || low_p.contains("batmobile (1989)")
         || low_p.contains("batmobile (2022)")
+        || low_p.contains("mcqueen")
+        || low_p.contains("werewolf")
+        || low_p == "mamba"
+        || low_p.contains("nissan z")
+        || low_p.contains("350z")
+        || low_p.contains("fairlady")
+        || low_p.contains("gt-r nismo")
     {
         return CarHitbox::Dominus;
     }
 
-    // Octane Hitbox (standard & compact SUVs/cars)
+    // Octane Hitbox (standard & compact hatchbacks/SUVs)
     CarHitbox::Octane
 }
 
@@ -2566,6 +2882,142 @@ mod health_tests {
     fn mercedes_amg_gt_r_is_not_classified_as_merc_hitbox() {
         assert_ne!(body_hitbox_for_item("Mercedes-AMG GT R", "Body_AMG_SF.upk"), CarHitbox::Merc);
         assert_eq!(body_hitbox_for_item("Merc", "Body_Merc_SF.upk"), CarHitbox::Merc);
+    }
+
+    #[test]
+    fn update_61_and_previously_mismatched_bodies_have_verified_hitboxes() {
+        // Update 61 bodies
+        assert_eq!(body_hitbox_for_item("Audi R8", "pf737edeb48d91e8978d5_SF.upk"), CarHitbox::Dominus);
+        assert_eq!(body_hitbox_for_item("Ferrari FXX-K EVO", "p3662d87dbaeade010561_SF.upk"), CarHitbox::Breakout);
+        assert_eq!(body_hitbox_for_item("Ford Focus RS", "p06e5d5989f3b473d14ca_SF.upk"), CarHitbox::Octane);
+        assert_eq!(body_hitbox_for_item("Cadillac Escalade-V", "p2e0952cbed2da5a64be9_SF.upk"), CarHitbox::Hybrid);
+        assert_eq!(body_hitbox_for_item("Nissan Skyline RLE T1", "pa904d0d86423b5395a35_SF.upk"), CarHitbox::Hybrid);
+        assert_eq!(body_hitbox_for_item("Nissan Skyline RLE T2", "pfa41cbf9e2912099eb3c_SF.upk"), CarHitbox::Hybrid);
+
+        // Previously misclassified cars across all 7 categories
+        assert_eq!(body_hitbox_for_item("007's Aston Martin DB5", "body_amber_SF.upk"), CarHitbox::Octane);
+        assert_eq!(body_hitbox_for_item("BMW 1 Series", "body_bober_T1_SF.upk"), CarHitbox::Octane);
+        assert_eq!(body_hitbox_for_item("Ford Mustang Mach-E RLE", "body_elm_SF.upk"), CarHitbox::Octane);
+        assert_eq!(body_hitbox_for_item("Shokunin", "body_zaku_t1_SF.upk"), CarHitbox::Octane);
+        assert_eq!(body_hitbox_for_item("Patty Wagon", "body_lionsmane_SF.upk"), CarHitbox::Octane);
+        assert_eq!(body_hitbox_for_item("Gummi Ship", "body_opticorange_SF.upk"), CarHitbox::Octane);
+        assert_eq!(body_hitbox_for_item("Batmobile (1989)", "body_eggplant_SF.upk"), CarHitbox::Dominus);
+        assert_eq!(body_hitbox_for_item("McLaren 570S", "body_ron_SF.upk"), CarHitbox::Dominus);
+        assert_eq!(body_hitbox_for_item("McLaren 765LT", "body_ran_SF.upk"), CarHitbox::Breakout);
+        assert_eq!(body_hitbox_for_item("McLaren Senna", "body_bullet_SF.upk"), CarHitbox::Breakout);
+        assert_eq!(body_hitbox_for_item("Centio", "body_pumpernickel_SF.upk"), CarHitbox::Plank);
+        assert_eq!(body_hitbox_for_item("Bugatti Centodieci", "body_ten_SF.upk"), CarHitbox::Plank);
+        assert_eq!(body_hitbox_for_item("Lightning McQueen", "body_pixie_SF.upk"), CarHitbox::Dominus);
+        assert_eq!(body_hitbox_for_item("Homer's Car", "body_sprinkle_SF.upk"), CarHitbox::Dominus);
+        assert_eq!(body_hitbox_for_item("Nissan Z Performance", "body_sassy_SF.upk"), CarHitbox::Dominus);
+        assert_eq!(body_hitbox_for_item("Nissan 350Z", "body_zedthirty_SF.upk"), CarHitbox::Dominus);
+        assert_eq!(body_hitbox_for_item("Porsche 918 Spyder", "body_bawu_SF.upk"), CarHitbox::Breakout);
+        assert_eq!(body_hitbox_for_item("Porsche Cayenne Turbo Electric", "body_bluetorque_SF.upk"), CarHitbox::Hybrid);
+        assert_eq!(body_hitbox_for_item("Fast & Furious Mazda RX-7", "body_pete_SF.upk"), CarHitbox::Breakout);
+        assert_eq!(body_hitbox_for_item("Ford Bronco Raptor RLE", "body_fbrn_SF.upk"), CarHitbox::Merc);
+        assert_eq!(body_hitbox_for_item("The Mystery Machine", "body_banjo_SF.upk"), CarHitbox::Merc);
+        assert_eq!(body_hitbox_for_item("Psyclops", "body_tritip_SF.upk"), CarHitbox::Custom);
+
+        // Longitudinal shifted hitbox offsets
+        assert_eq!(body_hitbox_x_shift("body_cured_sf.upk"), Some(-12.5));
+        assert_eq!(body_hitbox_x_shift("body_smoke_SF.upk"), Some(10.25));
+        assert_eq!(body_hitbox_x_shift("body_pixie_SF.upk"), Some(6.75));
+        assert_eq!(body_hitbox_x_shift("body_pete_SF.upk"), Some(3.25));
+        assert_eq!(body_hitbox_x_shift("pf737edeb48d91e8978d5_SF.upk"), None);
+        assert_eq!(body_hitbox_x_shift("Body_Octane_SF.upk"), None);
+    }
+
+    #[test]
+    fn parse_hitbox_from_decrypted_header_reads_standard_and_custom_presets() {
+        let build_hdr = |preset_name: &str, as_custom_export: bool| -> (Vec<u8>, UpkPrefix) {
+            let mut hdr = Vec::new();
+            let names = ["None", "TAGame", "HandlingPreset_TA", "Presets", preset_name];
+            for n in names {
+                hdr.extend_from_slice(&serialize_name_entry(n, 0));
+            }
+            let import_offset = hdr.len();
+            let import_count = if as_custom_export { 1 } else { 2 };
+            let push_imp = |buf: &mut Vec<u8>, cls_pkg: i32, cls_nm: i32, outer: i32, obj_nm: i32| {
+                buf.extend_from_slice(&cls_pkg.to_le_bytes());
+                buf.extend_from_slice(&0i32.to_le_bytes());
+                buf.extend_from_slice(&cls_nm.to_le_bytes());
+                buf.extend_from_slice(&0i32.to_le_bytes());
+                buf.extend_from_slice(&outer.to_le_bytes());
+                buf.extend_from_slice(&obj_nm.to_le_bytes());
+                buf.extend_from_slice(&0i32.to_le_bytes());
+            };
+            if as_custom_export {
+                // IMP[-1]: Core.Class HandlingPreset_TA
+                push_imp(&mut hdr, 1, 2, 0, 2);
+            } else {
+                // IMP[-1]: Package Presets, IMP[-2]: HandlingPreset_TA <preset_name>
+                push_imp(&mut hdr, 1, 1, 0, 3);
+                push_imp(&mut hdr, 1, 2, -1, 4);
+            }
+            let export_offset = hdr.len();
+            let export_count = if as_custom_export { 1 } else { 0 };
+            if as_custom_export {
+                let mut exp = vec![0u8; 72];
+                exp[0..4].copy_from_slice(&(-1i32).to_le_bytes()); // class = IMP[-1] (HandlingPreset_TA)
+                exp[12..16].copy_from_slice(&4i32.to_le_bytes());  // object_name = preset_name
+                hdr.extend_from_slice(&exp);
+            }
+            let pfx = UpkPrefix {
+                file_version: 868,
+                licensee_version: 32,
+                total_header_size: hdr.len(),
+                folder_name: "None".into(),
+                package_flags: 0,
+                package_flags_off: 0,
+                name_count: names.len(),
+                name_offset: 0,
+                export_count,
+                export_offset,
+                import_count,
+                import_offset,
+                depends_offset: hdr.len(),
+                garbage_size: 0,
+                compressed_chunks_offset: 0,
+                ctr_nonce: None,
+                total_header_size_off: 0,
+                name_count_off: 0,
+                name_offset_off: 0,
+                export_count_off: 0,
+                export_offset_off: 0,
+                import_count_off: 0,
+                import_offset_off: 0,
+                depends_offset_off: 0,
+                import_export_guids_offset_off: 0,
+                thumbnail_table_offset_off: 0,
+                generations_count: 0,
+                generations_entries_off: 0,
+                compression_flags_off: 0,
+                texture_allocations_off: 0,
+                compression_meta_off: 0,
+            };
+            (hdr, pfx)
+        };
+
+        let (hdr_dom, pfx_dom) = build_hdr("MuscleCar", false);
+        assert_eq!(parse_hitbox_from_decrypted_header(&hdr_dom, &pfx_dom), Some(CarHitbox::Dominus));
+
+        let (hdr_brk, pfx_brk) = build_hdr("LongCar", false);
+        assert_eq!(parse_hitbox_from_decrypted_header(&hdr_brk, &pfx_brk), Some(CarHitbox::Breakout));
+
+        let (hdr_hyb, pfx_hyb) = build_hdr("Hybrid", false);
+        assert_eq!(parse_hitbox_from_decrypted_header(&hdr_hyb, &pfx_hyb), Some(CarHitbox::Hybrid));
+
+        let (hdr_plk, pfx_plk) = build_hdr("Plank", false);
+        assert_eq!(parse_hitbox_from_decrypted_header(&hdr_plk, &pfx_plk), Some(CarHitbox::Plank));
+
+        let (hdr_mrc, pfx_mrc) = build_hdr("Merc", false);
+        assert_eq!(parse_hitbox_from_decrypted_header(&hdr_mrc, &pfx_mrc), Some(CarHitbox::Merc));
+
+        let (hdr_oct, pfx_oct) = build_hdr("Octane", false);
+        assert_eq!(parse_hitbox_from_decrypted_header(&hdr_oct, &pfx_oct), Some(CarHitbox::Octane));
+
+        let (hdr_cust, pfx_cust) = build_hdr("Body_Tritip_Handling", true);
+        assert_eq!(parse_hitbox_from_decrypted_header(&hdr_cust, &pfx_cust), Some(CarHitbox::Custom));
     }
 
     #[test]

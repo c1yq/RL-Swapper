@@ -144,17 +144,47 @@ impl RLSwapperGui {
                 if let (Some(w), Some(h)) = (&want_item, &have_item) {
                     let wh = body_hitbox_for_item(&w.product, &w.asset_package);
                     let hh = body_hitbox_for_item(&h.product, &h.asset_package);
-                    let (hl, hc, htip) = if wh == hh {
-                        (
-                            format!("{} Match", hh.label()),
-                            MINT,
-                            "Same hitbox as the car you want — visuals and feel match 1:1",
-                        )
+                    let wx = body_hitbox_x_shift(&w.asset_package).unwrap_or(0.0);
+                    let hx = body_hitbox_x_shift(&h.asset_package).unwrap_or(0.0);
+                    let same_pkg = w.asset_package.eq_ignore_ascii_case(&h.asset_package);
+                    let (hl, hc, htip): (String, Color32, String) = if wh == hh {
+                        if wh == CarHitbox::Custom && !same_pkg {
+                            (
+                                "Custom Hitbox".into(),
+                                LEMON,
+                                format!(
+                                    "{} uses a custom handling preset — visuals may differ from your owned body",
+                                    w.product
+                                ),
+                            )
+                        } else if (wx - hx).abs() >= 1.5 {
+                            (
+                                format!("{} · Shifted", hh.label()),
+                                LEMON,
+                                format!(
+                                    "Same {} family, but shifted longitudinally (Want {:+.1} vs Own {:+.1}) — slight front/back visual offset in-game",
+                                    hh.label(),
+                                    wx,
+                                    hx
+                                ),
+                            )
+                        } else {
+                            (
+                                format!("{} Match", hh.label()),
+                                MINT,
+                                "Same hitbox as the car you want — visuals and feel match 1:1".into(),
+                            )
+                        }
                     } else {
                         (
-                            format!("{} Hitbox", hh.label()),
+                            format!("{} -> {}", wh.label(), hh.label()),
                             LEMON,
-                            "Online matches always use the hitbox of the car you own",
+                            format!(
+                                "Hitbox mismatch: {} uses {} hitbox, while online matches always use your owned car's {} hitbox",
+                                w.product,
+                                wh.label(),
+                                hh.label()
+                            ),
                         )
                     };
                     meta_col(ui, "Hitbox", &hl, hc).on_hover_text(htip);
@@ -321,14 +351,7 @@ impl RLSwapperGui {
                                 self.body_hitbox_filter = None;
                                 filters_changed = true;
                             }
-                            for hb in [
-                                CarHitbox::Octane,
-                                CarHitbox::Dominus,
-                                CarHitbox::Hybrid,
-                                CarHitbox::Breakout,
-                                CarHitbox::Plank,
-                                CarHitbox::Merc,
-                            ] {
+                            for hb in CarHitbox::ALL {
                                 if ui.selectable_label(self.body_hitbox_filter == Some(hb), hb.label()).clicked() {
                                     self.body_hitbox_filter = Some(hb);
                                     filters_changed = true;
