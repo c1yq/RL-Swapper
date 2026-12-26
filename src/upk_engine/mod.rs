@@ -184,7 +184,14 @@ static GLOBAL_KEY_DB: OnceLock<KeyDatabase> = OnceLock::new();
 /// Parses a single AES-256 key line from `keys.txt` in either Base64 (32 decoded bytes)
 /// or Hex (64 hex chars, optional `0x` prefix). Supports trailing `#` or `//` comments.
 pub fn parse_aes256_key_line(line: &str) -> Option<[u8; 32]> {
-    let no_comment = line
+    // Try decoding the FULL trimmed line first: valid Base64 keys may legitimately
+    // contain "//", so a trailing comment is only stripped when the full line fails
+    // to parse.
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let no_comment = trimmed
         .split('#')
         .next()
         .unwrap_or("")
@@ -192,27 +199,29 @@ pub fn parse_aes256_key_line(line: &str) -> Option<[u8; 32]> {
         .next()
         .unwrap_or("")
         .trim();
-    if no_comment.is_empty() {
-        return None;
-    }
-    // Try 64-char hex (with optional 0x prefix)
-    let hex_cand = no_comment
-        .strip_prefix("0x")
-        .or_else(|| no_comment.strip_prefix("0X"))
-        .unwrap_or(no_comment);
-    if hex_cand.len() == 64 && hex_cand.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut arr = [0u8; 32];
-        for i in 0..32 {
-            arr[i] = u8::from_str_radix(&hex_cand[i * 2..i * 2 + 2], 16).ok()?;
+    for cand in [trimmed, no_comment] {
+        if cand.is_empty() {
+            continue;
         }
-        return Some(arr);
-    }
-    // Try standard Base64 (32 bytes)
-    if let Ok(decoded) = BASE64.decode(no_comment) {
-        if decoded.len() == 32 {
+        // Try 64-char hex (with optional 0x prefix)
+        let hex_cand = cand
+            .strip_prefix("0x")
+            .or_else(|| cand.strip_prefix("0X"))
+            .unwrap_or(cand);
+        if hex_cand.len() == 64 && hex_cand.bytes().all(|b| b.is_ascii_hexdigit()) {
             let mut arr = [0u8; 32];
-            arr.copy_from_slice(&decoded);
+            for i in 0..32 {
+                arr[i] = u8::from_str_radix(&hex_cand[i * 2..i * 2 + 2], 16).ok()?;
+            }
             return Some(arr);
+        }
+        // Try standard Base64 (32 bytes)
+        if let Ok(decoded) = BASE64.decode(cand) {
+            if decoded.len() == 32 {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&decoded);
+                return Some(arr);
+            }
         }
     }
     None
