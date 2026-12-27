@@ -5,22 +5,13 @@ use crate::*;
 impl RLSwapperGui {
     // ── Quick Reset Modal ────────────────────────────────────────────────────
     pub(crate) fn render_reset_modal(&mut self, ctx: &egui::Context) {
-        let mut scrim_clicked = false;
-        egui::Area::new(egui::Id::new("min_reset_scrim"))
-            .fixed_pos(egui::pos2(0.0, 0.0))
-            .order(egui::Order::Middle)
-            .show(ctx, |ui| {
-                let r = ctx.screen_rect();
-                if ui.allocate_rect(r, Sense::click()).clicked() {
-                    scrim_clicked = true;
-                }
-                ui.painter().rect_filled(r, Rounding::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 185));
-            });
-
+        let scrim_clicked = paint_modal_scrim(ctx, "min_reset_scrim");
         let mut open = self.show_reset_modal && !scrim_clicked;
         let mut restore_k: Option<(String, String)> = None;
         let mut trigger_all = false;
         let mut trigger_reapply_all = false;
+        let max_w = (ctx.screen_rect().width() - 32.0).min(500.0).max(360.0);
+        let max_h = (ctx.screen_rect().height() - 48.0).min(340.0).max(240.0);
         egui::Window::new("Active Changes")
             .order(egui::Order::Foreground)
             .fade_in(false)
@@ -37,12 +28,12 @@ impl RLSwapperGui {
                     .shadow(egui::Shadow::NONE)
                     .inner_margin(egui::Margin::same(12.0)),
             )
-            .fixed_size(Vec2::new(480.0, 320.0))
+            .fixed_size(Vec2::new(max_w, max_h))
             .show(ctx, |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Restore individual items or reset everything back to original (Esc closes).")
-                            .font(FontId::monospace(10.7))
+                        RichText::new("Restore individual changes or reset everything back to default.")
+                            .font(font_sm())
                             .color(TEXT_MUTED),
                     )
                     .wrap(),
@@ -53,8 +44,9 @@ impl RLSwapperGui {
                 let disk_baks = self.health_report.as_ref().map(|r| r.bak_filenames.as_slice()).unwrap_or(&[]);
                 let extra_ini_bak = (self.inp_has_backup && !self.state.active_swaps.contains_key("tainput.ini"))
                     || (self.gfx_has_backup && !self.state.active_swaps.contains_key("tasystemsettings.ini"));
+                let list_h = (max_h - 122.0).max(110.0);
                 if self.state.active_swaps.is_empty() && disk_baks.is_empty() && !extra_ini_bak {
-                    paint_empty_preview(ui, Vec2::new(ui.available_width(), 190.0), "No Active Changes", "Everything is original");
+                    paint_empty_preview(ui, Vec2::new(ui.available_width(), list_h), "No Active Changes", "All game files are original");
                 } else {
                     let mut sorted_swaps: Vec<&ActiveSwapRecord> = self.state.active_swaps.values().collect();
                     sorted_swaps.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.target_desc.cmp(&b.target_desc)));
@@ -62,25 +54,48 @@ impl RLSwapperGui {
                         egui::ScrollArea::vertical()
                             .id_salt("min_reset_modal_list")
                             .auto_shrink([false, false])
-                            .max_height(176.0)
+                            .max_height(list_h)
                             .show(ui, |ui| {
                                 for rec in &sorted_swaps {
+                                    let desc = format!("{} -> {}", rec.donor_desc, rec.target_desc);
+                                    let kind_lbl = match rec.kind.as_str() {
+                                        "COSMETIC" => "Cosmetic",
+                                        "AUDIO" => "Audio",
+                                        "CONTROLS" => "Controls",
+                                        "GRAPHICS" => "Graphics",
+                                        "WORKSHOP" => "Workshop",
+                                        "SKYBOX" => "Skybox",
+                                        "DECAL" => "Decal",
+                                        "BALL" => "Ball",
+                                        "HUD" => "HUD",
+                                        "PFP" => "Avatar",
+                                        "BANNER" => "Banner",
+                                        "TEXT" => "Text",
+                                        "FLAG" => "Flag",
+                                        "LOADING" => "Loading",
+                                        other => other,
+                                    };
                                     ui.horizontal(|ui| {
                                         ui.add_space(2.0);
-                                        status_badge(ui, &rec.kind, TEXT_SECONDARY, false);
-                                        let w = (ui.available_width() - 94.0).max(80.0);
-                                        ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |lui| {
+                                        status_badge(ui, kind_lbl, TEXT_SECONDARY, false);
+                                        let w = (ui.available_width() - 86.0).max(80.0);
+                                        ui.allocate_ui_with_layout(Vec2::new(w, ROW_H_COMPACT), Layout::left_to_right(Align::Center), |lui| {
                                             lui.add(
-                                                egui::Label::new(RichText::new(format!("{} -> {}", rec.donor_desc, rec.target_desc)).color(TEXT_PRIMARY))
+                                                egui::Label::new(RichText::new(&desc).font(font_md()).color(TEXT_PRIMARY))
                                                     .truncate()
                                                     .selectable(false),
-                                            );
+                                            )
+                                            .on_hover_text(&desc);
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                             let can_restore = !self.is_busy
                                                 && !self.rl_restarting
                                                 && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS" | "WORKSHOP"));
-                                            if rui.add_enabled(can_restore, pill_button("Restore", CORAL)).clicked() {
+                                            let resp = rui.add_enabled(can_restore, pill_button("Restore", CORAL));
+                                            if !can_restore && self.rl_running {
+                                                resp.clone().on_disabled_hover_text("Close Rocket League first");
+                                            }
+                                            if resp.clicked() {
                                                 restore_k = Some((rec.target_pkg.clone(), rec.target_desc.clone()));
                                             }
                                         });
@@ -89,14 +104,14 @@ impl RLSwapperGui {
                                 if self.inp_has_backup && !self.state.active_swaps.contains_key("tainput.ini") {
                                     ui.horizontal(|ui| {
                                         ui.add_space(2.0);
-                                        status_badge(ui, "CONTROLS", TEXT_MUTED, false);
-                                        let w = (ui.available_width() - 94.0).max(80.0);
-                                        ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |lui| {
-                                            lui.add(egui::Label::new(RichText::new("TAInput.ini backup").color(TEXT_SECONDARY)).truncate().selectable(false));
+                                        status_badge(ui, "Controls", TEXT_MUTED, false);
+                                        let w = (ui.available_width() - 86.0).max(80.0);
+                                        ui.allocate_ui_with_layout(Vec2::new(w, ROW_H_COMPACT), Layout::left_to_right(Align::Center), |lui| {
+                                            lui.add(egui::Label::new(RichText::new("Controls Settings").font(font_md()).color(TEXT_SECONDARY)).truncate().selectable(false));
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                             if rui.add_enabled(!self.is_busy && !self.rl_restarting, pill_button("Restore", CORAL)).clicked() {
-                                                restore_k = Some(("TAInput.ini".into(), "Controls (TAInput.ini)".into()));
+                                                restore_k = Some(("TAInput.ini".into(), "Controls Settings".into()));
                                             }
                                         });
                                     });
@@ -104,14 +119,14 @@ impl RLSwapperGui {
                                 if self.gfx_has_backup && !self.state.active_swaps.contains_key("tasystemsettings.ini") {
                                     ui.horizontal(|ui| {
                                         ui.add_space(2.0);
-                                        status_badge(ui, "GRAPHICS", TEXT_MUTED, false);
-                                        let w = (ui.available_width() - 94.0).max(80.0);
-                                        ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |lui| {
-                                            lui.add(egui::Label::new(RichText::new("TASystemSettings.ini backup").color(TEXT_SECONDARY)).truncate().selectable(false));
+                                        status_badge(ui, "Graphics", TEXT_MUTED, false);
+                                        let w = (ui.available_width() - 86.0).max(80.0);
+                                        ui.allocate_ui_with_layout(Vec2::new(w, ROW_H_COMPACT), Layout::left_to_right(Align::Center), |lui| {
+                                            lui.add(egui::Label::new(RichText::new("Graphics Settings").font(font_md()).color(TEXT_SECONDARY)).truncate().selectable(false));
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                             if rui.add_enabled(!self.is_busy && !self.rl_restarting, pill_button("Restore", CORAL)).clicked() {
-                                                restore_k = Some(("TASystemSettings.ini".into(), "Graphics (TASystemSettings.ini)".into()));
+                                                restore_k = Some(("TASystemSettings.ini".into(), "Graphics Settings".into()));
                                             }
                                         });
                                     });
@@ -120,17 +135,23 @@ impl RLSwapperGui {
                                     if with_ascii_lower(pkg, |low| !self.state.active_swaps.contains_key(low)) {
                                         ui.horizontal(|ui| {
                                             ui.add_space(2.0);
-                                            status_badge(ui, "BAK", TEXT_MUTED, false);
-                                            let w = (ui.available_width() - 94.0).max(80.0);
-                                            ui.allocate_ui_with_layout(Vec2::new(w, 28.0), Layout::left_to_right(Align::Center), |lui| {
+                                            status_badge(ui, "File", TEXT_MUTED, false);
+                                            let w = (ui.available_width() - 86.0).max(80.0);
+                                            ui.allocate_ui_with_layout(Vec2::new(w, ROW_H_COMPACT), Layout::left_to_right(Align::Center), |lui| {
                                                 lui.add(
-                                                    egui::Label::new(RichText::new(pkg).color(TEXT_SECONDARY))
+                                                    egui::Label::new(RichText::new(pkg).font(font_md()).color(TEXT_SECONDARY))
                                                         .truncate()
                                                         .selectable(false),
-                                                );
+                                                )
+                                                .on_hover_text(pkg);
                                             });
                                             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                                if rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Restore", CORAL)).clicked() {
+                                                let can = !self.is_busy && !self.rl_running && !self.rl_restarting;
+                                                let resp = rui.add_enabled(can, pill_button("Restore", CORAL));
+                                                if !can && self.rl_running {
+                                                    resp.clone().on_disabled_hover_text("Close Rocket League first");
+                                                }
+                                                if resp.clicked() {
                                                     restore_k = Some((pkg.clone(), pkg.clone()));
                                                 }
                                             });
@@ -141,30 +162,38 @@ impl RLSwapperGui {
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|hui| {
-                        let gap = 8.0;
-                        let half = ((hui.available_width() - gap) * 0.5).max(110.0);
-                        if hui
-                            .add_enabled(
-                                !self.is_busy && !self.rl_running && !self.rl_restarting && self.has_active_loadout(),
-                                egui::Button::new(
-                                    RichText::new("Re-Apply All Swaps")
-                                        .font(FontId::monospace(11.0))
-                                        .color(MINT)
-                                        .strong(),
-                                )
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0_f32, MINT))
-                                .rounding(Rounding::ZERO)
-                                .min_size(Vec2::new(half, 30.0)),
-                            )
-                            .on_hover_text("Re-apply all active swaps & studio mods onto current game files (e.g. after a Rocket League update)")
-                            .clicked()
-                        {
+                        let can_reapply = !self.is_busy && !self.rl_running && !self.rl_restarting && self.has_active_loadout();
+                        if primary_cta_btn(
+                            hui,
+                            can_reapply,
+                            "Re-Apply All",
+                            132.0,
+                            Some(if self.rl_running {
+                                "Close Rocket League first"
+                            } else {
+                                "No active swaps to re-apply"
+                            }),
+                        ) {
                             trigger_reapply_all = true;
                         }
-                        if white_cta_button(hui, !self.is_busy && !self.rl_running && !self.rl_restarting, "Restore Everything", half) {
-                            trigger_all = true;
-                        }
+                        hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                            let can_wipe = !self.is_busy && !self.rl_running && !self.rl_restarting;
+                            if confirm_danger_button(
+                                rui,
+                                "reset_modal_restore_all",
+                                can_wipe,
+                                "Restore Everything",
+                                "Confirm Restore All",
+                                CTA_H,
+                                if self.rl_running {
+                                    Some("Close Rocket League first")
+                                } else {
+                                    None
+                                },
+                            ) {
+                                trigger_all = true;
+                            }
+                        });
                     });
                 }
             });
@@ -189,24 +218,15 @@ impl RLSwapperGui {
             return;
         };
 
-        let mut scrim_clicked = false;
-        egui::Area::new(egui::Id::new("min_update_scrim"))
-            .fixed_pos(egui::pos2(0.0, 0.0))
-            .order(egui::Order::Middle)
-            .show(ctx, |ui| {
-                let r = ctx.screen_rect();
-                if ui.allocate_rect(r, Sense::click()).clicked() && !self.update_downloading {
-                    scrim_clicked = true;
-                }
-                ui.painter().rect_filled(r, Rounding::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 195));
-            });
-
+        let scrim_clicked = paint_modal_scrim(ctx, "min_update_scrim") && !self.update_downloading;
         let mut open = self.show_update_modal && !scrim_clicked;
         let mut do_install = false;
         let mut do_open_gh = false;
         let mut do_later = false;
 
-        egui::Window::new("UPDATE AVAILABLE")
+        let win_w = (ctx.screen_rect().width() - 32.0).min(520.0).max(360.0);
+        let max_win_h = (ctx.screen_rect().height() - 48.0).min(380.0).max(260.0);
+        egui::Window::new("Update Available")
             .order(egui::Order::Foreground)
             .fade_in(false)
             .fade_out(false)
@@ -222,20 +242,20 @@ impl RLSwapperGui {
                     .shadow(egui::Shadow::NONE)
                     .inner_margin(egui::Margin::same(12.0)),
             )
-            .fixed_size(Vec2::new(500.0, 310.0))
+            .min_width(win_w)
+            .max_width(win_w)
             .show(ctx, |ui| {
                 ui.horizontal(|hui| {
                     hui.label(
                         RichText::new(format!("v{} -> {}", CURRENT_APP_VERSION, info.tag_name))
-                            .font(FontId::monospace(13.0))
-                            .color(MINT)
-                            .strong(),
+                            .font(font_lg())
+                            .color(MINT),
                     );
                     if let Some(sz) = info.asset_size {
                         hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                             rui.label(
                                 RichText::new(format!("{:.1} MB", sz as f64 / 1_048_576.0))
-                                    .font(FontId::monospace(10.5))
+                                    .font(font_sm())
                                     .color(TEXT_MUTED),
                             );
                         });
@@ -244,26 +264,28 @@ impl RLSwapperGui {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(&info.release_name)
-                        .font(FontId::monospace(11.0))
+                        .font(font_md())
                         .color(TEXT_SECONDARY),
                 );
                 ui.add_space(8.0);
 
                 let notes_txt = if info.notes.is_empty() {
-                    format!("New release available at {}", GITHUB_RELEASES_URL)
+                    "View full release notes on GitHub.".to_string()
                 } else {
                     info.notes.clone()
                 };
+                let extra_h = if self.update_downloading { 42.0 } else if self.update_error.is_some() { 36.0 } else { 0.0 };
+                let notes_h = (max_win_h - 148.0 - extra_h).clamp(96.0, 200.0);
                 list_frame().show(ui, |lui| {
                     egui::ScrollArea::vertical()
                         .id_salt("update_notes_scroll")
                         .auto_shrink([false, false])
-                        .max_height(156.0)
+                        .max_height(notes_h)
                         .show(lui, |sui| {
                             sui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             sui.label(
                                 RichText::new(notes_txt)
-                                    .font(FontId::monospace(10.5))
+                                    .font(font_sm())
                                     .color(TEXT_SECONDARY),
                             );
                         });
@@ -272,55 +294,73 @@ impl RLSwapperGui {
                 ui.add_space(8.0);
                 if self.update_downloading {
                     let (dl, tot) = self.update_dl_progress.unwrap_or((0, info.asset_size));
-                    let frac = match tot {
-                        Some(t) if t > 0 => (dl as f32 / t as f32).clamp(0.0, 1.0),
-                        _ => 0.35,
+                    let (frac, lbl) = match tot {
+                        Some(t) if t > 0 => {
+                            let f = (dl as f32 / t as f32).clamp(0.0, 1.0);
+                            (
+                                Some(f),
+                                format!(
+                                    "Downloading {:.1} / {:.1} MB ({:.0}%)",
+                                    dl as f64 / 1_048_576.0,
+                                    t as f64 / 1_048_576.0,
+                                    f * 100.0
+                                ),
+                            )
+                        }
+                        _ => (None, format!("Downloading {:.1} MB...", dl as f64 / 1_048_576.0)),
                     };
-                    let lbl = match tot {
-                        Some(t) if t > 0 => format!(
-                            "DOWNLOADING: {:.1} / {:.1} MB ({:.0}%)",
-                            dl as f64 / 1_048_576.0,
-                            t as f64 / 1_048_576.0,
-                            frac * 100.0
-                        ),
-                        _ => format!("DOWNLOADING: {:.1} MB", dl as f64 / 1_048_576.0),
-                    };
-                    ui.label(RichText::new(lbl).font(FontId::monospace(10.5)).color(MINT));
-                    ui.add(
-                        egui::ProgressBar::new(frac)
-                            .fill(WHITE_CTA_BG)
-                            .desired_height(5.0)
-                            .rounding(Rounding::ZERO),
-                    );
+                    ui.label(RichText::new(lbl).font(font_sm()).color(MINT));
+                    let (track, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+                    ui.painter().rect_filled(track, Rounding::ZERO, BG_CARD);
+                    ui.painter().rect_stroke(track, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+                    if let Some(f) = frac {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())),
+                            Rounding::ZERO,
+                            WHITE_CTA_BG,
+                        );
+                    } else {
+                        let t = (ctx.input(|i| i.time) * 0.85) as f32;
+                        let cyc = t - t.floor();
+                        let pos = if cyc < 0.5 { cyc * 2.0 } else { (1.0 - cyc) * 2.0 };
+                        let seg_w = (track.width() * 0.25).clamp(28.0, 110.0);
+                        let x0 = track.left() + pos * (track.width() - seg_w).max(0.0);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(egui::pos2(x0, track.top()), Vec2::new(seg_w, track.height())),
+                            Rounding::ZERO,
+                            WHITE_CTA_BG,
+                        );
+                        ctx.request_repaint_after(Duration::from_millis(33));
+                    }
                 } else if let Some(ref err) = self.update_error {
                     ui.add(
-                        egui::Label::new(RichText::new(err).font(FontId::monospace(10.2)).color(CORAL))
+                        egui::Label::new(RichText::new(err).font(font_sm()).color(CORAL))
                             .wrap(),
                     );
                 }
 
                 ui.add_space(8.0);
                 ui.horizontal(|hui| {
-                    if hui.add(pill_button("GITHUB", TEXT_SECONDARY)).clicked() {
+                    if hui.add(header_button("View on GitHub", TEXT_SECONDARY)).clicked() {
                         do_open_gh = true;
                     }
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         let has_dl = info.download_url.is_some();
                         let cta = if self.update_downloading {
-                            "DOWNLOADING..."
+                            "Downloading..."
                         } else if has_dl {
-                            "INSTALL & RESTART"
+                            "Install & Restart"
                         } else {
-                            "OPEN RELEASE"
+                            "Open Release"
                         };
-                        if white_cta_button(rui, !self.update_downloading && !self.is_busy, cta, 152.0) {
+                        if white_cta_button(rui, !self.update_downloading && !self.is_busy, cta, 142.0) {
                             if has_dl {
                                 do_install = true;
                             } else {
                                 do_open_gh = true;
                             }
                         }
-                        if rui.add_enabled(!self.update_downloading, pill_button("LATER", TEXT_SECONDARY)).clicked() {
+                        if rui.add_enabled(!self.update_downloading, header_button("Later", TEXT_SECONDARY)).clicked() {
                             do_later = true;
                         }
                     });
@@ -337,30 +377,22 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn render_image_crop_modal(&mut self, ctx: &egui::Context) {
-        let mut scrim_clicked = false;
-        egui::Area::new(egui::Id::new("min_crop_scrim"))
-            .fixed_pos(egui::pos2(0.0, 0.0))
-            .order(egui::Order::Middle)
-            .show(ctx, |ui| {
-                let r = ctx.screen_rect();
-                if ui.allocate_rect(r, Sense::click()).clicked() {
-                    scrim_clicked = true;
-                }
-                ui.painter().rect_filled(r, Rounding::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 195));
-            });
+        let _ = paint_modal_scrim(ctx, "min_crop_scrim");
 
         let Some(ref mut modal) = self.crop_modal else { return };
-        let mut open = !scrim_clicked;
+        let mut open = true;
         let mut cancelled = false;
         let mut apply_cut: Option<(CropTarget, RgbaImage, String, Option<PathBuf>)> = None;
 
         let title = match modal.target {
-            CropTarget::Pfp => "Cut Profile Picture (1:1)",
-            CropTarget::Banner => "Cut Player Banner (21:5)",
-            CropTarget::Flag => "Cut Antenna Flag (10:7)",
-            CropTarget::LoadingScreen => "Cut Loading Screen (16:9)",
+            CropTarget::Pfp => "Crop Profile Picture (1:1)",
+            CropTarget::Banner => "Crop Player Banner (21:5)",
+            CropTarget::Flag => "Crop Antenna Flag (10:7)",
+            CropTarget::LoadingScreen => "Crop Loading Screen (16:9)",
         };
         let aspect = modal.target.aspect();
+        let win_w = (ctx.screen_rect().width() - 32.0).min(580.0).max(460.0);
+        let stage_h = (ctx.screen_rect().height() - 210.0).clamp(210.0, 300.0);
 
         egui::Window::new(title)
             .order(egui::Order::Foreground)
@@ -378,7 +410,8 @@ impl RLSwapperGui {
                     .shadow(egui::Shadow::NONE)
                     .inner_margin(egui::Margin::same(12.0)),
             )
-            .fixed_size(Vec2::new(580.0, 448.0))
+            .min_width(win_w)
+            .max_width(win_w)
             .show(ctx, |ui| {
                 let kb_busy_before = ctx.wants_keyboard_input();
                 let (sw, sh) = modal.source_img.dimensions();
@@ -387,22 +420,22 @@ impl RLSwapperGui {
 
                 ui.horizontal(|hui| {
                     hui.label(
-                        RichText::new("DRAG TO MOVE | SCROLL TO ZOOM")
-                            .font(FontId::monospace(10.5))
+                        RichText::new("Drag to move · Scroll to zoom")
+                            .font(font_sm())
                             .color(TEXT_MUTED),
                     );
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         rui.label(
                             RichText::new(format!("{}x{} -> {}x{}", rw, rh, out_w, out_h))
-                                .font(FontId::monospace(10.5))
+                                .font(font_sm())
                                 .color(TEXT_SECONDARY),
                         );
                     });
                 });
                 ui.add_space(6.0);
 
-                // Interactive crop canvas stage
-                let stage_sz = Vec2::new(548.0, 300.0);
+                // Interactive crop canvas stage aligned flush with header & footer edges
+                let stage_sz = Vec2::new(ui.available_width(), stage_h);
                 let (stage_rect, stage_resp) = ui.allocate_exact_size(stage_sz, Sense::click_and_drag());
                 let painter = ui.painter_at(stage_rect);
                 painter.rect_filled(stage_rect, Rounding::ZERO, BG_WELL);
@@ -439,13 +472,13 @@ impl RLSwapperGui {
                     if slack_x_disp > 1.0 || slack_y_disp > 1.0 {
                         ctx.set_cursor_icon(egui::CursorIcon::Grab);
                     }
-                    let scroll = ui.input(|i| i.raw_scroll_delta.y);
+                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                     if scroll.abs() > 0.1 {
-                        modal.zoom = (modal.zoom + scroll * 0.0025).clamp(1.0, 6.0);
+                        modal.zoom = (modal.zoom + scroll * 0.004).clamp(1.0, 6.0);
                     }
                 }
 
-                // Dim outside cut area with 4 scrim rects around crop_rect
+                // Dim outside crop area with 4 scrim rects around crop_rect
                 let mask_col = Color32::from_rgba_unmultiplied(0, 0, 0, 175);
                 if crop_rect.top() > disp_rect.top() {
                     painter.rect_filled(
@@ -484,11 +517,12 @@ impl RLSwapperGui {
                     painter.line_segment([egui::pos2(gx, crop_rect.top()), egui::pos2(gx, crop_rect.bottom())], grid_st);
                     painter.line_segment([egui::pos2(crop_rect.left(), gy), egui::pos2(crop_rect.right(), gy)], grid_st);
                 }
-                match modal.target {
+                let guide_legend: Option<(&str, Color32)> = match modal.target {
                     CropTarget::Pfp => {
                         let safe_sz = Vec2::splat(crop_rect.width().min(crop_rect.height()) * 0.65);
                         let safe_r = egui::Rect::from_center_size(crop_rect.center(), safe_sz);
-                        painter.rect_stroke(safe_r, Rounding::ZERO, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(112, 243, 152, 130)));
+                        painter.rect_stroke(safe_r, Rounding::ZERO, Stroke::new(1.0_f32, with_alpha(MINT, 145)));
+                        Some(("Green box: visible area inside avatar border", MINT))
                     }
                     CropTarget::Banner => {
                         let av_w = crop_rect.width() * (92.0 / 420.0);
@@ -496,42 +530,53 @@ impl RLSwapperGui {
                             crop_rect.min,
                             egui::pos2(crop_rect.left() + av_w, crop_rect.bottom()),
                         );
-                        painter.rect_filled(av_r, Rounding::ZERO, Color32::from_rgba_unmultiplied(242, 104, 104, 42));
+                        painter.rect_filled(av_r, Rounding::ZERO, with_alpha(CORAL, 42));
                         painter.line_segment(
                             [egui::pos2(av_r.right(), crop_rect.top()), egui::pos2(av_r.right(), crop_rect.bottom())],
-                            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(242, 104, 104, 155)),
+                            Stroke::new(1.0_f32, with_alpha(CORAL, 165)),
                         );
+                        Some(("Red zone: covered by your avatar in-game", CORAL))
                     }
                     CropTarget::Flag => {
-                        // Left edge attaches to the antenna pole
                         painter.line_segment(
                             [egui::pos2(crop_rect.left() + 2.0, crop_rect.top()), egui::pos2(crop_rect.left() + 2.0, crop_rect.bottom())],
-                            Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(112, 243, 152, 185)),
+                            Stroke::new(3.0_f32, with_alpha(MINT, 190)),
                         );
+                        Some(("Green edge: attaches to the antenna pole", MINT))
                     }
-                    CropTarget::LoadingScreen => {}
-                }
+                    CropTarget::LoadingScreen => None,
+                };
                 painter.rect_stroke(crop_rect, Rounding::ZERO, Stroke::new(1.5_f32, WHITE_CTA_BG));
 
-                ui.add_space(12.0);
+                if let Some((leg, lcol)) = guide_legend {
+                    ui.add_space(4.0);
+                    ui.horizontal(|lui| {
+                        paint_dot(lui, lcol, 2.5);
+                        lui.label(RichText::new(leg).font(font_xs()).color(TEXT_MUTED));
+                    });
+                }
+
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Zoom").font(FontId::monospace(10.7)).color(TEXT_MUTED));
-                    ui.add(egui::Slider::new(&mut modal.zoom, 1.0..=6.0).show_value(false).custom_formatter(|v, _| format!("{:.1}×", v)));
-                    ui.label(RichText::new(format!("{:.1}×", modal.zoom)).font(FontId::monospace(11.0)).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Zoom").font(font_sm()).color(TEXT_MUTED));
+                    ui.add(egui::Slider::new(&mut modal.zoom, 1.0..=6.0).show_value(false).custom_formatter(|v, _| format!("{:.1}x", v)));
+                    ui.label(RichText::new(format!("{:.1}x", modal.zoom)).font(font_sm()).color(TEXT_SECONDARY));
                     ui.add_space(6.0);
-                    if ui.add(pill_button("Reset", TEXT_SECONDARY)).clicked() {
+                    if ui.add(header_button("Reset", TEXT_SECONDARY)).clicked() {
                         modal.zoom = 1.0;
                         modal.pan_x = 0.0;
                         modal.pan_y = 0.0;
                     }
-                    if ui.add(pill_button("Fit Full", TEXT_MUTED)).on_hover_text("Use entire uncropped image (stretches to target ratio)").clicked() {
+                    if ui.add(header_button("Stretch", TEXT_MUTED)).on_hover_text("Use entire uncropped image (stretches to fit target ratio)").clicked() {
                         let (fw, fh) = modal.target.output_dims(sw.min(sh));
                         let stretched = imageops::resize(&modal.source_img, fw, fh, FilterType::Lanczos3);
                         apply_cut = Some((modal.target, stretched, modal.filename.clone(), modal.source_path.clone()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        let enter_apply = !kb_busy_before && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                        if white_cta_button(rui, true, "Apply Cut", 104.0) || enter_apply {
+                        let enter_apply = !kb_busy_before
+                            && ctx.memory(|m| m.focused().is_none())
+                            && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                        if white_cta_button(rui, true, "Apply Crop", 104.0) || enter_apply {
                             let cut = crop_and_resize_rgba(
                                 &modal.source_img,
                                 aspect,
@@ -543,7 +588,7 @@ impl RLSwapperGui {
                             );
                             apply_cut = Some((modal.target, cut, modal.filename.clone(), modal.source_path.clone()));
                         }
-                        if rui.add(pill_button("Cancel", CORAL)).clicked() {
+                        if rui.add(header_button("Cancel", CORAL)).clicked() {
                             apply_cut = None;
                             cancelled = true;
                         }
@@ -561,18 +606,7 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn render_audio_trim_modal(&mut self, ctx: &egui::Context) {
-        let mut scrim_clicked = false;
-        egui::Area::new(egui::Id::new("min_audio_trim_scrim"))
-            .fixed_pos(egui::pos2(0.0, 0.0))
-            .order(egui::Order::Middle)
-            .show(ctx, |ui| {
-                let r = ctx.screen_rect();
-                if ui.allocate_rect(r, Sense::click()).clicked() {
-                    scrim_clicked = true;
-                }
-                ui.painter()
-                    .rect_filled(r, Rounding::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 195));
-            });
+        let _ = paint_modal_scrim(ctx, "min_audio_trim_scrim");
 
         let preview_key = "__audio_trim_preview__";
         let is_preview_playing = self.audio_player.playing_key.as_deref() == Some(preview_key);
@@ -591,7 +625,7 @@ impl RLSwapperGui {
         let Some(ref mut modal) = self.audio_trim_modal else {
             return;
         };
-        let mut open = !scrim_clicked;
+        let mut open = true;
         let mut cancelled = false;
         let mut toggle_preview = false;
         let mut stop_preview_now = false;
@@ -609,7 +643,8 @@ impl RLSwapperGui {
                 .clamp((modal.edits.trim_start_secs + min_cut_len).min(raw_dur), raw_dur);
         }
 
-        egui::Window::new("Cut Audio")
+        let win_w = (ctx.screen_rect().width() - 32.0).min(620.0).max(480.0);
+        egui::Window::new("Trim Audio")
             .order(egui::Order::Foreground)
             .fade_in(false)
             .fade_out(false)
@@ -625,20 +660,21 @@ impl RLSwapperGui {
                     .shadow(egui::Shadow::NONE)
                     .inner_margin(egui::Margin::same(12.0)),
             )
-            .fixed_size(Vec2::new(620.0, 344.0))
+            .min_width(win_w)
+            .max_width(win_w)
             .show(ctx, |ui| {
                 let kb_busy_before = ctx.wants_keyboard_input();
                 ui.horizontal(|hui| {
                     hui.label(
-                        RichText::new("SLIDE LEFT / RIGHT HANDLES TO CUT  ·  DRAG CENTER TO MOVE")
-                            .font(FontId::monospace(10.0))
+                        RichText::new("Drag handles to trim · Drag selection to move")
+                            .font(font_xs())
                             .color(TEXT_MUTED),
                     );
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         rui.add(
                             egui::Label::new(
-                                RichText::new(format!("{}  ({})", modal.label, format_duration_short(raw_dur)))
-                                    .font(FontId::monospace(10.2))
+                                RichText::new(format!("{} ({})", modal.label, format_duration_short(raw_dur)))
+                                    .font(font_xs())
                                     .color(TEXT_SECONDARY),
                             )
                             .truncate(),
@@ -647,8 +683,8 @@ impl RLSwapperGui {
                 });
                 ui.add_space(6.0);
 
-                // Interactive dual-handle video-style audio timeline
-                let stage_sz = Vec2::new(592.0, 144.0);
+                // Interactive dual-handle audio timeline aligned flush with modal edges
+                let stage_sz = Vec2::new(ui.available_width(), 144.0);
                 let (stage_rect, stage_resp) = ui.allocate_exact_size(stage_sz, Sense::click_and_drag());
                 let painter = ui.painter_at(stage_rect);
                 painter.rect_filled(stage_rect, Rounding::ZERO, BG_WELL);
@@ -786,7 +822,7 @@ impl RLSwapperGui {
                     let col = if inside {
                         MINT
                     } else {
-                        Color32::from_rgba_unmultiplied(120, 130, 145, 85)
+                        with_alpha(TEXT_MUTED, 95)
                     };
                     painter.rect_filled(bar_r, Rounding::ZERO, col);
                 }
@@ -810,7 +846,7 @@ impl RLSwapperGui {
 
                 // Selected region highlight rails (video-editor trim bracket)
                 let sel_rect = egui::Rect::from_min_max(egui::pos2(x_in, track.top()), egui::pos2(x_out, track.bottom()));
-                painter.rect_filled(sel_rect, Rounding::ZERO, Color32::from_rgba_unmultiplied(112, 243, 152, 16));
+                painter.rect_filled(sel_rect, Rounding::ZERO, with_alpha(MINT, 16));
                 painter.line_segment(
                     [egui::pos2(x_in, track.top()), egui::pos2(x_out, track.top())],
                     Stroke::new(2.5_f32, MINT),
@@ -820,7 +856,7 @@ impl RLSwapperGui {
                     Stroke::new(2.5_f32, MINT),
                 );
 
-                // Left (IN) and Right (OUT) draggable vertical slide handles
+                // Left (Start) and Right (End) draggable vertical slide handles
                 for (hx, is_left) in [(x_in, true), (x_out, false)] {
                     let active = (is_left && modal.drag == AudioTrimDrag::LeftHandle)
                         || (!is_left && modal.drag == AudioTrimDrag::RightHandle);
@@ -835,7 +871,7 @@ impl RLSwapperGui {
                     for gx in [-2.0_f32, 0.0, 2.0] {
                         painter.line_segment(
                             [egui::pos2(hx + gx, h_rect.center().y - 11.0), egui::pos2(hx + gx, h_rect.center().y + 11.0)],
-                            Stroke::new(1.0_f32, Color32::from_rgb(12, 16, 14)),
+                            Stroke::new(1.0_f32, BG_CARD),
                         );
                     }
                 }
@@ -867,39 +903,38 @@ impl RLSwapperGui {
                         egui::pos2(tx, ruler_y),
                         align,
                         format!("{:.2}s", ts),
-                        FontId::monospace(9.2),
+                        font_xs(),
                         TEXT_MUTED,
                     );
                 }
 
                 ui.add_space(8.0);
 
-                // Timecode summary + Preview Cut button
+                // Timecode summary + Preview button
                 let sel_dur = (modal.edits.trim_end_secs - modal.edits.trim_start_secs).max(0.0);
                 ui.horizontal(|hui| {
                     hui.label(
-                        RichText::new(format!("IN {:.2}s", modal.edits.trim_start_secs))
-                            .font(FontId::monospace(10.8))
+                        RichText::new(format!("Start {:.2}s", modal.edits.trim_start_secs))
+                            .font(font_sm())
                             .color(TEXT_SECONDARY),
                     );
                     hui.add_space(10.0);
                     hui.label(
-                        RichText::new(format!("OUT {:.2}s", modal.edits.trim_end_secs))
-                            .font(FontId::monospace(10.8))
+                        RichText::new(format!("End {:.2}s", modal.edits.trim_end_secs))
+                            .font(font_sm())
                             .color(TEXT_SECONDARY),
                     );
                     hui.add_space(10.0);
                     hui.label(
-                        RichText::new(format!("CUT {:.2}s", sel_dur))
-                            .font(FontId::monospace(11.0))
-                            .color(MINT)
-                            .strong(),
+                        RichText::new(format!("Length {:.2}s", sel_dur))
+                            .font(font_md())
+                            .color(MINT),
                     );
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         let space_play = !kb_busy_before && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space));
                         if rui
                             .add(pill_button(
-                                if is_preview_playing { "■ Stop" } else { "▶ Preview Cut" },
+                                if is_preview_playing { "Stop (Space)" } else { "Preview (Space)" },
                                 if is_preview_playing { CORAL } else { MINT },
                             ))
                             .clicked()
@@ -914,7 +949,7 @@ impl RLSwapperGui {
 
                 // Compact Volume + Fade Out controls
                 ui.horizontal(|hui| {
-                    hui.label(RichText::new("Volume").font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    hui.label(RichText::new("Volume").font(font_sm()).color(TEXT_MUTED));
                     if hui
                         .add(
                             egui::Slider::new(&mut modal.edits.gain_db, -18.0..=12.0)
@@ -926,7 +961,7 @@ impl RLSwapperGui {
                         stop_preview_now = true;
                     }
                     hui.add_space(14.0);
-                    hui.label(RichText::new("Fade Out").font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                    hui.label(RichText::new("Fade Out").font(font_sm()).color(TEXT_MUTED));
                     if hui
                         .add(
                             egui::Slider::new(&mut modal.edits.fade_out_secs, 0.0..=max_fade)
@@ -943,7 +978,7 @@ impl RLSwapperGui {
 
                 // Footer CTA bar
                 ui.horizontal(|ui| {
-                    if ui.add(pill_button("Reset", TEXT_SECONDARY)).clicked() {
+                    if ui.add(header_button("Reset", TEXT_SECONDARY)).clicked() {
                         modal.edits = CustomAudioEditParams {
                             trim_start_secs: 0.0,
                             trim_end_secs: raw_dur,
@@ -953,8 +988,10 @@ impl RLSwapperGui {
                         stop_preview_now = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        let enter_apply = !kb_busy_before && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                        if white_cta_button(rui, true, "Apply Cut", 104.0) || enter_apply {
+                        let enter_apply = !kb_busy_before
+                            && ctx.memory(|m| m.focused().is_none())
+                            && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                        if white_cta_button(rui, true, "Apply Trim", 104.0) || enter_apply {
                             apply_payload = Some((
                                 modal.raw_pcm.clone(),
                                 modal.edits,
@@ -962,7 +999,7 @@ impl RLSwapperGui {
                                 modal.source_path.clone(),
                             ));
                         }
-                        if rui.add(pill_button("Cancel", CORAL)).clicked() {
+                        if rui.add(header_button("Cancel", CORAL)).clicked() {
                             apply_payload = None;
                             cancelled = true;
                         }

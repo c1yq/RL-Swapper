@@ -6,25 +6,65 @@ use crate::*;
 pub(crate) const BG_SIDEBAR: Color32 = Color32::from_rgb(0, 0, 0);
 pub(crate) const BG_CANVAS: Color32 = Color32::from_rgb(0, 0, 0);
 pub(crate) const BG_SURFACE: Color32 = Color32::from_rgb(0, 0, 0);
-pub(crate) const BG_CARD: Color32 = Color32::from_rgb(9, 10, 12);
-pub(crate) const BG_WELL: Color32 = Color32::from_rgb(4, 4, 5);
-pub(crate) const BG_HOVER: Color32 = Color32::from_rgb(16, 18, 22);
-pub(crate) const BG_SELECTED: Color32 = Color32::from_rgb(20, 24, 30);
-pub(crate) const BORDER_SUBTLE: Color32 = Color32::from_rgb(34, 38, 46);
+pub(crate) const BG_CARD: Color32 = Color32::from_rgb(10, 12, 15);
+pub(crate) const BG_WELL: Color32 = Color32::from_rgb(5, 6, 8);
+pub(crate) const BG_HOVER: Color32 = Color32::from_rgb(18, 21, 27);
+pub(crate) const BG_SELECTED: Color32 = Color32::from_rgb(24, 29, 38);
+pub(crate) const BORDER_SUBTLE: Color32 = Color32::from_rgb(38, 44, 54);
 pub(crate) const BORDER_ACTIVE: Color32 = Color32::from_rgb(220, 228, 236);
+pub(crate) const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 185);
 
 pub(crate) const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 242, 246);
-pub(crate) const TEXT_SECONDARY: Color32 = Color32::from_rgb(154, 164, 178);
-pub(crate) const TEXT_MUTED: Color32 = Color32::from_rgb(92, 100, 114);
+pub(crate) const TEXT_SECONDARY: Color32 = Color32::from_rgb(164, 174, 188);
+// WCAG AA >= 5.9:1 on #000000 and >= 5.5:1 on BG_CARD (previously #5C6472 at 3.48:1)
+pub(crate) const TEXT_MUTED: Color32 = Color32::from_rgb(126, 136, 153);
 
 pub(crate) const WHITE_CTA_BG: Color32 = Color32::from_rgb(234, 238, 244);
 pub(crate) const WHITE_CTA_HOVER: Color32 = Color32::WHITE;
-pub(crate) const WHITE_CTA_ACTIVE: Color32 = Color32::from_rgb(196, 204, 214);
-pub(crate) const WHITE_CTA_FG: Color32 = Color32::BLACK;
+const WHITE_CTA_ACTIVE: Color32 = Color32::from_rgb(196, 204, 214);
+const WHITE_CTA_FG: Color32 = Color32::BLACK;
 
 pub(crate) const MINT: Color32 = Color32::from_rgb(0, 230, 118);
 pub(crate) const LEMON: Color32 = Color32::from_rgb(255, 196, 0);
 pub(crate) const CORAL: Color32 = Color32::from_rgb(255, 82, 82);
+
+// Standardized 5-step type scale & uniform control heights
+pub(crate) const FONT_XS: f32 = 10.2;
+pub(crate) const FONT_SM: f32 = 10.8;
+pub(crate) const FONT_MD: f32 = 11.4;
+pub(crate) const FONT_LG: f32 = 13.0;
+pub(crate) const FONT_XL: f32 = 15.5;
+
+pub(crate) const CTRL_H: f32 = 26.0;
+pub(crate) const CTA_H: f32 = 28.0;
+pub(crate) const ROW_H_COMPACT: f32 = 28.0;
+pub(crate) const ROW_H_ICON: f32 = 34.0;
+
+#[inline]
+pub(crate) fn font_xs() -> FontId {
+    FontId::monospace(FONT_XS)
+}
+#[inline]
+pub(crate) fn font_sm() -> FontId {
+    FontId::monospace(FONT_SM)
+}
+#[inline]
+pub(crate) fn font_md() -> FontId {
+    FontId::monospace(FONT_MD)
+}
+#[inline]
+pub(crate) fn font_lg() -> FontId {
+    FontId::monospace(FONT_LG)
+}
+#[inline]
+pub(crate) fn font_xl() -> FontId {
+    FontId::monospace(FONT_XL)
+}
+
+#[inline]
+pub(crate) fn with_alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
 
 pub(crate) const MAX_GPU_ICONS: usize = 160;
 pub(crate) const MAX_WS_THUMBS: usize = 96;
@@ -35,33 +75,33 @@ pub(crate) const MAX_INFLIGHT_ICONS: usize = 8;
 pub(crate) fn configure_minimal_black_style(ctx: &egui::Context) {
     let mut style = egui::Style::default();
     style.wrap_mode = Some(egui::TextWrapMode::Truncate);
-    style.spacing.item_spacing = Vec2::new(6.0, 5.0);
-    style.spacing.button_padding = Vec2::new(9.0, 4.5);
-    style.spacing.interact_size.y = 26.0;
+    style.spacing.item_spacing = Vec2::new(6.0, 6.0);
+    style.spacing.button_padding = Vec2::new(9.0, 4.0);
+    style.spacing.interact_size.y = CTRL_H;
     style.spacing.window_margin = egui::Margin::same(12.0);
     style.spacing.combo_height = 290.0;
     style.spacing.scroll = egui::style::ScrollStyle {
         floating: false,
-        bar_width: 4.0,
-        handle_min_length: 24.0,
+        bar_width: 6.0,
+        handle_min_length: 26.0,
         bar_inner_margin: 3.0,
         bar_outer_margin: 2.0,
-        floating_width: 4.0,
-        floating_allocated_width: 4.0,
+        floating_width: 6.0,
+        floating_allocated_width: 6.0,
         foreground_color: false,
         dormant_background_opacity: 0.0,
-        active_background_opacity: 0.12,
-        interact_background_opacity: 0.22,
-        dormant_handle_opacity: 0.30,
-        active_handle_opacity: 0.65,
-        interact_handle_opacity: 0.90,
+        active_background_opacity: 0.14,
+        interact_background_opacity: 0.24,
+        dormant_handle_opacity: 0.35,
+        active_handle_opacity: 0.70,
+        interact_handle_opacity: 0.92,
     };
 
-    style.text_styles.insert(egui::TextStyle::Heading, FontId::monospace(16.0));
-    style.text_styles.insert(egui::TextStyle::Body, FontId::monospace(11.5));
-    style.text_styles.insert(egui::TextStyle::Button, FontId::monospace(11.2));
-    style.text_styles.insert(egui::TextStyle::Small, FontId::monospace(10.0));
-    style.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(11.2));
+    style.text_styles.insert(egui::TextStyle::Heading, font_xl());
+    style.text_styles.insert(egui::TextStyle::Body, font_md());
+    style.text_styles.insert(egui::TextStyle::Button, font_md());
+    style.text_styles.insert(egui::TextStyle::Small, font_xs());
+    style.text_styles.insert(egui::TextStyle::Monospace, font_md());
 
     let mut v = egui::Visuals::dark();
     v.dark_mode = true;
@@ -169,16 +209,6 @@ pub(crate) fn make_rounded_icon_rgba(bytes: &[u8], size: u32) -> Option<RgbaImag
     Some(out)
 }
 
-/// Pure OLED pitch-black background fill (#000000).
-pub(crate) fn paint_top_vignette(ctx: &egui::Context) {
-    let sr = ctx.screen_rect();
-    if !sr.is_positive() {
-        return;
-    }
-    let painter = ctx.layer_painter(egui::LayerId::background());
-    painter.rect_filled(sr, Rounding::ZERO, BG_CANVAS);
-}
-
 pub(crate) fn surface_frame() -> egui::Frame {
     egui::Frame::none()
         .fill(BG_SURFACE)
@@ -192,7 +222,7 @@ pub(crate) fn list_frame() -> egui::Frame {
         .fill(BG_WELL)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .rounding(Rounding::ZERO)
-        .inner_margin(egui::Margin::same(5.0))
+        .inner_margin(egui::Margin::same(6.0))
 }
 
 pub(crate) fn well_frame() -> egui::Frame {
@@ -200,18 +230,14 @@ pub(crate) fn well_frame() -> egui::Frame {
         .fill(BG_WELL)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .rounding(Rounding::ZERO)
-        .inner_margin(egui::Margin::same(7.0))
+        .inner_margin(egui::Margin::same(8.0))
 }
 
 pub(crate) fn sidebar_section_label(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(7.0);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!("// {}", text))
-                .font(FontId::monospace(9.5))
-                .color(TEXT_MUTED),
-        );
+        ui.add_space(6.0);
+        ui.label(RichText::new(text).font(font_xs()).color(TEXT_MUTED));
     });
     ui.add_space(2.0);
 }
@@ -223,53 +249,48 @@ pub(crate) fn sidebar_nav_item(
     badge: Option<(String, Color32)>,
 ) -> bool {
     let w = ui.available_width().max(110.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 25.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, CTRL_H), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if ui.is_rect_visible(rect) {
         if active {
             ui.painter().rect_filled(rect, Rounding::ZERO, BG_SELECTED);
-            ui.painter().rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
             let bar = egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
             ui.painter().rect_filled(bar, Rounding::ZERO, WHITE_CTA_BG);
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, Rounding::ZERO, BG_HOVER);
         }
 
-        let prefix = if active { ">" } else { " " };
-        let prefix_col = if active { WHITE_CTA_BG } else { TEXT_MUTED };
-        ui.painter().text(
-            egui::pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            prefix,
-            FontId::monospace(11.5),
-            prefix_col,
-        );
+        let badge_w = if let Some((ref btxt, bcol)) = badge {
+            let g = ui.painter().layout_no_wrap(btxt.clone(), font_xs(), bcol);
+            let bw = g.size().x;
+            ui.painter().galley(
+                egui::pos2(rect.right() - 8.0 - bw, rect.center().y - g.size().y * 0.5),
+                g,
+                bcol,
+            );
+            bw + 14.0
+        } else {
+            8.0
+        };
 
         let text_col = if active || resp.hovered() {
             TEXT_PRIMARY
         } else {
             TEXT_SECONDARY
         };
-        ui.painter().text(
-            egui::pos2(rect.left() + 20.0, rect.center().y),
+        let label_clip = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 10.0, rect.top()),
+            egui::pos2((rect.right() - badge_w).max(rect.left() + 24.0), rect.bottom()),
+        );
+        ui.painter().with_clip_rect(label_clip).text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            FontId::monospace(11.2),
+            font_md(),
             text_col,
         );
-
-        if let Some((btxt, bcol)) = badge {
-            let tag = format!("[{}]", btxt);
-            ui.painter().text(
-                egui::pos2(rect.right() - 7.0, rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                tag,
-                FontId::monospace(9.8),
-                bcol,
-            );
-        }
     }
     let clicked = resp.clicked();
     if clicked {
@@ -279,14 +300,14 @@ pub(crate) fn sidebar_nav_item(
 }
 
 pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> bool {
-    let font = FontId::monospace(11.0);
+    let font = font_sm();
     let measured_w = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), TEXT_PRIMARY)
         .size()
         .x;
-    let w = (measured_w + 20.0).max(48.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 25.0), Sense::click());
+    let w = (measured_w + 18.0).max(46.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, CTRL_H), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -312,15 +333,26 @@ pub(crate) fn segmented_btn(ui: &mut egui::Ui, active: bool, label: &str) -> boo
 }
 
 pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min_w: f32) -> bool {
+    primary_cta_btn(ui, enabled, text, min_w, None)
+}
+
+/// Primary high-contrast monochrome CTA button (`CTA_H = 28px`) with optional disabled explanation tooltip.
+pub(crate) fn primary_cta_btn(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    text: &str,
+    min_w: f32,
+    disabled_tip: Option<&str>,
+) -> bool {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let font = FontId::monospace(11.5);
+    let font = font_md();
     let measured_w = ui
         .painter()
         .layout_no_wrap(text.to_string(), font.clone(), WHITE_CTA_FG)
         .size()
         .x;
     let est_w = (measured_w + 22.0).max(min_w).max(84.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(est_w, 28.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(est_w, CTA_H), sense);
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -341,6 +373,11 @@ pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min
             .text(rect.center(), egui::Align2::CENTER_CENTER, text, font, tc);
     }
     let clicked = enabled && resp.clicked();
+    if !enabled {
+        if let Some(tip) = disabled_tip {
+            resp.on_hover_text(tip);
+        }
+    }
     if clicked {
         crate::ui_sound::play_ui_click();
     }
@@ -348,7 +385,7 @@ pub(crate) fn white_cta_button(ui: &mut egui::Ui, enabled: bool, text: &str, min
 }
 
 pub(crate) struct TactileButton<'a> {
-    inner: egui::Button<'a>,
+    pub(crate) inner: egui::Button<'a>,
 }
 
 impl<'a> egui::Widget for TactileButton<'a> {
@@ -363,21 +400,92 @@ impl<'a> egui::Widget for TactileButton<'a> {
 
 pub(crate) fn pill_button<'a>(text: &str, color: Color32) -> TactileButton<'a> {
     TactileButton {
-        inner: egui::Button::new(RichText::new(text).font(FontId::monospace(10.8)).color(color))
+        inner: egui::Button::new(RichText::new(text).font(font_sm()).color(color))
             .fill(BG_CARD)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .rounding(Rounding::ZERO)
-            .min_size(Vec2::new(0.0, 25.0)),
+            .min_size(Vec2::new(0.0, CTRL_H)),
     }
+}
+
+/// Header-aligned secondary button (`CTA_H = 28px`) matching `white_cta_button` baseline cleanly.
+pub(crate) fn header_button<'a>(text: &str, color: Color32) -> TactileButton<'a> {
+    TactileButton {
+        inner: egui::Button::new(RichText::new(text).font(font_sm()).color(color))
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .rounding(Rounding::ZERO)
+            .min_size(Vec2::new(0.0, CTA_H)),
+    }
+}
+
+/// Destructive tinted button (`CORAL` text + subtle coral tint/stroke) for delete/restore actions.
+pub(crate) fn danger_button<'a>(text: &str, height: f32) -> TactileButton<'a> {
+    TactileButton {
+        inner: egui::Button::new(RichText::new(text).font(font_sm()).color(CORAL))
+            .fill(with_alpha(CORAL, 16))
+            .stroke(Stroke::new(1.0_f32, with_alpha(CORAL, 110)))
+            .rounding(Rounding::ZERO)
+            .min_size(Vec2::new(0.0, height)),
+    }
+}
+
+/// Reusable 2-step inline destructive confirmation control (never wipes on a single accidental click).
+/// Stores confirm state in egui temp memory keyed by `id_salt`. Returns `true` ONLY when confirmed.
+pub(crate) fn confirm_danger_button(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    enabled: bool,
+    label: &str,
+    confirm_label: &str,
+    height: f32,
+    disabled_tip: Option<&str>,
+) -> bool {
+    let cid = ui.make_persistent_id(("rl_confirm_danger", id_salt));
+    let mut armed = ui.data(|d| d.get_temp::<bool>(cid).unwrap_or(false));
+    if !enabled {
+        armed = false;
+    }
+    let mut confirmed = false;
+    if armed {
+        ui.horizontal(|hui| {
+            hui.spacing_mut().item_spacing.x = 4.0;
+            if hui.add(danger_button(confirm_label, height)).clicked() {
+                confirmed = true;
+                armed = false;
+            }
+            if hui.add(TactileButton {
+                inner: egui::Button::new(RichText::new("Cancel").font(font_sm()).color(TEXT_SECONDARY))
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(Rounding::ZERO)
+                    .min_size(Vec2::new(0.0, height)),
+            }).clicked() {
+                armed = false;
+            }
+        });
+    } else {
+        let mut resp = ui.add_enabled(enabled, danger_button(label, height));
+        if !enabled {
+            if let Some(tip) = disabled_tip {
+                resp = resp.on_disabled_hover_text(tip);
+            }
+        }
+        if resp.clicked() {
+            armed = true;
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(cid, armed));
+    confirmed
 }
 
 pub(crate) fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32, solid_tint: bool) {
     let fill = if solid_tint {
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 20)
+        with_alpha(color, 20)
     } else {
         BG_CARD
     };
-    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110);
+    let stroke = with_alpha(color, 110);
     egui::Frame::none()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke))
@@ -385,10 +493,19 @@ pub(crate) fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32, solid_
         .inner_margin(egui::Margin::symmetric(7.0, 3.0))
         .show(ui, |ui| {
             ui.add(
-                egui::Label::new(RichText::new(text).font(FontId::monospace(10.0)).color(color))
+                egui::Label::new(RichText::new(text).font(font_xs()).color(color))
                     .selectable(false),
             );
         });
+}
+
+/// Sharp 0px color swatch with guaranteed visible border (even for pure black swatches).
+pub(crate) fn color_chip(ui: &mut egui::Ui, color: Color32, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, Rounding::ZERO, color);
+        ui.painter().rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+    }
 }
 
 pub(crate) fn paint_dot(ui: &mut egui::Ui, color: Color32, radius: f32) {
@@ -403,15 +520,41 @@ pub(crate) fn paint_dot(ui: &mut egui::Ui, color: Color32, radius: f32) {
 pub(crate) fn meta_col(ui: &mut egui::Ui, label: &str, value: &str, val_col: Color32) -> egui::Response {
     ui.vertical(|vui| {
         vui.spacing_mut().item_spacing.y = 1.0;
-        vui.label(RichText::new(label).font(FontId::monospace(9.2)).color(TEXT_MUTED));
-        vui.add(egui::Label::new(RichText::new(value).font(FontId::monospace(11.2)).color(val_col)).truncate());
+        vui.label(RichText::new(label).font(font_xs()).color(TEXT_MUTED));
+        vui.add(egui::Label::new(RichText::new(value).font(font_md()).color(val_col)).truncate());
     })
     .response
 }
 
+/// Full-screen dimmed backdrop scrim shared across all modals.
+/// Returns `true` if the user clicked the scrim outside the modal window.
+pub(crate) fn paint_modal_scrim(ctx: &egui::Context, id_salt: &str) -> bool {
+    let screen = ctx.screen_rect();
+    let mut clicked_outside = false;
+    egui::Area::new(egui::Id::new(id_salt))
+        .fixed_pos(screen.min)
+        .order(egui::Order::Middle)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
+            if resp.clicked() {
+                clicked_outside = true;
+            }
+        });
+    clicked_outside
+}
+
 pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> bool {
     let mut toggled = false;
-    ui.horizontal(|ui| {
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_sm(), TEXT_PRIMARY)
+        .size()
+        .x;
+    let w = (14.0 + 6.0 + label_w + 4.0).min(ui.available_width().max(48.0));
+    // Explicit bounded size + Left-to-Right layout ensures checkboxes ALWAYS stay left of
+    // their label inside RTL toolbars AND never stretch vertically inside top-down columns.
+    ui.allocate_ui_with_layout(Vec2::new(w, 22.0), Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
         if resp.hovered() {
@@ -438,9 +581,10 @@ pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str)
         let lr = ui.add(
             egui::Label::new(
                 RichText::new(label)
-                    .font(FontId::monospace(10.8))
+                    .font(font_sm())
                     .color(if *checked { TEXT_PRIMARY } else { TEXT_SECONDARY }),
             )
+            .truncate()
             .sense(Sense::click()),
         );
         if lr.hovered() {
@@ -457,7 +601,7 @@ pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str)
     toggled
 }
 
-/// Crisp 0px terminal prompt search bar (`>` prompt + clear `x`).
+/// Crisp 0px OLED search input (`CTRL_H` height, clear `×` button, focus highlight).
 pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bool {
     let mut changed = false;
     let avail = ui.available_width().max(110.0);
@@ -471,20 +615,16 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
         .fill(BG_WELL)
         .stroke(Stroke::new(1.0_f32, if focused { BORDER_ACTIVE } else { BORDER_SUBTLE }))
         .rounding(Rounding::ZERO)
-        .inner_margin(egui::Margin::symmetric(7.0, 4.0))
+        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
         .show(ui, |ui| {
-            ui.set_width((avail - 14.0).max(70.0));
+            ui.set_width((avail - 18.0).max(70.0));
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(">")
-                        .font(FontId::monospace(11.5))
-                        .color(if focused { TEXT_PRIMARY } else { TEXT_MUTED }),
-                );
-                let tw = (ui.available_width() - if buf.is_empty() { 0.0 } else { 16.0 }).max(40.0);
+                let clear_w = if buf.is_empty() { 0.0 } else { 20.0 };
+                let tw = (ui.available_width() - clear_w).max(40.0);
                 let te = egui::TextEdit::singleline(buf)
                     .id(te_id)
-                    .hint_text(RichText::new(hint).font(FontId::monospace(11.0)).color(TEXT_MUTED))
-                    .font(FontId::monospace(11.2))
+                    .hint_text(RichText::new(hint).font(font_sm()).color(TEXT_MUTED))
+                    .font(font_md())
                     .frame(false)
                     .desired_width(tw);
                 let tr = ui.add(te);
@@ -493,7 +633,7 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
                     changed = true;
                 }
                 if !buf.is_empty() {
-                    let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                    let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
                     if cresp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -502,7 +642,7 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
                             cr.center(),
                             egui::Align2::CENTER_CENTER,
                             "x",
-                            FontId::monospace(11.0),
+                            font_sm(),
                             if cresp.hovered() { TEXT_PRIMARY } else { TEXT_MUTED },
                         );
                     }
@@ -521,23 +661,30 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
 pub(crate) fn minimal_text_box(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bool {
     let mut changed = false;
     let avail = ui.available_width().max(90.0);
+    let te_id = egui::Id::new(("rl_textbox_te", buf as *const String as usize));
+    let fid = te_id.with("focus");
+    let focused = ui.data(|d| d.get_temp::<bool>(fid).unwrap_or(false));
+    let mut now_focus = false;
+
     egui::Frame::none()
         .fill(BG_WELL)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0_f32, if focused { BORDER_ACTIVE } else { BORDER_SUBTLE }))
         .rounding(Rounding::ZERO)
         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
         .show(ui, |ui| {
-            let te_id = egui::Id::new(("rl_textbox_te", buf as *const String as usize));
             let te = egui::TextEdit::singleline(buf)
                 .id(te_id)
-                .hint_text(RichText::new(hint).font(FontId::monospace(11.0)).color(TEXT_MUTED))
-                .font(FontId::monospace(11.2))
+                .hint_text(RichText::new(hint).font(font_sm()).color(TEXT_MUTED))
+                .font(font_md())
                 .frame(false)
-                .desired_width((avail - 16.0).max(50.0));
-            if ui.add(te).changed() {
+                .desired_width((avail - 18.0).max(50.0));
+            let tr = ui.add(te);
+            now_focus = tr.has_focus();
+            if tr.changed() {
                 changed = true;
             }
         });
+    ui.data_mut(|d| d.insert_temp(fid, now_focus));
     changed
 }
 
@@ -555,6 +702,7 @@ pub(crate) fn minimal_row_full(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    let mut title_truncated = false;
     if ui.is_rect_visible(rect) {
         if selected {
             ui.painter().rect_filled(rect, Rounding::ZERO, BG_SELECTED);
@@ -582,13 +730,23 @@ pub(crate) fn minimal_row_full(
             child.add_space(7.0);
         }
 
-        let tag_w = tag.as_ref().map(|(t, _)| t.len() as f32 * 6.8 + 14.0).unwrap_or(0.0);
+        let tag_w = tag
+            .as_ref()
+            .map(|(t, col)| child.painter().layout_no_wrap((*t).to_string(), font_xs(), *col).size().x + 12.0)
+            .unwrap_or(0.0);
         let title_w = (child.available_width() - tag_w).max(40.0);
+        let title_nat_w = child
+            .painter()
+            .layout_no_wrap(title.to_string(), font_md(), TEXT_PRIMARY)
+            .size()
+            .x;
+        title_truncated = title_nat_w > title_w + 1.0;
+
         child.allocate_ui_with_layout(Vec2::new(title_w, inner.height()), Layout::left_to_right(Align::Center), |tui| {
             tui.add(
                 egui::Label::new(
                     RichText::new(title)
-                        .font(FontId::monospace(11.3))
+                        .font(font_md())
                         .color(if selected { TEXT_PRIMARY } else { TEXT_SECONDARY }),
                 )
                 .truncate()
@@ -599,13 +757,13 @@ pub(crate) fn minimal_row_full(
         if let Some((t_txt, t_col)) = tag {
             child.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 rui.add(
-                    egui::Label::new(RichText::new(t_txt).font(FontId::monospace(9.8)).color(t_col))
+                    egui::Label::new(RichText::new(t_txt).font(font_xs()).color(t_col))
                         .selectable(false),
                 );
             });
         }
     }
-    if resp.hovered() && title.len() > 30 {
+    if resp.hovered() && title_truncated {
         resp.clone().on_hover_text(title);
     }
     let clicked = resp.clicked();
@@ -648,10 +806,10 @@ pub(crate) fn paint_swatch_row(ui: &mut egui::Ui, selected: bool, label: &str, r
     let text_col = if selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_string(), FontId::monospace(11.0), text_col);
+        .layout_no_wrap(label.to_string(), font_sm(), text_col);
     let needed_w = (6.0 + 10.0 + 7.0 + galley.size().x + 12.0).max(110.0);
     let row_w = ui.available_width().max(needed_w);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -686,10 +844,38 @@ pub(crate) fn paint_empty_preview(ui: &mut egui::Ui, size: Vec2, title: &str, su
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
         let c = rect.center();
-        ui.painter().text(egui::pos2(c.x, c.y - 10.0), egui::Align2::CENTER_CENTER, format!("[ {} ]", title), FontId::monospace(11.5), TEXT_SECONDARY);
+        let ty = if subtitle.is_empty() { c.y } else { c.y - 9.0 };
+        ui.painter().text(egui::pos2(c.x, ty), egui::Align2::CENTER_CENTER, title, font_md(), TEXT_SECONDARY);
         if !subtitle.is_empty() {
-            ui.painter().text(egui::pos2(c.x, c.y + 10.0), egui::Align2::CENTER_CENTER, subtitle, FontId::monospace(10.2), TEXT_MUTED);
+            ui.painter().text(egui::pos2(c.x, c.y + 10.0), egui::Align2::CENTER_CENTER, subtitle, font_xs(), TEXT_MUTED);
         }
     }
+}
+
+/// Interactive empty state centered inside `size` with an optional primary recovery button.
+pub(crate) fn paint_empty_with_action(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    title: &str,
+    subtitle: &str,
+    action_label: Option<&str>,
+) -> bool {
+    let mut clicked = false;
+    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Center), |eui| {
+        let block_h = if action_label.is_some() { 76.0 } else { 40.0 };
+        eui.add_space(((size.y - block_h) * 0.5).max(8.0));
+        eui.label(RichText::new(title).font(font_md()).color(TEXT_SECONDARY));
+        if !subtitle.is_empty() {
+            eui.add_space(2.0);
+            eui.label(RichText::new(subtitle).font(font_xs()).color(TEXT_MUTED));
+        }
+        if let Some(act) = action_label {
+            eui.add_space(8.0);
+            if eui.add(pill_button(act, TEXT_PRIMARY)).clicked() {
+                clicked = true;
+            }
+        }
+    });
+    clicked
 }
 

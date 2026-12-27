@@ -65,7 +65,6 @@ pub(crate) use rl_swapper::studio_builders::{
 pub(crate) use rl_swapper::updater::{
     apply_downloaded_update_and_relaunch, check_latest_github_release, cleanup_old_update_artifacts,
     download_update_binary_with_progress, open_url_safely, ReleaseUpdateInfo, CURRENT_APP_VERSION,
-    GITHUB_RELEASES_URL,
 };
 pub(crate) use rl_swapper::templates::{
     bake_name_onto_banner, compute_crop_rect, crop_and_resize_rgba, generate_ball_template,
@@ -1199,7 +1198,6 @@ impl eframe::App for RLSwapperGui {
                 self.intro_small_icon_hidden = true;
             }
         }
-        paint_top_vignette(ctx);
 
         // Poll audio preview timer globally and stop audio cleanly when leaving the Audio tab (unless cutter modal is open)
         if self.active_tab != ActiveTab::Audio
@@ -2047,20 +2045,16 @@ impl eframe::App for RLSwapperGui {
         }
         let cooked_ok = self.cooked_dir_exists;
 
-        // Sharp OLED Black Terminal Sidebar
+        // Sharp OLED Pitch-Black Sidebar (constant 180px avoids egui cached-panel width artifacts)
         egui::SidePanel::left("main_sidebar")
-            .exact_width(188.0)
+            .exact_width(180.0)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
                     .stroke(Stroke::NONE)
-                    .inner_margin(egui::Margin {
-                        left: 10.0,
-                        right: 10.0,
-                        top: 10.0,
-                        bottom: 10.0,
-                    }),
+                    .inner_margin(egui::Margin::same(10.0)),
             )
             .show(ctx, |ui| {
                 // Crisp 1px vertical rule along right edge
@@ -2070,141 +2064,145 @@ impl eframe::App for RLSwapperGui {
                     Stroke::new(1.0_f32, BORDER_SUBTLE),
                 );
 
-                // Compact single-line terminal status (window titlebar already displays app icon & name)
+                // Single authoritative game/folder status indicator
                 let (scol, slbl) = if self.rl_restarting {
-                    (LEMON, "RESTARTING")
+                    (LEMON, "Restarting RL")
                 } else if self.rl_running {
-                    (LEMON, "RL OPEN")
+                    (LEMON, "RL Running")
                 } else if cooked_ok {
-                    (MINT, "READY")
+                    (MINT, "Ready")
                 } else {
-                    (CORAL, "NO DIR")
+                    (CORAL, "No Game Folder")
                 };
                 ui.horizontal(|sui| {
                     sui.spacing_mut().item_spacing.x = 5.0;
                     paint_dot(sui, scol, 2.5);
-                    sui.label(RichText::new(slbl).font(FontId::monospace(9.8)).color(scol));
+                    sui.label(RichText::new(slbl).font(font_xs()).color(scol));
                 });
 
                 ui.add_space(4.0);
-                let footer_h = 102.0;
-                let nav_h = (ui.available_height() - footer_h).max(200.0);
+                let footer_h = if cooked_ok { 104.0 } else { 70.0 };
+                let nav_h = (ui.available_height() - footer_h).max(160.0);
                 ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), nav_h), Layout::top_down(Align::LEFT), |nui| {
-                    nui.spacing_mut().item_spacing.y = 1.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("sidebar_nav_scroll")
+                        .auto_shrink([false, false])
+                        .show(nui, |nui| {
+                            nui.spacing_mut().item_spacing.y = 2.0;
 
-                    sidebar_section_label(nui, "SWAP");
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Cosmetics, "COSMETICS", None) {
-                        self.active_tab = ActiveTab::Cosmetics;
-                    }
-                    let maps_active = matches!(self.active_tab, ActiveTab::Workshop | ActiveTab::Skyboxes);
-                    if sidebar_nav_item(nui, maps_active, "MAPS & SKY", None) {
-                        if !maps_active {
-                            self.active_tab = ActiveTab::Workshop;
-                        }
-                    }
-
-                    sidebar_section_label(nui, "STUDIO");
-                    let garage_active = matches!(self.active_tab, ActiveTab::Decals | ActiveTab::MatchBall);
-                    if sidebar_nav_item(nui, garage_active, "GARAGE", None) {
-                        if !garage_active {
-                            self.active_tab = ActiveTab::Decals;
-                        }
-                    }
-                    let prof_active = matches!(
-                        self.active_tab,
-                        ActiveTab::AvatarPfp | ActiveTab::Banner | ActiveTab::FlagsAndLoading
-                    );
-                    if sidebar_nav_item(nui, prof_active, "PROFILE", None) {
-                        if !prof_active {
-                            self.active_tab = ActiveTab::AvatarPfp;
-                        }
-                    }
-                    let hud_text_active = matches!(self.active_tab, ActiveTab::HudStudio | ActiveTab::TextEditor);
-                    if sidebar_nav_item(nui, hud_text_active, "HUD & TEXT", None) {
-                        if !hud_text_active {
-                            self.active_tab = ActiveTab::HudStudio;
-                        }
-                    }
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Audio, "AUDIO", None) {
-                        self.active_tab = ActiveTab::Audio;
-                    }
-
-                    sidebar_section_label(nui, "SYSTEM");
-                    let cfg_badge = self
-                        .state
-                        .active_graphics_preset
-                        .as_deref()
-                        .or_else(|| if self.gfx_has_backup { self.gfx_inferred_preset.as_deref() } else { None })
-                        .map(|lbl| {
-                            let short = if lbl.contains("DARK TEXTURES") {
-                                "DARK"
-                            } else if lbl.contains("DARK COMP") {
-                                "COMP"
-                            } else if lbl.contains("POTATO") {
-                                "FPS"
-                            } else if lbl.contains("PRO") {
-                                "PRO"
-                            } else if lbl.contains("ULTRA") {
-                                "4K"
-                            } else {
-                                "INI"
-                            };
-                            (short.to_string(), MINT)
-                        })
-                        .or_else(|| if self.inp_has_backup { Some(("INI".into(), MINT)) } else { None });
-                    let cfg_active = matches!(self.active_tab, ActiveTab::Graphics | ActiveTab::Controls);
-                    if sidebar_nav_item(nui, cfg_active, "CONFIG", cfg_badge) {
-                        if !cfg_active {
-                            self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
-                            if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
-                                self.gfx_ini_dark_now = cfg.dark_lighting;
-                                self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
-                                self.gfx_ini_readonly_now = ro;
-                                self.gfx_has_backup = bak;
+                            sidebar_section_label(nui, "SWAP");
+                            if sidebar_nav_item(nui, self.active_tab == ActiveTab::Cosmetics, "Cosmetics", None) {
+                                self.active_tab = ActiveTab::Cosmetics;
                             }
-                            self.gfx_diff_cache_dirty = true;
-                            self.active_tab = ActiveTab::Graphics;
-                        }
-                    }
-                    let lib_badge = if swap_cnt > 0 {
-                        Some((swap_cnt.to_string(), MINT))
-                    } else if !self.presets.is_empty() {
-                        Some((self.presets.len().to_string(), TEXT_SECONDARY))
-                    } else {
-                        None
-                    };
-                    let lib_active = matches!(
-                        self.active_tab,
-                        ActiveTab::Presets | ActiveTab::Replays | ActiveTab::Health
-                    );
-                    if sidebar_nav_item(nui, lib_active, "LIBRARY", lib_badge) {
-                        if !lib_active {
-                            self.active_tab = ActiveTab::Presets;
-                        }
-                    }
-                    let acc_badge = if !self.epic_profiles.is_empty() {
-                        Some((self.epic_profiles.len().to_string(), TEXT_SECONDARY))
-                    } else {
-                        None
-                    };
-                    if sidebar_nav_item(nui, self.active_tab == ActiveTab::Accounts, "ACCOUNTS", acc_badge) {
-                        if self.active_tab != ActiveTab::Accounts {
-                            self.epic_accounts_dirty = true;
-                            self.active_tab = ActiveTab::Accounts;
-                        }
-                    }
+                            let maps_active = matches!(self.active_tab, ActiveTab::Workshop | ActiveTab::Skyboxes);
+                            if sidebar_nav_item(nui, maps_active, "Maps & Sky", None) {
+                                if !maps_active {
+                                    self.active_tab = ActiveTab::Workshop;
+                                }
+                            }
+
+                            sidebar_section_label(nui, "STUDIO");
+                            let garage_active = matches!(self.active_tab, ActiveTab::Decals | ActiveTab::MatchBall);
+                            if sidebar_nav_item(nui, garage_active, "Garage", None) {
+                                if !garage_active {
+                                    self.active_tab = ActiveTab::Decals;
+                                }
+                            }
+                            let prof_active = matches!(
+                                self.active_tab,
+                                ActiveTab::AvatarPfp | ActiveTab::Banner | ActiveTab::FlagsAndLoading
+                            );
+                            if sidebar_nav_item(nui, prof_active, "Profile", None) {
+                                if !prof_active {
+                                    self.active_tab = ActiveTab::AvatarPfp;
+                                }
+                            }
+                            let hud_text_active = matches!(self.active_tab, ActiveTab::HudStudio | ActiveTab::TextEditor);
+                            if sidebar_nav_item(nui, hud_text_active, "HUD & Text", None) {
+                                if !hud_text_active {
+                                    self.active_tab = ActiveTab::HudStudio;
+                                }
+                            }
+                            if sidebar_nav_item(nui, self.active_tab == ActiveTab::Audio, "Audio", None) {
+                                self.active_tab = ActiveTab::Audio;
+                            }
+
+                            sidebar_section_label(nui, "SYSTEM");
+                            let cfg_badge = self
+                                .state
+                                .active_graphics_preset
+                                .as_deref()
+                                .or_else(|| if self.gfx_has_backup { self.gfx_inferred_preset.as_deref() } else { None })
+                                .map(|lbl| {
+                                    let short = if lbl.contains("DARK TEXTURES") {
+                                        "DARK"
+                                    } else if lbl.contains("DARK COMP") {
+                                        "COMP"
+                                    } else if lbl.contains("POTATO") {
+                                        "FPS"
+                                    } else if lbl.contains("PRO") {
+                                        "PRO"
+                                    } else if lbl.contains("ULTRA") {
+                                        "4K"
+                                    } else {
+                                        "CFG"
+                                    };
+                                    (short.to_string(), MINT)
+                                })
+                                .or_else(|| if self.inp_has_backup { Some(("CFG".into(), MINT)) } else { None });
+                            let cfg_active = matches!(self.active_tab, ActiveTab::Graphics | ActiveTab::Controls);
+                            if sidebar_nav_item(nui, cfg_active, "Config", cfg_badge) {
+                                if !cfg_active {
+                                    self.gfx_ini_path_cache = ta_system_settings_path().map(|p| p.display().to_string());
+                                    if let Some((cfg, ro, bak)) = read_current_graphics_settings() {
+                                        self.gfx_ini_dark_now = cfg.dark_lighting;
+                                        self.gfx_inferred_preset = infer_graphics_preset_badge(&cfg).map(|s| s.to_string());
+                                        self.gfx_ini_readonly_now = ro;
+                                        self.gfx_has_backup = bak;
+                                    }
+                                    self.gfx_diff_cache_dirty = true;
+                                    self.active_tab = ActiveTab::Graphics;
+                                }
+                            }
+                            let lib_badge = if swap_cnt > 0 {
+                                Some((swap_cnt.to_string(), MINT))
+                            } else {
+                                None
+                            };
+                            let lib_active = matches!(
+                                self.active_tab,
+                                ActiveTab::Presets | ActiveTab::Replays | ActiveTab::Health
+                            );
+                            if sidebar_nav_item(nui, lib_active, "Library", lib_badge) {
+                                if !lib_active {
+                                    self.active_tab = ActiveTab::Presets;
+                                }
+                            }
+                            let acc_badge = if !self.epic_profiles.is_empty() {
+                                Some((self.epic_profiles.len().to_string(), TEXT_MUTED))
+                            } else {
+                                None
+                            };
+                            if sidebar_nav_item(nui, self.active_tab == ActiveTab::Accounts, "Accounts", acc_badge) {
+                                if self.active_tab != ActiveTab::Accounts {
+                                    self.epic_accounts_dirty = true;
+                                    self.active_tab = ActiveTab::Accounts;
+                                }
+                            }
+                        });
                 });
 
-                // Pinned Sharp Terminal Footer Controls
+                // Pinned Terminal Footer Controls (uniform heights & fonts)
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |fui| {
-                    fui.spacing_mut().item_spacing.y = 5.0;
+                    fui.spacing_mut().item_spacing.y = 6.0;
                     let fw = fui.available_width();
 
                     fui.horizontal(|hui| {
-                        let tw = ((fw - 12.0) / 3.0).max(44.0);
+                        hui.spacing_mut().item_spacing.x = 6.0;
+                        let hw = ((fw - 6.0) * 0.5).max(66.0);
                         if hui
-                            .add_sized([tw, 24.0], pill_button("HUB", TEXT_SECONDARY))
-                            .on_hover_text(format!("Open saved files:\n{}", get_swapper_hub_dir().display()))
+                            .add_sized([hw, CTRL_H], pill_button("Files", TEXT_SECONDARY))
+                            .on_hover_text(format!("Open saved presets & custom files:\n{}", get_swapper_hub_dir().display()))
                             .clicked()
                         {
                             let _ = std::process::Command::new("explorer").arg(get_swapper_hub_dir()).spawn();
@@ -2212,54 +2210,29 @@ impl eframe::App for RLSwapperGui {
                         if hui
                             .add_enabled(
                                 !self.is_busy,
-                                egui::Button::new(
-                                    RichText::new("DIR")
-                                        .font(FontId::monospace(10.6))
-                                        .color(if cooked_ok { TEXT_SECONDARY } else { LEMON }),
-                                )
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .rounding(Rounding::ZERO)
-                                .min_size(Vec2::new(tw, 24.0)),
+                                TactileButton {
+                                    inner: egui::Button::new(
+                                        RichText::new("Folder")
+                                            .font(font_sm())
+                                            .color(if cooked_ok { TEXT_SECONDARY } else { LEMON }),
+                                    )
+                                    .fill(BG_CARD)
+                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .rounding(Rounding::ZERO)
+                                    .min_size(Vec2::new(hw, CTRL_H)),
+                                },
                             )
-                            .on_hover_text(format!("Game folder:\n{}", self.cooked_dir))
+                            .on_hover_text(format!("Change Rocket League folder:\n{}", self.cooked_dir))
                             .clicked()
                         {
-                            play_ui_click();
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 self.apply_cooked_dir(folder);
                             }
                         }
-                        let sfx_on = self.state.ui_sounds_enabled;
-                        if hui
-                            .add_sized(
-                                [tw, 24.0],
-                                egui::Button::new(
-                                    RichText::new(if sfx_on { "SFX" } else { "MUTE" })
-                                        .font(FontId::monospace(10.4))
-                                        .color(if sfx_on { MINT } else { TEXT_MUTED }),
-                                )
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .rounding(Rounding::ZERO),
-                            )
-                            .on_hover_text(if sfx_on {
-                                "Tactile click sounds: ON (click to mute)"
-                            } else {
-                                "Tactile click sounds: OFF (click to enable)"
-                            })
-                            .clicked()
-                        {
-                            self.state.ui_sounds_enabled = !self.state.ui_sounds_enabled;
-                            set_ui_sounds_enabled(self.state.ui_sounds_enabled);
-                            if self.state.ui_sounds_enabled {
-                                play_ui_click();
-                            }
-                            self.save_state();
-                        }
                     });
 
                     fui.horizontal(|hui| {
+                        hui.spacing_mut().item_spacing.x = 6.0;
                         let hw = ((fw - 6.0) * 0.5).max(66.0);
                         let undo_tip = self
                             .peek_next_undo_rec()
@@ -2268,28 +2241,30 @@ impl eframe::App for RLSwapperGui {
                         if hui
                             .add_enabled(
                                 self.peek_next_undo_rec().is_some() && !self.is_busy && !self.rl_restarting,
-                                egui::Button::new(RichText::new("UNDO").font(FontId::monospace(10.5)).color(TEXT_SECONDARY))
-                                    .fill(BG_CARD)
-                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                    .rounding(Rounding::ZERO)
-                                    .min_size(Vec2::new(hw, 24.0)),
+                                TactileButton {
+                                    inner: egui::Button::new(RichText::new("Undo").font(font_sm()).color(TEXT_SECONDARY))
+                                        .fill(BG_CARD)
+                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                        .rounding(Rounding::ZERO)
+                                        .min_size(Vec2::new(hw, CTRL_H)),
+                                },
                             )
                             .on_hover_text(undo_tip)
                             .clicked()
                         {
-                            play_ui_click();
                             self.undo_last_swap();
                         }
                         let reset_lbl = if swap_cnt > 0 {
-                            format!("RST({})", swap_cnt)
+                            format!("Reset {}", swap_cnt)
                         } else {
-                            "RESET".into()
+                            "Reset".into()
                         };
                         if hui
                             .add_sized(
-                                [hw, 24.0],
+                                [hw, CTRL_H],
                                 pill_button(&reset_lbl, if swap_cnt > 0 { CORAL } else { TEXT_SECONDARY }),
                             )
+                            .on_hover_text("Inspect active changes or restore originals")
                             .clicked()
                         {
                             self.refresh_health_report();
@@ -2300,22 +2275,23 @@ impl eframe::App for RLSwapperGui {
                     if cooked_ok {
                         let plat = self.rl_platform;
                         let accent = if self.rl_running { LEMON } else { MINT };
-                        let btn_lbl = if self.rl_restarting { "RESTARTING..." } else { "RESTART RL" };
+                        let btn_lbl = if self.rl_restarting {
+                            "Restarting..."
+                        } else if self.rl_running {
+                            "Restart RL"
+                        } else {
+                            "Launch RL"
+                        };
                         let tip = format!(
-                            "Start or restart Rocket League fast (-nomovie)\nWorks whether RL is open or closed ({})\nRight-click to toggle Steam -noeac ({})",
+                            "Start or restart Rocket League ({})\nSkips intro videos automatically\nRight-click to toggle Steam -noeac ({})",
                             plat.label(),
-                            if self.state.steam_no_eac { "ON" } else { "OFF" }
+                            if self.state.steam_no_eac { "On" } else { "Off" }
                         );
-                        let btn = egui::Button::new(
-                            RichText::new(btn_lbl)
-                                .font(FontId::monospace(11.2))
-                                .color(accent)
-                                .strong(),
-                        )
-                        .fill(Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 14))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120)))
-                        .rounding(Rounding::ZERO)
-                        .min_size(Vec2::new(fw, 28.0));
+                        let btn = egui::Button::new(RichText::new(btn_lbl).font(font_md()).color(accent))
+                            .fill(with_alpha(accent, 14))
+                            .stroke(Stroke::new(1.0_f32, with_alpha(accent, 120)))
+                            .rounding(Rounding::ZERO)
+                            .min_size(Vec2::new(fw, CTA_H));
                         let lresp = fui.add_enabled(!self.is_busy && !self.rl_restarting, btn).on_hover_text(tip);
                         if lresp.clicked() {
                             play_ui_click();
@@ -2356,87 +2332,24 @@ impl eframe::App for RLSwapperGui {
                 });
             });
 
-        // Slim Terminal Status Bar (expands smoothly with OLED progress bar while busy)
-        let status_h = if self.is_busy { 42.0 } else { 24.0 };
+        // Fixed-height 28px Terminal Status Bar (zero layout jump while busy)
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(status_h)
+            .exact_height(28.0)
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
                     .stroke(Stroke::NONE)
-                    .inner_margin(egui::Margin::symmetric(12.0, 4.0)),
+                    .inner_margin(egui::Margin::symmetric(12.0, 5.0)),
             )
             .show(ctx, |ui| {
-                let sr = ui.max_rect().expand2(Vec2::new(12.0, 4.0));
+                let sr = ui.max_rect().expand2(Vec2::new(12.0, 5.0));
                 ui.painter().line_segment(
                     [egui::pos2(sr.left(), sr.top()), egui::pos2(sr.right(), sr.top())],
                     Stroke::new(1.0_f32, BORDER_SUBTLE),
                 );
-                if self.is_busy {
-                    let bar_w = ui.available_width();
-                    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 12.0), Sense::hover());
-                    let track_rect = egui::Rect::from_min_size(
-                        egui::pos2(bar_rect.left(), bar_rect.center().y - 3.0),
-                        Vec2::new((bar_w - 108.0).max(80.0), 6.0),
-                    );
-                    let p = ui.painter();
-                    p.rect_filled(track_rect, Rounding::ZERO, BG_CARD);
-                    p.rect_stroke(track_rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+                let mut req_manual_upd = false;
+                let mut req_open_upd = false;
 
-                    let det_frac_and_tag: Option<(f32, String)> = if let Some((done, total, _)) = &self.op_progress {
-                        if *total > 0 {
-                            let f = ((*done).min(*total) as f32 / *total as f32).clamp(0.0, 1.0);
-                            let pct = (f * 100.0).round() as u32;
-                            Some((f, format!("{}/{}  {:>3}%", (*done).min(*total), total, pct)))
-                        } else {
-                            None
-                        }
-                    } else if let Some(ref dl) = self.workshop_dl_progress {
-                        if let Some(tot) = dl.total.filter(|&t| t > 0) {
-                            let f = (dl.downloaded.min(tot) as f32 / tot as f32).clamp(0.0, 1.0);
-                            let pct = (f * 100.0).round() as u32;
-                            Some((f, format!("{:>3}%", pct)))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-
-                    let tag_text = if let Some((frac, tag)) = det_frac_and_tag {
-                        let fill_w = (track_rect.width() * frac).clamp(0.0, track_rect.width());
-                        if fill_w > 0.5 {
-                            p.rect_filled(
-                                egui::Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_rect.height())),
-                                Rounding::ZERO,
-                                MINT,
-                            );
-                        }
-                        tag
-                    } else {
-                        // Smooth indeterminate OLED scanner sweep
-                        let t = (ctx.input(|i| i.time) * 0.85) as f32;
-                        let cyc = t - t.floor();
-                        let pos = if cyc < 0.5 { cyc * 2.0 } else { (1.0 - cyc) * 2.0 };
-                        let seg_w = (track_rect.width() * 0.22).clamp(24.0, 140.0);
-                        let x0 = track_rect.left() + pos * (track_rect.width() - seg_w).max(0.0);
-                        p.rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(x0, track_rect.top()), Vec2::new(seg_w, track_rect.height())),
-                            Rounding::ZERO,
-                            MINT,
-                        );
-                        ctx.request_repaint_after(Duration::from_millis(33));
-                        "WORKING...".to_string()
-                    };
-                    p.text(
-                        egui::pos2(bar_rect.right(), bar_rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        tag_text,
-                        FontId::monospace(9.8),
-                        MINT,
-                    );
-                    ui.add_space(2.0);
-                }
                 ui.horizontal(|ui| {
                     let dot_col = if self.is_busy {
                         WHITE_CTA_BG
@@ -2456,55 +2369,137 @@ impl eframe::App for RLSwapperGui {
                     } else {
                         self.status_text.as_str()
                     };
-                    let w = (ui.available_width() - 290.0).max(80.0);
-                    ui.allocate_ui(Vec2::new(w, 16.0), |lui| {
-                        lui.add(egui::Label::new(RichText::new(active_status_msg).font(FontId::monospace(10.5)).color(col)).truncate());
-                    });
-                    let mut req_manual_upd = false;
-                    let mut req_open_upd = false;
+                    let right_reserve = if self.is_busy { 320.0 } else { 220.0 };
+                    let msg_w = (ui.available_width() - right_reserve).max(90.0);
+                    let msg_resp = ui
+                        .allocate_ui(Vec2::new(msg_w, 18.0), |lui| {
+                            lui.add(
+                                egui::Label::new(RichText::new(active_status_msg).font(font_sm()).color(col))
+                                    .truncate(),
+                            )
+                        })
+                        .inner;
+                    if active_status_msg.len() > 42 {
+                        msg_resp.on_hover_text(active_status_msg);
+                    }
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                        rui.label(
-                            RichText::new(if cooked_ok { "COOKED: OK" } else { "COOKED: NONE" })
-                                .font(FontId::monospace(10.0))
-                                .color(if cooked_ok { TEXT_MUTED } else { LEMON }),
-                        );
-                        rui.label(RichText::new("|").font(FontId::monospace(10.0)).color(BORDER_SUBTLE));
                         if let Some(ref upd) = self.update_available {
-                            let lbl = format!("[UPD {}]", upd.tag_name);
+                            let lbl = format!("Update {}", upd.tag_name);
                             let resp = rui.add(
-                                egui::Label::new(RichText::new(lbl).font(FontId::monospace(10.0)).color(MINT))
-                                    .sense(Sense::click()),
+                                egui::Label::new(RichText::new(lbl).font(font_xs()).color(MINT))
+                                    .sense(if self.is_busy { Sense::hover() } else { Sense::click() }),
                             );
-                            if resp.hovered() {
+                            if !self.is_busy && resp.hovered() {
                                 rui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if resp.on_hover_text("Click to review and accept update").clicked() {
+                            if !self.is_busy && resp.on_hover_text("Review and install update").clicked() {
                                 req_open_upd = true;
                             }
                         } else {
                             let lbl = if self.update_checking {
-                                format!("v{} [...]", CURRENT_APP_VERSION)
+                                format!("v{} · Checking...", CURRENT_APP_VERSION)
                             } else {
-                                format!("v{} [UPD]", CURRENT_APP_VERSION)
+                                format!("v{} · Updates", CURRENT_APP_VERSION)
                             };
                             let resp = rui.add(
-                                egui::Label::new(RichText::new(lbl).font(FontId::monospace(10.0)).color(TEXT_MUTED))
-                                    .sense(Sense::click()),
+                                egui::Label::new(RichText::new(lbl).font(font_xs()).color(TEXT_MUTED))
+                                    .sense(if self.is_busy { Sense::hover() } else { Sense::click() }),
                             );
-                            if resp.hovered() {
+                            if !self.is_busy && resp.hovered() {
                                 rui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if resp.on_hover_text("Check GitHub for updates").clicked() {
+                            if !self.is_busy && resp.on_hover_text("Check GitHub for updates").clicked() {
                                 req_manual_upd = true;
                             }
                         }
+
+                        rui.label(RichText::new("·").font(font_xs()).color(BORDER_SUBTLE));
+                        let sfx_on = self.state.ui_sounds_enabled;
+                        let sfx_resp = rui.add(
+                            egui::Label::new(
+                                RichText::new(if sfx_on { "SFX On" } else { "Muted" })
+                                    .font(font_xs())
+                                    .color(if sfx_on { TEXT_SECONDARY } else { TEXT_MUTED }),
+                            )
+                            .sense(Sense::click()),
+                        );
+                        if sfx_resp.hovered() {
+                            rui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if sfx_resp
+                            .on_hover_text(if sfx_on {
+                                "Click sounds: On (click to mute)"
+                            } else {
+                                "Click sounds: Off (click to enable)"
+                            })
+                            .clicked()
+                        {
+                            self.state.ui_sounds_enabled = !self.state.ui_sounds_enabled;
+                            set_ui_sounds_enabled(self.state.ui_sounds_enabled);
+                            if self.state.ui_sounds_enabled {
+                                play_ui_click();
+                            }
+                            self.save_state();
+                        }
+
+                        if self.is_busy {
+                            rui.add_space(10.0);
+                            let det: Option<(f32, String)> = if let Some((done, total, _)) = &self.op_progress {
+                                if *total > 0 {
+                                    let f = ((*done).min(*total) as f32 / *total as f32).clamp(0.0, 1.0);
+                                    let pct = (f * 100.0).round() as u32;
+                                    Some((f, format!("{}%", pct)))
+                                } else {
+                                    None
+                                }
+                            } else if let Some(ref dl) = self.workshop_dl_progress {
+                                dl.total.filter(|&t| t > 0).map(|tot| {
+                                    let f = (dl.downloaded.min(tot) as f32 / tot as f32).clamp(0.0, 1.0);
+                                    (f, format!("{}%", (f * 100.0).round() as u32))
+                                })
+                            } else {
+                                None
+                            };
+
+                            if let Some((_, ref tag)) = det {
+                                rui.label(RichText::new(tag).font(font_xs()).color(MINT));
+                            }
+                            let (track_rect, _) = rui.allocate_exact_size(Vec2::new(96.0, 6.0), Sense::hover());
+                            let p = rui.painter();
+                            p.rect_filled(track_rect, Rounding::ZERO, BG_CARD);
+                            p.rect_stroke(track_rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+                            if let Some((frac, _)) = det {
+                                let fill_w = (track_rect.width() * frac).clamp(0.0, track_rect.width());
+                                if fill_w > 0.5 {
+                                    p.rect_filled(
+                                        egui::Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_rect.height())),
+                                        Rounding::ZERO,
+                                        MINT,
+                                    );
+                                }
+                            } else {
+                                let t = (ctx.input(|i| i.time) * 0.85) as f32;
+                                let cyc = t - t.floor();
+                                let pos = if cyc < 0.5 { cyc * 2.0 } else { (1.0 - cyc) * 2.0 };
+                                let seg_w = 24.0_f32;
+                                let x0 = track_rect.left() + pos * (track_rect.width() - seg_w).max(0.0);
+                                p.rect_filled(
+                                    egui::Rect::from_min_size(egui::pos2(x0, track_rect.top()), Vec2::new(seg_w, track_rect.height())),
+                                    Rounding::ZERO,
+                                    MINT,
+                                );
+                                ctx.request_repaint_after(Duration::from_millis(33));
+                            }
+                        }
                     });
-                    if req_open_upd && !self.is_busy {
-                        self.show_update_modal = true;
-                    } else if req_manual_upd && !self.is_busy {
-                        self.trigger_update_check(true);
-                    }
                 });
+
+                if req_open_upd && !self.is_busy {
+                    self.show_update_modal = true;
+                } else if req_manual_upd && !self.is_busy {
+                    self.trigger_update_check(true);
+                }
             });
 
         let any_modal_open = self.intro.is_none()
@@ -2526,22 +2521,26 @@ impl eframe::App for RLSwapperGui {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!any_modal_open, |ui| {
                 ui.set_max_width(ui.available_width());
+                let tab_needs_rl_closed = !matches!(
+                    self.active_tab,
+                    ActiveTab::Graphics | ActiveTab::Controls | ActiveTab::Replays | ActiveTab::Workshop
+                );
                 if !cooked_ok {
                     egui::Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(CORAL.r(), CORAL.g(), CORAL.b(), 18))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(CORAL.r(), CORAL.g(), CORAL.b(), 110)))
+                        .fill(with_alpha(CORAL, 18))
+                        .stroke(Stroke::new(1.0_f32, with_alpha(CORAL, 110)))
                         .rounding(Rounding::ZERO)
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |wui| {
                             wui.horizontal(|hui| {
-                                hui.label(RichText::new("! COOKED FOLDER NOT FOUND").font(FontId::monospace(11.0)).color(CORAL));
+                                hui.label(RichText::new("Rocket League folder not found").font(font_md()).color(CORAL));
                                 hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                    if rui.add_enabled(!self.is_busy, pill_button("CHOOSE DIR", TEXT_PRIMARY)).clicked() {
+                                    if rui.add_enabled(!self.is_busy, pill_button("Choose Folder", TEXT_PRIMARY)).clicked() {
                                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                             self.apply_cooked_dir(folder);
                                         }
                                     }
-                                    if rui.add_enabled(!self.is_busy, pill_button("AUTO-FIND", TEXT_SECONDARY)).clicked() {
+                                    if rui.add_enabled(!self.is_busy, pill_button("Auto-Detect", TEXT_SECONDARY)).clicked() {
                                         if let Some(found) = detect_cooked_dir_checked() {
                                             self.apply_cooked_dir(found);
                                         } else {
@@ -2553,16 +2552,16 @@ impl eframe::App for RLSwapperGui {
                             });
                         });
                     ui.add_space(8.0);
-                } else if self.rl_running {
+                } else if self.rl_running && tab_needs_rl_closed {
                     egui::Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 14))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(LEMON.r(), LEMON.g(), LEMON.b(), 100)))
+                        .fill(with_alpha(LEMON, 14))
+                        .stroke(Stroke::new(1.0_f32, with_alpha(LEMON, 100)))
                         .rounding(Rounding::ZERO)
                         .inner_margin(egui::Margin::symmetric(10.0, 5.0))
                         .show(ui, |wui| {
                             wui.label(
-                                RichText::new("! CLOSE ROCKET LEAGUE BEFORE APPLYING FILE CHANGES")
-                                    .font(FontId::monospace(10.8))
+                                RichText::new("Rocket League is running — close the game before applying file changes.")
+                                    .font(font_sm())
                                     .color(LEMON),
                             );
                         });
@@ -2590,6 +2589,41 @@ impl eframe::App for RLSwapperGui {
                 }
                 });
             });
+
+        // Clear drag-and-drop hover overlay showing exact destination before drop
+        let hovered_cnt = ctx.input(|i| i.raw.hovered_files.len());
+        if hovered_cnt > 0 && self.intro.is_none() && !any_modal_open {
+            let drop_hint = match self.active_tab {
+                ActiveTab::AvatarPfp => "Drop image to crop Avatar",
+                ActiveTab::Banner => "Drop image to crop Player Banner",
+                ActiveTab::FlagsAndLoading => "Drop image for Antenna Flag / Loading Screen",
+                ActiveTab::Skyboxes => "Drop panorama image for Arena Skybox",
+                ActiveTab::Decals => "Drop image or decal pack (.png / .zip / .rldecal)",
+                ActiveTab::MatchBall => "Drop ball texture or pack (.png / .zip)",
+                ActiveTab::Workshop => "Drop Workshop map (.udk / .zip)",
+                ActiveTab::Audio => "Drop custom audio (.wav / .mp3 / .ogg / .flac)",
+                ActiveTab::Presets => "Drop preset pack (.rlpack / .json)",
+                _ => "Drop file to import into RL Swapper",
+            };
+            let sr = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("drag_drop_overlay"))
+                .fixed_pos(sr.min)
+                .order(egui::Order::Foreground)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(sr.size(), Sense::hover());
+                    ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
+                    let box_r = rect.shrink(28.0);
+                    ui.painter().rect_stroke(box_r, Rounding::ZERO, Stroke::new(1.5_f32, MINT));
+                    ui.painter().text(
+                        box_r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        drop_hint,
+                        font_xl(),
+                        TEXT_PRIMARY,
+                    );
+                });
+        }
 
         if self.intro.is_none() {
             if self.crop_modal.is_some() {
@@ -2745,28 +2779,35 @@ impl RLSwapperGui {
         let Some((dir, pfx, idx, phase)) = self.snap_state.clone() else {
             return;
         };
-        let shots: [(&str, ActiveTab, bool, Option<CropTarget>); 14] = [
-            ("body", ActiveTab::Cosmetics, false, None),
-            ("workshop", ActiveTab::Workshop, false, None),
-            ("graphics", ActiveTab::Graphics, false, None),
-            ("decal_3d", ActiveTab::Decals, false, None),
-            ("pfp", ActiveTab::AvatarPfp, false, None),
-            ("banner", ActiveTab::Banner, false, None),
-            ("ball", ActiveTab::MatchBall, false, None),
-            ("hud", ActiveTab::HudStudio, false, None),
-            ("flags_loading", ActiveTab::FlagsAndLoading, false, None),
-            ("presets", ActiveTab::Presets, false, None),
-            ("health", ActiveTab::Health, false, None),
-            ("reset_modal", ActiveTab::Cosmetics, true, None),
-            ("crop_pfp", ActiveTab::AvatarPfp, false, Some(CropTarget::Pfp)),
-            ("crop_loading_16x9", ActiveTab::FlagsAndLoading, false, Some(CropTarget::LoadingScreen)),
+        let shots: [(&str, ActiveTab, bool, bool, Option<CropTarget>); 21] = [
+            ("body", ActiveTab::Cosmetics, false, false, None),
+            ("workshop", ActiveTab::Workshop, false, false, None),
+            ("skyboxes", ActiveTab::Skyboxes, false, false, None),
+            ("graphics", ActiveTab::Graphics, false, false, None),
+            ("controls", ActiveTab::Controls, false, false, None),
+            ("decal_3d", ActiveTab::Decals, false, false, None),
+            ("pfp", ActiveTab::AvatarPfp, false, false, None),
+            ("banner", ActiveTab::Banner, false, false, None),
+            ("ball", ActiveTab::MatchBall, false, false, None),
+            ("hud", ActiveTab::HudStudio, false, false, None),
+            ("text_editor", ActiveTab::TextEditor, false, false, None),
+            ("audio", ActiveTab::Audio, false, false, None),
+            ("flags_loading", ActiveTab::FlagsAndLoading, false, false, None),
+            ("presets", ActiveTab::Presets, false, false, None),
+            ("replays", ActiveTab::Replays, false, false, None),
+            ("health", ActiveTab::Health, false, false, None),
+            ("accounts", ActiveTab::Accounts, false, false, None),
+            ("reset_modal", ActiveTab::Cosmetics, true, false, None),
+            ("packages_modal", ActiveTab::Cosmetics, false, true, None),
+            ("crop_pfp", ActiveTab::AvatarPfp, false, false, Some(CropTarget::Pfp)),
+            ("crop_loading_16x9", ActiveTab::FlagsAndLoading, false, false, Some(CropTarget::LoadingScreen)),
         ];
         let mut saved_now = false;
         ctx.input(|i| {
             for ev in &i.events {
                 if let egui::Event::Screenshot { image, .. } = ev {
                     let _ = fs::create_dir_all(&dir);
-                    if let Some((name, _, _, _)) = shots.get(idx) {
+                    if let Some((name, _, _, _, _)) = shots.get(idx) {
                         let [w, h] = image.size;
                         if let Some(rgba) = RgbaImage::from_raw(w as u32, h as u32, image.as_raw().to_vec()) {
                             let _ = rgba.save(dir.join(format!("{}_{}.png", pfx, name)));
@@ -2781,6 +2822,7 @@ impl RLSwapperGui {
             if saved_now {
                 if st.2 + 1 >= shots.len() {
                     self.show_reset_modal = false;
+                    self.catalog_report.open = false;
                     self.crop_modal = None;
                     self.audio_trim_modal = None;
                     self.snap_state = None;
@@ -2790,7 +2832,8 @@ impl RLSwapperGui {
                     st.3 = 0;
                     self.active_tab = shots[st.2].1;
                     self.show_reset_modal = shots[st.2].2;
-                    next_open_crop = shots[st.2].3;
+                    self.catalog_report.open = shots[st.2].3;
+                    next_open_crop = shots[st.2].4;
                     if next_open_crop.is_none() {
                         self.crop_modal = None;
                     }
@@ -2800,7 +2843,8 @@ impl RLSwapperGui {
                 st.3 = phase + 1;
                 self.active_tab = shots[idx].1;
                 self.show_reset_modal = shots[idx].2;
-                if let Some(ct) = shots[idx].3 {
+                self.catalog_report.open = shots[idx].3;
+                if let Some(ct) = shots[idx].4 {
                     if self.crop_modal.as_ref().map(|m| m.target) != Some(ct) {
                         next_open_crop = Some(ct);
                     }
@@ -2833,10 +2877,18 @@ fn build_app_logo_icon_data() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut init_sz = [1180.0_f32, 740.0_f32];
+    if let Ok(sz) = std::env::var("RL_SWAPPER_SCREENSHOT_SIZE") {
+        if let Some((w, h)) = sz.split_once('x') {
+            if let (Ok(wf), Ok(hf)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                init_sz = [wf, hf];
+            }
+        }
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("RL Swapper")
-        .with_inner_size([1180.0, 740.0])
-        .with_min_inner_size([920.0, 580.0]);
+        .with_inner_size(init_sz)
+        .with_min_inner_size([840.0, 560.0]);
 
     // Always set the sharp terminal bird on ViewportBuilder so the Windows taskbar icon is crisp from frame 0;
     // only the small titlebar logo is hidden cleanly via Win32 ICON_SMALL until the intro finishes.
@@ -4349,6 +4401,220 @@ mod tests {
         }
         for name in names {
             assert_eq!(load_preset_from_folder(&preset_folder_for_name(name)).unwrap().name, name);
+        }
+    }
+
+    #[test]
+    fn oled_text_tokens_meet_wcag_aa_contrast() {
+        fn rel_lum(c: Color32) -> f64 {
+            let chan = |v: u8| {
+                let s = (v as f64) / 255.0;
+                if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * chan(c.r()) + 0.7152 * chan(c.g()) + 0.0722 * chan(c.b())
+        }
+        fn contrast(fg: Color32, bg: Color32) -> f64 {
+            let (l1, l2) = (rel_lum(fg), rel_lum(bg));
+            let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+        assert!(contrast(TEXT_MUTED, BG_CANVAS) >= 4.5, "TEXT_MUTED on BG_CANVAS failed WCAG AA");
+        assert!(contrast(TEXT_MUTED, BG_CARD) >= 4.5, "TEXT_MUTED on BG_CARD failed WCAG AA");
+        assert!(contrast(TEXT_SECONDARY, BG_CARD) >= 7.0, "TEXT_SECONDARY on BG_CARD below 7:1");
+        assert!(contrast(TEXT_PRIMARY, BG_CANVAS) >= 15.0, "TEXT_PRIMARY on BG_CANVAS below 15:1");
+    }
+
+    #[test]
+    fn minimal_switch_keeps_checkbox_left_of_label_inside_rtl_toolbar() {
+        let ctx = egui::Context::default();
+        configure_minimal_black_style(&ctx);
+        let mut checked = false;
+        let mut box_center_x = 0.0_f32;
+        let mut label_center_x = 0.0_f32;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                    let before = rui.cursor();
+                    let _ = minimal_switch(rui, &mut checked, "Swapped Only");
+                    // Inspect rendered shapes to confirm switch box sits strictly left of label text
+                    let _ = before;
+                });
+            });
+        });
+        // Run inside horizontal -> RTL -> scope (matching Workshop/Cosmetics toolbars)
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|hui| {
+                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        rui.scope(|sui| {
+                            let _ = minimal_switch(sui, &mut checked, "Swapped Only");
+                        });
+                    });
+                });
+            });
+        });
+        for cs in &out.shapes {
+            match &cs.shape {
+                egui::epaint::Shape::Rect(r) if (r.rect.width() - 14.0).abs() < 0.5 && (r.rect.height() - 14.0).abs() < 0.5 => {
+                    box_center_x = r.rect.center().x;
+                }
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Swapped Only" => {
+                    label_center_x = t.pos.x + t.galley.size().x * 0.5;
+                }
+                _ => {}
+            }
+        }
+        assert!(box_center_x > 0.0 && label_center_x > 0.0, "Expected switch rect and label shapes");
+        assert!(
+            box_center_x < label_center_x,
+            "Switch checkbox ({box_center_x}) must remain LEFT of label ({label_center_x}) even inside RTL toolbar"
+        );
+
+        // Also ensure minimal_switch inside a tall vertical column stays compact (<= 30px)
+        let mut row_h = 0.0_f32;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical(|vui| {
+                    let y0 = vui.cursor().top();
+                    let _ = minimal_switch(vui, &mut checked, "Low Input Lag");
+                    row_h = vui.cursor().top() - y0;
+                });
+            });
+        });
+        assert!(row_h > 14.0 && row_h <= 34.0, "Vertical minimal_switch stretched abnormally: {row_h}px");
+    }
+
+    #[test]
+    fn confirm_danger_button_requires_two_clicks_and_supports_cancel() {
+        let ctx = egui::Context::default();
+        configure_minimal_black_style(&ctx);
+
+        let find_text_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<egui::Pos2> {
+            shapes.iter().find_map(|cs| {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    if t.galley.text() == needle {
+                        return Some(t.pos + t.galley.size() * 0.5);
+                    }
+                }
+                None
+            })
+        };
+
+        // Frame 1: locate initial "Delete" button center
+        let out1 = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let confirmed = confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None);
+                assert!(!confirmed);
+            });
+        });
+        let delete_pos = find_text_center(&out1.shapes, "Delete").expect("Initial Delete button must render");
+
+        // Click "Delete" -> arms confirmation without firing
+        let mut fired_on_first = false;
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(delete_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: delete_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None) {
+                        fired_on_first = true;
+                    }
+                });
+            });
+        }
+        assert!(!fired_on_first, "Destructive action must NOT fire on first click");
+
+        // Next frame renders "Confirm Delete" and "Cancel"
+        let out_armed = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None));
+            });
+        });
+        let cancel_pos = find_text_center(&out_armed.shapes, "Cancel").expect("Cancel button must appear when armed");
+        assert!(find_text_center(&out_armed.shapes, "Confirm Delete").is_some(), "Confirm Delete must appear when armed");
+
+        // Click "Cancel" -> disarms without firing
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(cancel_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: cancel_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None));
+                });
+            });
+        }
+        let out_disarmed = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None));
+            });
+        });
+        let delete_pos2 = find_text_center(&out_disarmed.shapes, "Delete").expect("Delete must reappear after Cancel");
+
+        // Arm again, then click "Confirm Delete" -> fires action!
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(delete_pos2));
+            input.events.push(egui::Event::PointerButton {
+                pos: delete_pos2,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None));
+                });
+            });
+        }
+        let out_armed2 = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None));
+            });
+        });
+        let confirm_pos = find_text_center(&out_armed2.shapes, "Confirm Delete").expect("Confirm Delete must appear");
+
+        let mut fired_on_second = false;
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(confirm_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: confirm_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if confirm_danger_button(ui, "test_del", true, "Delete", "Confirm Delete", CTRL_H, None) {
+                        fired_on_second = true;
+                    }
+                });
+            });
+        }
+        assert!(fired_on_second, "Confirm Delete click must execute the destructive action");
+    }
+
+    #[test]
+    fn oled_style_locks_dark_theme_zero_rounding_and_wide_scrollbar() {
+        let ctx = egui::Context::default();
+        configure_minimal_black_style(&ctx);
+        for th in [egui::Theme::Dark, egui::Theme::Light] {
+            let st = ctx.style_of(th);
+            assert_eq!(st.visuals.panel_fill, Color32::BLACK);
+            assert_eq!(st.visuals.window_rounding, Rounding::ZERO);
+            assert!(st.spacing.scroll.bar_width >= 6.0);
         }
     }
 }

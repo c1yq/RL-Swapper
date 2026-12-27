@@ -7,6 +7,9 @@ impl RLSwapperGui {
     pub(crate) fn render_custom_decal_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         if !self.decal_initialized {
             self.decal_custom_img = Some(generate_decal_template_for_car(self.decal_car_label, Some(Path::new(&self.cooked_dir))));
+            if self.decal_custom_path.ends_with(" UV") {
+                self.decal_custom_path = format!("{} Template", self.decal_car_label);
+            }
             self.decal_preview_dirty = true;
             self.decal_initialized = true;
         }
@@ -24,16 +27,27 @@ impl RLSwapperGui {
             || self.decal_mask_img.is_some();
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("DECALS").font(FontId::monospace(16.0)).color(TEXT_PRIMARY).strong());
-            ui.add_space(16.0);
-            meta_col(ui, "CAR", self.decal_car_label, TEXT_PRIMARY);
-            ui.add_space(14.0);
+            ui.label(RichText::new("Decals").font(font_xl()).color(TEXT_PRIMARY));
             if let Some(ref td) = target_decal {
-                meta_col(ui, "TARGET", &td.product, TEXT_SECONDARY);
+                ui.add_space(12.0);
+                let max_t = (ui.available_width() - 220.0).clamp(100.0, 260.0);
+                ui.allocate_ui_with_layout(Vec2::new(max_t, 32.0), Layout::top_down(Align::LEFT), |tui| {
+                    meta_col(tui, "Target Decal", &td.product, TEXT_SECONDARY);
+                });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 let cta_lbl = if self.is_busy { "Applying..." } else { "Apply Decal" };
-                if white_cta_button(rui, !self.is_busy && !self.rl_running && target_decal.is_some() && has_img, cta_lbl, 114.0) {
+                let can_apply = !self.is_busy && !self.rl_running && self.cooked_dir_exists && target_decal.is_some() && has_img;
+                let dis_tip = if self.rl_running {
+                    Some("Close Rocket League before applying decals")
+                } else if !self.cooked_dir_exists {
+                    Some("Select your Rocket League folder first")
+                } else if target_decal.is_none() {
+                    Some("Select an owned decal to replace")
+                } else {
+                    None
+                };
+                if primary_cta_btn(rui, can_apply, cta_lbl, 114.0, dis_tip) {
                     if let Some(dec) = target_decal.clone() {
                         let active_pack = self.ac_decal_packs.get(self.ac_decal_idx).cloned().unwrap_or_else(|| {
                             AlphaConsoleDecalPack {
@@ -119,8 +133,15 @@ impl RLSwapperGui {
                 }
                 let mut restore_decal: Option<(String, String)> = None;
                 if let Some(ref td) = target_decal {
-                    if self.is_pkg_swapped(&td.asset_package) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
-                        restore_decal = Some((td.asset_package.clone(), td.product.clone()));
+                    if self.is_pkg_swapped(&td.asset_package) {
+                        let can_r = !self.is_busy && !self.rl_running;
+                        let resp = rui.add_enabled(can_r, header_button("Reset", CORAL));
+                        if !can_r && self.rl_running {
+                            resp.clone().on_disabled_hover_text("Close Rocket League first");
+                        }
+                        if resp.clicked() {
+                            restore_decal = Some((td.asset_package.clone(), td.product.clone()));
+                        }
                     }
                 }
                 if let Some((pkg, prod)) = restore_decal {
@@ -128,98 +149,104 @@ impl RLSwapperGui {
                 }
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            // Clean 1-Row Essential Toolbar
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Car").font(FontId::monospace(10.7)).color(TEXT_MUTED));
-                let mut next_car = None;
-                egui::ComboBox::from_id_salt("decal_car_dd")
-                    .selected_text(RichText::new(self.decal_car_label).color(TEXT_PRIMARY))
-                    .width(96.0)
-                    .show_ui(ui, |ui| {
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        for label in ["Octane", "Fennec", "Dominus"] {
-                            if ui.selectable_label(self.decal_car_label == label, label).clicked() {
-                                next_car = Some(label);
+            // Responsive toolbar (no overlap between left inputs & right view toggles)
+            ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|lui| {
+                    lui.label(RichText::new("Car").font(font_sm()).color(TEXT_MUTED));
+                    let mut next_car = None;
+                    egui::ComboBox::from_id_salt("decal_car_dd")
+                        .selected_text(RichText::new(self.decal_car_label).color(TEXT_PRIMARY))
+                        .width(96.0)
+                        .show_ui(lui, |dui| {
+                            dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            for label in ["Octane", "Fennec", "Dominus"] {
+                                if dui.selectable_label(self.decal_car_label == label, label).clicked() {
+                                    next_car = Some(label);
+                                }
                             }
+                        });
+                    if let Some(car) = next_car {
+                        self.decal_car_label = car;
+                        self.decal_target_idx = 0;
+                        self.cache_decal_key = None;
+                        self.ensure_decal_target_cache();
+                        if self.decal_custom_path.ends_with("UV") || self.decal_custom_path.ends_with("Template") {
+                            self.decal_custom_img = Some(generate_decal_template_for_car(car, Some(Path::new(&self.cooked_dir))));
+                            self.decal_custom_path = format!("{} Template", car);
                         }
-                    });
-                if let Some(car) = next_car {
-                    self.decal_car_label = car;
-                    self.decal_target_idx = 0;
-                    self.cache_decal_key = None;
-                    self.ensure_decal_target_cache();
-                    if self.decal_custom_path.ends_with("UV") {
-                        self.decal_custom_img = Some(generate_decal_template_for_car(car, Some(Path::new(&self.cooked_dir))));
-                        self.decal_custom_path = format!("{} UV", car);
+                        self.decal_preview_dirty = true;
                     }
-                    self.decal_preview_dirty = true;
-                }
 
-                if ui.add(pill_button("Choose Image / Pack", TEXT_PRIMARY)).clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter(
-                            "Decal (.png, .zip, .json, .rldecal)",
-                            &["png", "jpg", "jpeg", "webp", "zip", "json", "rldecal"],
-                        )
-                        .pick_file()
+                    if lui
+                        .add(pill_button("Import Decal...", TEXT_PRIMARY))
+                        .on_hover_text("Load an image (.png/.jpg/.webp), .rldecal project, or AlphaConsole .zip pack")
+                        .clicked()
                     {
-                        self.import_decal_file(&p);
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter(
+                                "Decal (.png, .zip, .json, .rldecal)",
+                                &["png", "jpg", "jpeg", "webp", "zip", "json", "rldecal"],
+                            )
+                            .pick_file()
+                        {
+                            self.import_decal_file(&p);
+                        }
                     }
-                }
 
-                if self.saved_decals_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
-                    self.saved_decals_cache = list_saved_custom_decals();
-                    self.saved_decals_at = Some(std::time::Instant::now());
-                }
-                if !self.saved_decals_cache.is_empty() {
-                    let mut picked_saved = None;
-                    egui::ComboBox::from_id_salt("saved_dec_lib_dd")
-                        .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
-                        .width(108.0)
-                        .show_ui(ui, |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            for (nm, dir) in &self.saved_decals_cache {
-                                if ui.selectable_label(false, nm).clicked() {
-                                    picked_saved = Some(dir.clone());
-                                }
-                            }
-                        });
-                    if let Some(dir) = picked_saved {
-                        self.import_decal_file(&dir);
+                    if self.saved_decals_at.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                        self.saved_decals_cache = list_saved_custom_decals();
+                        self.saved_decals_at = Some(std::time::Instant::now());
                     }
-                }
+                    if !self.saved_decals_cache.is_empty() {
+                        let mut picked_saved = None;
+                        egui::ComboBox::from_id_salt("saved_dec_lib_dd")
+                            .selected_text(RichText::new("Saved").color(TEXT_SECONDARY))
+                            .width(104.0)
+                            .show_ui(lui, |dui| {
+                                dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                for (nm, dir) in &self.saved_decals_cache {
+                                    if dui.selectable_label(false, nm).clicked() {
+                                        picked_saved = Some(dir.clone());
+                                    }
+                                }
+                            });
+                        if let Some(dir) = picked_saved {
+                            self.import_decal_file(&dir);
+                        }
+                    }
 
-                if self.ac_decal_packs.len() > 1 {
-                    if self.ac_decal_idx >= self.ac_decal_packs.len() {
-                        self.ac_decal_idx = 0;
-                    }
-                    let cur_nm = self.ac_decal_packs[self.ac_decal_idx].name.clone();
-                    let mut picked = None;
-                    egui::ComboBox::from_id_salt("ac_dec_preset")
-                        .selected_text(cur_nm)
-                        .width(136.0)
-                        .show_ui(ui, |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            for (i, p) in self.ac_decal_packs.iter().enumerate() {
-                                if ui.selectable_label(self.ac_decal_idx == i, &p.name).clicked() {
-                                    picked = Some(i);
+                    if self.ac_decal_packs.len() > 1 {
+                        if self.ac_decal_idx >= self.ac_decal_packs.len() {
+                            self.ac_decal_idx = 0;
+                        }
+                        let cur_nm = self.ac_decal_packs[self.ac_decal_idx].name.clone();
+                        let mut picked = None;
+                        egui::ComboBox::from_id_salt("ac_dec_preset")
+                            .selected_text(cur_nm)
+                            .width(132.0)
+                            .show_ui(lui, |dui| {
+                                dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                for (i, p) in self.ac_decal_packs.iter().enumerate() {
+                                    if dui.selectable_label(self.ac_decal_idx == i, &p.name).clicked() {
+                                        picked = Some(i);
+                                    }
                                 }
-                            }
-                        });
-                    if let Some(i) = picked {
-                        self.ac_decal_idx = i;
-                        self.apply_selected_ac_decal_pack();
+                            });
+                        if let Some(i) = picked {
+                            self.ac_decal_idx = i;
+                            self.apply_selected_ac_decal_pack();
+                        }
                     }
-                }
+                });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                    let more_lbl = if self.decal_show_advanced { "Hide Tools" } else { "More Tools +" };
+                    let more_lbl = if self.decal_show_advanced { "Hide Tools" } else { "Tools" };
                     if rui
-                        .add(pill_button(more_lbl, if self.decal_show_advanced { WHITE_CTA_HOVER } else { TEXT_SECONDARY }))
+                        .add(pill_button(more_lbl, if self.decal_show_advanced { TEXT_PRIMARY } else { TEXT_SECONDARY }))
                         .clicked()
                     {
                         self.decal_show_advanced = !self.decal_show_advanced;
@@ -235,13 +262,13 @@ impl RLSwapperGui {
                 });
             });
 
-            // Optional Progressive-Disclosure Advanced Drawer (Hidden by Default for Simplicity!)
+            // Progressive-Disclosure Tools Drawer
             if self.decal_show_advanced {
                 ui.add_space(8.0);
                 well_frame().show(ui, |aui| {
                     aui.set_min_width(aui.available_width());
                     aui.horizontal_wrapped(|ui| {
-                        if ui.add(pill_button("Add Sticker", TEXT_PRIMARY)).on_hover_text("Stamp any image onto the car").clicked() {
+                        if ui.add(pill_button("Add Sticker", TEXT_PRIMARY)).on_hover_text("Stamp an image onto the selected side of the car").clicked() {
                             if let Some(sp) = rfd::FileDialog::new()
                                 .add_filter("Sticker Image", &["png", "jpg", "jpeg", "webp"])
                                 .pick_file()
@@ -288,16 +315,20 @@ impl RLSwapperGui {
                                     }
                                 }
                             });
-                        minimal_switch(ui, &mut self.decal_sticker_mirror, "Mirror Sides");
-                        if minimal_switch(ui, &mut self.decal_cover_glass, "Wrap Windows") {
-                            self.decal_preview_dirty = true;
-                        }
+                        minimal_switch(ui, &mut self.decal_sticker_mirror, "Mirror Sticker");
+                        ui.scope(|wui| {
+                            if minimal_switch(wui, &mut self.decal_cover_glass, "Wrap Windows") {
+                                self.decal_preview_dirty = true;
+                            }
+                        })
+                        .response
+                        .on_hover_text("Extend custom decal artwork across windshield and side glass");
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Preview").font(FontId::monospace(10.2)).color(TEXT_MUTED));
-                        if ui.color_edit_button_srgb(&mut self.decal_primary_rgb).on_hover_text("Primary color").changed() {
+                        ui.label(RichText::new("Car Paint").font(font_xs()).color(TEXT_MUTED));
+                        if ui.color_edit_button_srgb(&mut self.decal_primary_rgb).on_hover_text("Preview primary paint").changed() {
                             self.decal_preview_dirty = true;
                         }
-                        if ui.color_edit_button_srgb(&mut self.decal_accent_rgb).on_hover_text("Accent color").changed() {
+                        if ui.color_edit_button_srgb(&mut self.decal_accent_rgb).on_hover_text("Preview accent paint").changed() {
                             self.decal_preview_dirty = true;
                         }
                     });
@@ -355,29 +386,26 @@ impl RLSwapperGui {
                                 }
                             }
                         }
-                        if ui.add(pill_button("Reset Preview", TEXT_MUTED)).clicked() {
+                        if ui.add(pill_button("Clear Design", TEXT_MUTED)).clicked() {
                             self.ac_decal_packs.clear();
                             self.decal_diffuse_base_img = None;
                             self.decal_mask_img = None;
                             self.decal_finish_override = None;
                             self.decal_cover_glass = false;
                             self.decal_custom_img = Some(generate_decal_template_for_car(self.decal_car_label, Some(Path::new(&self.cooked_dir))));
-                            self.decal_custom_path = format!("{} UV", self.decal_car_label);
+                            self.decal_custom_path = format!("{} Template", self.decal_car_label);
                             self.decal_preview_dirty = true;
                         }
                     });
                 });
             }
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             if self.decal_3d_mode {
                 let car = self.decal_car_label;
                 self.ensure_car_mesh_loaded(car);
             }
             if self.decal_preview_dirty || self.decal_preview_tex.is_none() {
-                // Legacy AlphaConsole Diffuse+Skin packs (e.g. Fennec decals with `diffuse_base.png` +
-                // RGB mask `skin.png`) hold the full-color car artwork in `decal_diffuse_base_img`, so
-                // preview that instead of the solid-color mask layer!
                 let preview_skin_ref = if self.decal_diffuse_base_img.is_some() && self.decal_mask_img.is_none() {
                     self.decal_diffuse_base_img.as_ref()
                 } else {
@@ -396,7 +424,7 @@ impl RLSwapperGui {
                             self.decal_yaw,
                             self.decal_pitch,
                             self.decal_zoom,
-                            280,
+                            340,
                         )
                     } else {
                         render_2d_car_decal_with_mask_preview(
@@ -406,7 +434,7 @@ impl RLSwapperGui {
                             self.decal_mask_img.as_ref(),
                             self.decal_primary_rgb,
                             self.decal_accent_rgb,
-                            280,
+                            340,
                         )
                     }
                 } else {
@@ -417,7 +445,7 @@ impl RLSwapperGui {
                         self.decal_mask_img.as_ref(),
                         self.decal_primary_rgb,
                         self.decal_accent_rgb,
-                        280,
+                        340,
                     )
                 };
                 self.decal_preview_tex = Some(ctx.load_texture("decal_2d_vp", rgba_to_egui_image(&rendered), TextureOptions::LINEAR));
@@ -425,53 +453,55 @@ impl RLSwapperGui {
             }
 
             let mut next_target = None;
+            let mut clear_decal_filters = false;
             let sel_idx = self.decal_target_idx;
 
             ui.columns(2, |cols| {
-                let prev_dim = (cols[0].available_width() - 32.0).min(cols[0].available_height() - 48.0).clamp(210.0, 340.0);
+                let prev_dim = (cols[0].available_width() - 28.0).min(cols[0].available_height() - 56.0).clamp(190.0, 340.0);
                 cols[0].vertical_centered(|ui| {
-                    ui.allocate_ui(Vec2::splat(prev_dim + 20.0), |fui| {
-                        well_frame().show(fui, |wui| {
-                            let (r_vp, vp_resp) = wui.allocate_exact_size(Vec2::splat(prev_dim), Sense::click_and_drag());
-                            if let Some(ref tex) = self.decal_preview_tex {
-                                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                                wui.painter().image(tex.id(), r_vp, uv, Color32::WHITE);
-                            }
-                            if self.decal_3d_mode && self.decal_meshes.contains_key(self.decal_car_label) {
-                                if vp_resp.dragged() {
-                                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                                    let d = vp_resp.drag_delta();
-                                    self.decal_yaw = (self.decal_yaw - d.x * 0.75).rem_euclid(360.0);
-                                    self.decal_pitch = (self.decal_pitch + d.y * 0.55).clamp(-65.0, 65.0);
-                                    self.decal_preview_dirty = true;
-                                } else if vp_resp.hovered() {
-                                    ctx.set_cursor_icon(egui::CursorIcon::Grab);
-                                    let sc = wui.input(|i| i.raw_scroll_delta.y);
-                                    if sc.abs() > 0.1 {
-                                        self.decal_zoom = (self.decal_zoom + sc * 0.002).clamp(0.55, 2.4);
-                                        self.decal_preview_dirty = true;
-                                    }
-                                }
-                                if vp_resp.double_clicked() {
-                                    self.decal_yaw = 36.0;
-                                    self.decal_pitch = 18.0;
-                                    self.decal_zoom = 1.05;
+                    well_frame().show(ui, |wui| {
+                        let (r_vp, vp_resp) = wui.allocate_exact_size(Vec2::splat(prev_dim), Sense::click_and_drag());
+                        if let Some(ref tex) = self.decal_preview_tex {
+                            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                            wui.painter().image(tex.id(), r_vp, uv, Color32::WHITE);
+                        }
+                        if self.decal_3d_mode && self.decal_meshes.contains_key(self.decal_car_label) {
+                            if vp_resp.dragged() {
+                                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                                let d = vp_resp.drag_delta();
+                                self.decal_yaw = (self.decal_yaw - d.x * 0.75).rem_euclid(360.0);
+                                self.decal_pitch = (self.decal_pitch + d.y * 0.55).clamp(-65.0, 65.0);
+                                self.decal_preview_dirty = true;
+                            } else if vp_resp.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                let sc = wui.input(|i| i.raw_scroll_delta.y);
+                                if sc.abs() > 0.1 {
+                                    self.decal_zoom = (self.decal_zoom + sc * 0.002).clamp(0.55, 2.4);
                                     self.decal_preview_dirty = true;
                                 }
                             }
-                        });
+                            if vp_resp.double_clicked() {
+                                self.decal_yaw = 36.0;
+                                self.decal_pitch = 18.0;
+                                self.decal_zoom = 1.05;
+                                self.decal_preview_dirty = true;
+                            }
+                        }
                     });
                     ui.add_space(6.0);
-                    let sub_caption = if self.decal_3d_mode && self.decal_meshes.contains_key(self.decal_car_label) {
-                        "Drag to rotate · Scroll to zoom · Double-click to reset"
-                    } else {
-                        self.decal_custom_path.as_str()
-                    };
-                    ui.add(egui::Label::new(RichText::new(sub_caption).font(FontId::monospace(10.4)).color(TEXT_MUTED)).truncate());
+                    let display_name = self.decal_custom_path.replace(" UV", " Template");
+                    ui.add(egui::Label::new(RichText::new(display_name).font(font_md()).color(TEXT_PRIMARY)).truncate());
+                    if self.decal_3d_mode && self.decal_meshes.contains_key(self.decal_car_label) {
+                        ui.label(
+                            RichText::new("Drag to rotate · Scroll to zoom · Double-click to reset")
+                                .font(font_xs())
+                                .color(TEXT_MUTED),
+                        );
+                    }
                 });
 
                 cols[1].horizontal(|hui| {
-                    hui.label(RichText::new("Decal You Own").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                    hui.label(RichText::new("Decal You Own").font(font_md()).color(TEXT_PRIMARY));
                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         if minimal_switch(rui, &mut self.decal_filter_car_only, "This Car Only") {
                             self.decal_target_idx = 0;
@@ -480,7 +510,7 @@ impl RLSwapperGui {
                     });
                 });
                 cols[1].add_space(4.0);
-                cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
+                cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), CTRL_H + 2.0), Layout::left_to_right(Align::Center), |sui| {
                     search_line(sui, &mut self.decal_target_search, "Search owned decals...");
                 });
                 self.ensure_decal_target_cache();
@@ -491,35 +521,55 @@ impl RLSwapperGui {
                 let active_swaps = &self.state.active_swaps;
                 let health_bak_set = &self.health_bak_set;
                 cols[1].add_space(6.0);
-                let ah = cols[1].available_height().max(200.0);
+                let ah = cols[1].available_height().max(180.0);
+                let list_h = (ah - 16.0).max(140.0);
                 list_frame().show(&mut cols[1], |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("min_decal_list")
-                        .auto_shrink([false, false])
-                        .max_height((ah - 18.0).max(140.0))
-                        .show_rows(ui, 30.0, self.cached_decal_idxs.len(), |ui, range| {
-                            let Some(list) = list_ref else { return };
-                            for i in range {
-                                let Some(&raw_i) = self.cached_decal_idxs.get(i) else { continue };
-                                let Some(d) = list.get(raw_i) else { continue };
-                                let swapped = is_pkg_swapped_cached(&d.asset_package, active_swaps, health_bak_set);
-                                let tag = if swapped { Some(("Custom", MINT)) } else { None };
-                                if minimal_row(ui, sel_idx == i, 28.0, None, 0.0, &d.product, tag) {
-                                    next_target = Some((i, d.product.clone(), d.asset_package.clone()));
+                    if self.cached_decal_idxs.is_empty() {
+                        ui.set_min_size(Vec2::new(ui.available_width(), list_h));
+                        if paint_empty_with_action(
+                            ui,
+                            Vec2::new(ui.available_width(), list_h),
+                            "No Matching Decals",
+                            "Try clearing your search or showing all cars",
+                            Some("Clear Filters"),
+                        ) {
+                            clear_decal_filters = true;
+                        }
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("min_decal_list")
+                            .auto_shrink([false, false])
+                            .max_height(list_h)
+                            .show_rows(ui, ROW_H_COMPACT + 2.0, self.cached_decal_idxs.len(), |ui, range| {
+                                let Some(list) = list_ref else { return };
+                                for i in range {
+                                    let Some(&raw_i) = self.cached_decal_idxs.get(i) else { continue };
+                                    let Some(d) = list.get(raw_i) else { continue };
+                                    let swapped = is_pkg_swapped_cached(&d.asset_package, active_swaps, health_bak_set);
+                                    let tag = if swapped { Some(("Custom", MINT)) } else { None };
+                                    if minimal_row(ui, sel_idx == i, ROW_H_COMPACT, None, 0.0, &d.product, tag) {
+                                        next_target = Some((i, d.product.clone(), d.asset_package.clone()));
+                                    }
                                 }
-                            }
-                        });
+                            });
+                    }
                 });
             });
 
+            if clear_decal_filters {
+                self.decal_target_search.clear();
+                self.decal_filter_car_only = false;
+                self.decal_target_idx = 0;
+                self.cache_decal_key = None;
+            }
             if let Some((idx, prod, pkg)) = next_target {
                 self.decal_target_idx = idx;
                 if let Some(car) = detect_car_uv_label(&format!("{} {}", prod, pkg)) {
                     if matches!(car, "Octane" | "Fennec" | "Dominus") && self.decal_car_label != car {
                         self.decal_car_label = car;
-                        if self.decal_custom_path.ends_with("UV") {
+                        if self.decal_custom_path.ends_with("UV") || self.decal_custom_path.ends_with("Template") {
                             self.decal_custom_img = Some(generate_decal_template_for_car(car, Some(Path::new(&self.cooked_dir))));
-                            self.decal_custom_path = format!("{} UV", car);
+                            self.decal_custom_path = format!("{} Template", car);
                         }
                         self.decal_preview_dirty = true;
                     }

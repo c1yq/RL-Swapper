@@ -122,15 +122,21 @@ impl CatalogReport {
         if !self.open {
             return None;
         }
+        let scrim_clicked = paint_modal_scrim(ctx, "min_catalog_scrim");
         let mut copied_count = None;
-        let mut open = self.open;
-        egui::Window::new("Cosmetic packages")
+        let mut open = self.open && !scrim_clicked;
+        let win_w = (ctx.screen_rect().width() - 32.0).min(580.0).max(400.0);
+        let list_h = (ctx.screen_rect().height() - 270.0).clamp(160.0, 310.0);
+        egui::Window::new("Cosmetic Packages")
             .open(&mut open)
             .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .fade_in(false)
             .fade_out(false)
             .collapsible(false)
-            .default_width(580.0)
+            .resizable(false)
+            .min_width(win_w)
+            .max_width(win_w)
             .frame(
                 egui::Frame::window(&ctx.style())
                     .fill(BG_SURFACE)
@@ -141,51 +147,37 @@ impl CatalogReport {
             )
             .show(ctx, |ui| {
                 if !self.ready {
-                    ui.label(
-                        RichText::new("Choose a readable CookedPCConsole folder with DIR to see installed packages.")
-                            .font(FontId::monospace(10.5))
-                            .color(TEXT_MUTED),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Select your Rocket League folder (sidebar -> Folder) to inspect installed packages.")
+                                .font(font_sm())
+                                .color(TEXT_MUTED),
+                        )
+                        .wrap(),
                     );
                     return;
                 }
                 ui.horizontal(|ui| {
                     let unl_lbl = format!("Unlisted ({})", self.unlisted.len());
-                    if ui
-                        .add(pill_button(
-                            &unl_lbl,
-                            if !self.show_missing { MINT } else { TEXT_SECONDARY },
-                        ))
-                        .clicked()
-                    {
+                    if segmented_btn(ui, !self.show_missing, &unl_lbl) {
                         self.show_missing = false;
                     }
                     let mis_lbl = format!("Missing ({})", self.missing.len());
-                    if ui
-                        .add(pill_button(
-                            &mis_lbl,
-                            if self.show_missing { LEMON } else { TEXT_SECONDARY },
-                        ))
-                        .clicked()
-                    {
+                    if segmented_btn(ui, self.show_missing, &mis_lbl) {
                         self.show_missing = true;
                     }
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 let desc = if self.show_missing {
-                    "These catalog packages are absent from this install and hidden in the pickers (Esc closes)."
+                    "Catalog items not present in this Rocket League install (automatically hidden in pickers)."
                 } else {
-                    "These installed packages aren't in the catalog yet (most require newer AES keys in Config\\keys.txt). Read-only (Esc closes)."
+                    "Installed game files not yet in the catalog (read-only; newer items may need updated keys)."
                 };
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(desc)
-                            .font(FontId::monospace(10.0))
-                            .color(TEXT_MUTED),
-                    )
-                    .wrap(),
+                    egui::Label::new(RichText::new(desc).font(font_xs()).color(TEXT_MUTED)).wrap(),
                 );
                 ui.add_space(6.0);
-                search_line(ui, &mut self.search, "Search by slot or package name...");
+                search_line(ui, &mut self.search, "Search by category or file name...");
 
                 let rows = if self.show_missing {
                     &self.missing
@@ -211,16 +203,16 @@ impl CatalogReport {
                     self.cache_key = Some((self.show_missing, trimmed.to_string()));
                 }
 
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{} of {} packages", self.cached_idxs.len(), rows.len()))
-                            .font(FontId::monospace(10.2))
+                            .font(font_xs())
                             .color(TEXT_SECONDARY),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         if rui
-                            .add_enabled(!self.cached_idxs.is_empty(), pill_button("Copy list", MINT))
+                            .add_enabled(!self.cached_idxs.is_empty(), pill_button("Copy List", MINT))
                             .clicked()
                         {
                             let text = self
@@ -239,27 +231,28 @@ impl CatalogReport {
                 list_frame().show(ui, |lui| {
                     egui::ScrollArea::both()
                         .id_salt(("package_rows", self.show_missing, trimmed))
-                        .max_height(310.0)
+                        .max_height(list_h)
                         .auto_shrink([false, false])
-                        .show_rows(lui, 20.0, self.cached_idxs.len(), |sui, range| {
+                        .show_rows(lui, 22.0, self.cached_idxs.len(), |sui, range| {
+                            sui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             for i in range {
                                 let Some(&row_idx) = self.cached_idxs.get(i) else { continue };
                                 let Some((slot, name)) = rows.get(row_idx) else { continue };
                                 sui.horizontal(|hui| {
-                                    hui.add_sized(
-                                        [124.0, 18.0],
-                                        egui::Label::new(
-                                            RichText::new(slot)
-                                                .font(FontId::monospace(10.2))
-                                                .color(TEXT_SECONDARY),
-                                        )
-                                        .truncate(),
+                                    hui.allocate_ui_with_layout(
+                                        Vec2::new(112.0, 20.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |cui| {
+                                            cui.set_min_width(112.0);
+                                            cui.add(
+                                                egui::Label::new(
+                                                    RichText::new(slot).font(font_xs()).color(TEXT_SECONDARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
                                     );
-                                    hui.label(
-                                        RichText::new(name)
-                                            .font(FontId::monospace(10.2))
-                                            .color(TEXT_PRIMARY),
-                                    );
+                                    hui.label(RichText::new(name).font(font_xs()).color(TEXT_PRIMARY));
                                 });
                             }
                         });

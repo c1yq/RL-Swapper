@@ -39,25 +39,24 @@ impl RLSwapperGui {
         let mut trigger_batch = false;
 
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("ARENA SKYBOXES")
-                    .font(FontId::monospace(16.0))
-                    .color(TEXT_PRIMARY)
-                    .strong(),
-            );
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("NIGHT / SPACE / CUSTOM PANORAMA SKIES")
-                    .font(FontId::monospace(9.4))
-                    .color(TEXT_MUTED),
-            );
+            ui.label(RichText::new("Arena Skyboxes").font(font_xl()).color(TEXT_PRIMARY));
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                let can_edit = !self.is_busy && !self.rl_running && self.sky_custom_img.is_some();
-                if white_cta_button(rui, can_edit && sel_arena.is_some(), "Apply Arena", 118.0) {
+                let can_edit = !self.is_busy && !self.rl_running && self.cooked_dir_exists && self.sky_custom_img.is_some();
+                let apply_lbl = if self.is_busy { "Applying..." } else { "Apply Arena" };
+                let dis_tip = if self.rl_running {
+                    Some("Close Rocket League before applying skyboxes")
+                } else if !self.cooked_dir_exists {
+                    Some("Select your Rocket League folder first")
+                } else {
+                    None
+                };
+                if primary_cta_btn(rui, can_edit && sel_arena.is_some(), apply_lbl, 116.0, dis_tip) {
                     trigger_single = sel_arena.clone();
                 }
+                let batch_lbl = format!("Apply All ({})", self.sky_arenas.len());
                 if rui
-                    .add_enabled(can_edit && !self.sky_arenas.is_empty(), pill_button("Apply All Arenas", MINT))
+                    .add_enabled(can_edit && !self.sky_arenas.is_empty(), header_button(&batch_lbl, TEXT_PRIMARY))
+                    .on_hover_text("Apply this skybox to every Rocket League arena")
                     .clicked()
                 {
                     trigger_batch = true;
@@ -65,16 +64,20 @@ impl RLSwapperGui {
                 if let Some((ref title, ref pkg)) = sel_arena {
                     let any_swapped = self.is_pkg_swapped(pkg)
                         || sky_lighting_companion_pkg(pkg).is_some_and(|c| self.is_pkg_swapped(c));
-                    if any_swapped
-                        && rui
-                            .add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL))
-                            .clicked()
-                    {
-                        if self.is_pkg_swapped(pkg) {
-                            self.restore_target_pkg(pkg, title);
-                        } else if let Some(comp) = sky_lighting_companion_pkg(pkg) {
-                            if self.is_pkg_swapped(comp) {
-                                self.restore_target_pkg(comp, &format!("{} (Lighting)", title));
+                    if any_swapped {
+                        let can_r = !self.is_busy && !self.rl_running;
+                        let resp = rui.add_enabled(can_r, header_button("Reset Arena", CORAL));
+                        if !can_r && self.rl_running {
+                            resp.clone().on_disabled_hover_text("Close Rocket League first");
+                        }
+                        if resp.clicked() {
+                            if self.is_pkg_swapped(pkg) {
+                                self.restore_target_pkg(pkg, title);
+                            }
+                            if let Some(comp) = sky_lighting_companion_pkg(pkg) {
+                                if self.is_pkg_swapped(comp) {
+                                    self.restore_target_pkg(comp, &format!("{} (Lighting)", title));
+                                }
                             }
                         }
                     }
@@ -105,19 +108,31 @@ impl RLSwapperGui {
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|hui| {
-                for (i, &p) in SKY_PRESETS.iter().enumerate() {
-                    let sel = self.sky_preset_idx == i && self.sky_label == p;
-                    if segmented_btn(hui, sel, p) {
-                        self.sky_preset_idx = i;
-                        self.sky_custom_img = Some(generate_procedural_sky(p, 2048, 1024));
-                        self.sky_label = p.into();
-                        self.sky_mapping_mode = SkyMappingMode::Panorama360;
-                        self.sky_preview_dirty = true;
-                    }
+                hui.label(RichText::new("Preset").font(font_sm()).color(TEXT_MUTED));
+                let mut picked_preset: Option<usize> = None;
+                egui::ComboBox::from_id_salt("sky_preset_dd")
+                    .selected_text(RichText::new(&self.sky_label).color(TEXT_PRIMARY))
+                    .width(190.0)
+                    .show_ui(hui, |dui| {
+                        dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        for (i, &p) in SKY_PRESETS.iter().enumerate() {
+                            let sel = self.sky_preset_idx == i && self.sky_label == p;
+                            if dui.selectable_label(sel, p).clicked() {
+                                picked_preset = Some(i);
+                            }
+                        }
+                    });
+                if let Some(i) = picked_preset {
+                    let p = SKY_PRESETS[i];
+                    self.sky_preset_idx = i;
+                    self.sky_custom_img = Some(generate_procedural_sky(p, 2048, 1024));
+                    self.sky_label = p.into();
+                    self.sky_mapping_mode = SkyMappingMode::Panorama360;
+                    self.sky_preview_dirty = true;
                 }
-                if hui.add(pill_button("Choose Image...", TEXT_PRIMARY)).clicked() {
+                if hui.add(pill_button("Choose Image", TEXT_PRIMARY)).clicked() {
                     if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Sky Panorama", &["png", "jpg", "jpeg", "webp"])
+                        .add_filter("Sky Image", &["png", "jpg", "jpeg", "webp"])
                         .pick_file()
                     {
                         match image::open(&p) {
@@ -169,24 +184,35 @@ impl RLSwapperGui {
             ui.add_space(10.0);
 
             let mut pick_arena = None;
+            let mut clear_sky_search = false;
             let active_swaps = &self.state.active_swaps;
             let health_bak_set = &self.health_bak_set;
             let sel_idx = self.sky_selected_idx;
+            let has_arenas = !self.sky_arenas.is_empty();
 
             ui.columns(2, |cols| {
                 cols[0].vertical(|ui| {
                     well_frame().show(ui, |wui| {
                         wui.set_min_width(wui.available_width());
                         if let Some(ref tex) = self.sky_preview_tex {
-                            let w = wui.available_width().clamp(200.0, 440.0);
-                            wui.image((tex.id(), Vec2::new(w, w * 0.5)));
+                            let w = wui.available_width().clamp(180.0, 440.0);
+                            wui.image((tex.id(), Vec2::new(w, w * 0.48)));
                         }
                     });
                     ui.add_space(8.0);
                     well_frame().show(ui, |wui| {
                         wui.set_min_width(wui.available_width());
                         wui.horizontal(|hui| {
-                            hui.label(RichText::new("Brightness").font(FontId::monospace(10.4)).color(TEXT_SECONDARY));
+                            let br_resp = hui
+                                .add(egui::Label::new(RichText::new("Brightness").font(font_sm()).color(TEXT_SECONDARY)).sense(Sense::click()))
+                                .on_hover_text("Click to reset brightness to 1.00");
+                            if br_resp.hovered() {
+                                hui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if br_resp.clicked() {
+                                self.sky_brightness = 1.0;
+                                self.sky_preview_dirty = true;
+                            }
                             if hui
                                 .add(egui::Slider::new(&mut self.sky_brightness, 0.30..=2.00).fixed_decimals(2))
                                 .changed()
@@ -194,39 +220,31 @@ impl RLSwapperGui {
                                 self.sky_preview_dirty = true;
                             }
                         });
-                        wui.add_space(4.0);
+                        wui.add_space(6.0);
                         wui.horizontal_wrapped(|mh| {
-                            mh.label(RichText::new("Projection").font(FontId::monospace(10.2)).color(TEXT_SECONDARY));
-                            if segmented_btn(mh, self.sky_mapping_mode == SkyMappingMode::DomeCap, "Zero-Stretch Dome") {
+                            mh.label(RichText::new("Sky Fit").font(font_sm()).color(TEXT_SECONDARY));
+                            if segmented_btn(mh, self.sky_mapping_mode == SkyMappingMode::DomeCap, "Standard Image") {
                                 self.sky_mapping_mode = SkyMappingMode::DomeCap;
                             }
                             if segmented_btn(mh, self.sky_mapping_mode == SkyMappingMode::Panorama360, "360° Panorama") {
                                 self.sky_mapping_mode = SkyMappingMode::Panorama360;
                             }
                         });
-                        wui.add_space(4.0);
+                        wui.add_space(6.0);
                         minimal_switch(wui, &mut self.sky_hide_clouds, "Hide Arena Clouds & Haze");
                         wui.add_space(4.0);
-                        minimal_switch(wui, &mut self.sky_match_lighting, "Match Arena Lighting & Fog to Skybox");
+                        minimal_switch(wui, &mut self.sky_match_lighting, "Match Arena Lighting & Fog");
                         if self.sky_match_lighting {
                             if let Some(pal) = self.sky_palette_preview {
-                                wui.add_space(4.0);
+                                wui.add_space(6.0);
                                 wui.horizontal(|sh| {
-                                    let swatches = [
-                                        ("Ambient", pal.zenith_rgb),
-                                        ("Key", pal.key_rgb),
+                                    for (nm, rgb) in [
+                                        ("Sky", pal.zenith_rgb),
+                                        ("Sun", pal.key_rgb),
                                         ("Fog", pal.horizon_rgb),
-                                    ];
-                                    for (nm, rgb) in swatches {
-                                        let (rect, _) = sh.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
-                                        let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                                        sh.painter().rect(
-                                            rect,
-                                            Rounding::same(3.0),
-                                            fill,
-                                            Stroke::new(1.0_f32, BORDER_SUBTLE),
-                                        );
-                                        sh.label(RichText::new(nm).font(FontId::monospace(9.5)).color(TEXT_SECONDARY));
+                                    ] {
+                                        color_chip(sh, Color32::from_rgb(rgb[0], rgb[1], rgb[2]), 12.0);
+                                        sh.label(RichText::new(nm).font(font_xs()).color(TEXT_SECONDARY));
                                         sh.add_space(8.0);
                                     }
                                 });
@@ -237,11 +255,11 @@ impl RLSwapperGui {
 
                 cols[1].vertical(|ui| {
                     ui.horizontal(|hui| {
-                        hui.label(RichText::new("TARGET ARENAS").font(FontId::monospace(10.8)).color(TEXT_PRIMARY).strong());
+                        hui.label(RichText::new("Target Arenas").font(font_md()).color(TEXT_PRIMARY));
                         hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                             rui.label(
-                                RichText::new(format!("{} arenas", filtered_idxs.len()))
-                                    .font(FontId::monospace(9.8))
+                                RichText::new(format!("{}", filtered_idxs.len()))
+                                    .font(font_xs())
                                     .color(TEXT_MUTED),
                             );
                         });
@@ -249,24 +267,32 @@ impl RLSwapperGui {
                     ui.add_space(4.0);
                     search_line(ui, &mut self.sky_search, "Search arena name...");
                     ui.add_space(6.0);
-                    let list_h = (ui.available_height() - 18.0).clamp(160.0, 440.0);
+                    let list_h = (ui.available_height() - 16.0).max(140.0);
                     list_frame().show(ui, |lui| {
                         if filtered_idxs.is_empty() {
                             lui.set_min_size(Vec2::new(lui.available_width(), list_h));
-                            paint_empty_preview(lui, Vec2::new(lui.available_width(), list_h), "No Arenas Found", "Set CookedPCConsole dir");
+                            if paint_empty_with_action(
+                                lui,
+                                Vec2::new(lui.available_width(), list_h),
+                                if has_arenas { "No Matching Arenas" } else { "No Arenas Found" },
+                                if has_arenas { "Try a different search term" } else { "Select your Rocket League folder first" },
+                                if has_arenas { Some("Clear Search") } else { None },
+                            ) {
+                                clear_sky_search = true;
+                            }
                         } else {
                             egui::ScrollArea::vertical()
                                 .id_salt("sky_arenas_scroll")
                                 .max_height(list_h)
-                                .show_rows(lui, 28.0, filtered_idxs.len(), |sui, range| {
+                                .show_rows(lui, ROW_H_COMPACT + 2.0, filtered_idxs.len(), |sui, range| {
                                     for pos in range {
                                         let ri = filtered_idxs[pos];
                                         let (ref title, ref pkg) = self.sky_arenas[ri];
                                         let swapped = is_pkg_swapped_cached(pkg, active_swaps, health_bak_set)
                                             || sky_lighting_companion_pkg(pkg)
                                                 .is_some_and(|c| is_pkg_swapped_cached(c, active_swaps, health_bak_set));
-                                        let tag = if swapped { Some(("Sky", MINT)) } else { None };
-                                        if minimal_row(sui, sel_idx == pos, 26.0, None, 0.0, title, tag) {
+                                        let tag = if swapped { Some(("Custom", MINT)) } else { None };
+                                        if minimal_row(sui, sel_idx == pos, ROW_H_COMPACT, None, 0.0, title, tag) {
                                             pick_arena = Some(pos);
                                         }
                                     }
@@ -276,6 +302,9 @@ impl RLSwapperGui {
                 });
             });
 
+            if clear_sky_search {
+                self.sky_search.clear();
+            }
             if let Some(pos) = pick_arena {
                 self.sky_selected_idx = pos;
             }
@@ -285,7 +314,7 @@ impl RLSwapperGui {
             if let Some(img) = self.sky_custom_img.clone() {
                 self.is_busy = true;
                 self.status_is_error = false;
-                self.status_text = format!("Injecting '{}' into {}...", self.sky_label, title);
+                self.status_text = format!("Applying '{}' to {}...", self.sky_label, title);
                 let cdir = PathBuf::from(&self.cooked_dir);
                 let lbl = self.sky_label.clone();
                 let bright = self.sky_brightness;

@@ -1,4 +1,4 @@
-//! Epic Games Launcher v2 (`com.epicgames.eglv2`) Account Switcher tab.
+//! Epic Games Launcher (`com.epicgames.eglv2`) Account Switcher tab.
 
 use crate::*;
 
@@ -54,27 +54,28 @@ impl RLSwapperGui {
         // Header bar
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("EPIC ACCOUNTS")
-                    .font(FontId::monospace(16.0))
+                RichText::new("Epic Accounts")
+                    .font(font_xl())
                     .color(TEXT_PRIMARY)
                     .strong(),
             );
             ui.add_space(6.0);
+            let n = self.epic_profiles.len();
             ui.label(
-                RichText::new(format!("{} SAVED · EGLv2", self.epic_profiles.len()))
-                    .font(FontId::monospace(9.4))
+                RichText::new(format!("{} saved", n))
+                    .font(font_sm())
                     .color(TEXT_MUTED),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if rui
-                    .add_enabled(!self.is_busy, pill_button("Refresh", TEXT_SECONDARY))
+                    .add_enabled(!self.is_busy, header_button("Refresh", TEXT_SECONDARY))
                     .clicked()
                 {
                     self.refresh_epic_accounts();
                     self.status_is_error = false;
                     self.status_text = "Refreshed Epic Games Launcher accounts".into();
                 }
-                if rui.add(pill_button("Folder", TEXT_SECONDARY)).clicked() {
+                if rui.add(header_button("Open Folder", TEXT_SECONDARY)).clicked() {
                     let dir = accounts_root_dir();
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::process::Command::new("explorer").arg(&dir).spawn();
@@ -83,106 +84,168 @@ impl RLSwapperGui {
         });
         ui.add_space(10.0);
 
+        let active_already_saved = self.epic_active_account.as_ref().is_some_and(|a| {
+            self.epic_profiles.iter().any(|prof| {
+                (!a.email.is_empty()
+                    && !prof.email.is_empty()
+                    && a.email.eq_ignore_ascii_case(&prof.email))
+                    || (!a.display_name.is_empty()
+                        && a.display_name.eq_ignore_ascii_case(&prof.display_name))
+            })
+        });
+
         // Currently signed-in account card
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (dot_col, status_tag) = if self.epic_active_account.is_some() {
-                    (MINT, "SIGNED IN")
+                    (MINT, "Signed In")
                 } else if self.epic_eglv2_detected {
-                    (LEMON, "SIGNED OUT")
+                    (LEMON, "Signed Out")
                 } else {
-                    (CORAL, "NOT DETECTED")
+                    (CORAL, "Launcher Not Found")
                 };
-                paint_dot(ui, dot_col, 3.5);
+                paint_dot(ui, dot_col, 3.0);
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(status_tag)
-                        .font(FontId::monospace(9.5))
+                        .font(font_xs())
                         .color(dot_col)
                         .strong(),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("ACTIVE EPIC GAMES LAUNCHER SESSION")
-                        .font(FontId::monospace(9.5))
-                        .color(TEXT_MUTED),
                 );
             });
             ui.add_space(6.0);
 
             ui.horizontal(|ui| {
-                ui.vertical(|vui| {
-                    if let Some(ref active) = self.epic_active_account {
-                        let name = if active.display_name.is_empty() {
-                            active.email.as_str()
-                        } else {
-                            active.display_name.as_str()
-                        };
-                        vui.label(
-                            RichText::new(name)
-                                .font(FontId::monospace(15.0))
-                                .color(TEXT_PRIMARY)
-                                .strong(),
-                        );
-                        if !active.email.is_empty() && active.email != name {
-                            vui.label(
-                                RichText::new(&active.email)
-                                    .font(FontId::monospace(10.5))
-                                    .color(TEXT_SECONDARY),
+                let left_w = (ui.available_width() - 255.0).max(140.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 40.0),
+                    Layout::top_down(Align::LEFT),
+                    |vui| {
+                        vui.spacing_mut().item_spacing.y = 2.0;
+                        if let Some(ref active) = self.epic_active_account {
+                            let name = if active.display_name.is_empty() {
+                                active.email.as_str()
+                            } else {
+                                active.display_name.as_str()
+                            };
+                            vui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .font(font_xl())
+                                        .color(TEXT_PRIMARY)
+                                        .strong(),
+                                )
+                                .truncate(),
                             );
+                            if !active.email.is_empty() && active.email != name {
+                                vui.add(
+                                    egui::Label::new(
+                                        RichText::new(&active.email)
+                                            .font(font_sm())
+                                            .color(TEXT_SECONDARY),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&active.email);
+                            }
+                        } else if self.epic_eglv2_detected {
+                            vui.add(
+                                egui::Label::new(
+                                    RichText::new("No active Epic account")
+                                        .font(font_lg())
+                                        .color(TEXT_SECONDARY),
+                                )
+                                .truncate(),
+                            );
+                            vui.add(
+                                egui::Label::new(
+                                    RichText::new("Sign into Epic Games Launcher, then save it here.")
+                                        .font(font_xs())
+                                        .color(TEXT_MUTED),
+                                )
+                                .truncate(),
+                            );
+                        } else {
+                            vui.add(
+                                egui::Label::new(
+                                    RichText::new("Epic Games Launcher not found")
+                                        .font(font_lg())
+                                        .color(CORAL),
+                                )
+                                .truncate(),
+                            );
+                            let path_str = epic_launcher_exe_path().display().to_string();
+                            vui.add(
+                                egui::Label::new(
+                                    RichText::new(&path_str).font(font_xs()).color(TEXT_MUTED),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(path_str);
                         }
-                    } else if self.epic_eglv2_detected {
-                        vui.label(
-                            RichText::new("No active Epic account detected")
-                                .font(FontId::monospace(13.0))
-                                .color(TEXT_SECONDARY),
-                        );
-                        vui.label(
-                            RichText::new("Sign into the new Epic Games Launcher, then click Save Current.")
-                                .font(FontId::monospace(10.0))
-                                .color(TEXT_MUTED),
-                        );
-                    } else {
-                        vui.label(
-                            RichText::new("New Epic Games Launcher (EGLv2) not found")
-                                .font(FontId::monospace(13.0))
-                                .color(CORAL),
-                        );
-                        vui.label(
-                            RichText::new(format!("Expected: {}", epic_launcher_exe_path().display()))
-                                .font(FontId::monospace(9.6))
-                                .color(TEXT_MUTED),
-                        );
-                    }
-                });
+                    },
+                );
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                     let can_save = !self.is_busy && self.epic_active_account.is_some();
-                    if white_cta_button(rui, can_save, "Save Current", 118.0) {
-                        self.spawn_epic_account_op(
-                            "Saving active Epic Games Launcher account...",
-                            || {
-                                save_current_account()
-                                    .map(|saved| format!("Saved Epic account '{}'", saved.display_name))
-                            },
-                        );
-                    }
-                    rui.add_space(6.0);
-                    if rui
-                        .add_enabled(
-                            !self.is_busy && self.epic_eglv2_detected,
-                            pill_button("+ Add New Account", MINT),
-                        )
-                        .on_hover_text(
-                            "Closes Epic, clears the active session, and reopens Epic at the login screen",
-                        )
-                        .clicked()
-                    {
-                        self.spawn_epic_account_op(
-                            "Signing out of Epic Games Launcher...",
-                            sign_out_and_add_new,
-                        );
+                    let can_add = !self.is_busy && self.epic_eglv2_detected;
+                    let save_tip = if self.is_busy {
+                        Some("Waiting for the current task to finish")
+                    } else {
+                        Some("Sign into Epic Games Launcher first")
+                    };
+                    let add_tip = "Closes Epic, clears the current session, and opens the login screen";
+
+                    if active_already_saved {
+                        if primary_cta_btn(
+                            rui,
+                            can_add,
+                            "Add Account",
+                            112.0,
+                            Some("Epic Games Launcher was not detected"),
+                        ) {
+                            self.spawn_epic_account_op(
+                                "Signing out of Epic Games Launcher...",
+                                sign_out_and_add_new,
+                            );
+                        }
+                        if rui
+                            .add_enabled(can_save, header_button("Update Saved", TEXT_SECONDARY))
+                            .on_hover_text("Refresh the saved login token for this account")
+                            .clicked()
+                        {
+                            self.spawn_epic_account_op(
+                                "Updating active Epic Games Launcher account...",
+                                || {
+                                    save_current_account().map(|saved| {
+                                        format!("Updated Epic account '{}'", saved.display_name)
+                                    })
+                                },
+                            );
+                        }
+                    } else {
+                        if primary_cta_btn(rui, can_save, "Save Current", 118.0, save_tip) {
+                            self.spawn_epic_account_op(
+                                "Saving active Epic Games Launcher account...",
+                                || {
+                                    save_current_account().map(|saved| {
+                                        format!("Saved Epic account '{}'", saved.display_name)
+                                    })
+                                },
+                            );
+                        }
+                        if rui
+                            .add_enabled(can_add, header_button("Add Account", TEXT_PRIMARY))
+                            .on_hover_text(add_tip)
+                            .on_disabled_hover_text("Epic Games Launcher was not detected")
+                            .clicked()
+                        {
+                            self.spawn_epic_account_op(
+                                "Signing out of Epic Games Launcher...",
+                                sign_out_and_add_new,
+                            );
+                        }
                     }
                 });
             });
@@ -195,17 +258,20 @@ impl RLSwapperGui {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("SAVED ACCOUNTS")
-                        .font(FontId::monospace(10.5))
-                        .color(TEXT_SECONDARY)
+                    RichText::new("Saved Accounts")
+                        .font(font_md())
+                        .color(TEXT_PRIMARY)
                         .strong(),
                 );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Double-click or click Switch to restart Epic into that account")
-                        .font(FontId::monospace(9.4))
-                        .color(TEXT_MUTED),
-                );
+                if !self.epic_profiles.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                        rui.label(
+                            RichText::new("Double-click a row or click Switch")
+                                .font(font_xs())
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                }
             });
             ui.add_space(6.0);
 
@@ -214,29 +280,30 @@ impl RLSwapperGui {
             let mut switch_target: Option<EpicAccountProfile> = None;
             let mut delete_target: Option<EpicAccountProfile> = None;
 
-            let list_h = (ui.available_height() - 48.0).clamp(160.0, 460.0);
+            let list_h = (ui.available_height() - 46.0).max(160.0);
             list_frame().show(ui, |lui| {
                 if profiles.is_empty() {
                     lui.allocate_ui_with_layout(
                         Vec2::new(lui.available_width(), list_h.min(180.0)),
-                        Layout::centered_and_justified(egui::Direction::TopDown),
+                        Layout::top_down(Align::Center),
                         |cui| {
-                            cui.vertical_centered(|vui| {
-                                vui.label(
-                                    RichText::new("No saved Epic accounts yet.")
-                                        .font(FontId::monospace(12.0))
-                                        .color(TEXT_SECONDARY),
-                                );
-                                vui.add_space(4.0);
-                                vui.label(
+                            cui.add_space(46.0);
+                            cui.label(
+                                RichText::new("No Saved Accounts")
+                                    .font(font_md())
+                                    .color(TEXT_SECONDARY),
+                            );
+                            cui.add_space(4.0);
+                            cui.add(
+                                egui::Label::new(
                                     RichText::new(
-                                        "1. Click Save Current to capture your signed-in account.\n\
-                                         2. Click + Add New Account to sign into another Epic account, then Save Current again.",
+                                        "Click Save Current to store your active account, then use Add Account to sign into another.",
                                     )
-                                    .font(FontId::monospace(10.0))
+                                    .font(font_xs())
                                     .color(TEXT_MUTED),
-                                );
-                            });
+                                )
+                                .wrap(),
+                            );
                         },
                     );
                 } else {
@@ -245,8 +312,8 @@ impl RLSwapperGui {
                         .max_height(list_h)
                         .auto_shrink([false, false])
                         .show(lui, |sui| {
-                            sui.spacing_mut().item_spacing.y = 6.0;
-                            for prof in &profiles {
+                            sui.spacing_mut().item_spacing.y = 4.0;
+                            for (idx, prof) in profiles.iter().enumerate() {
                                 let is_active = active.as_ref().is_some_and(|a| {
                                     (!a.email.is_empty()
                                         && !prof.email.is_empty()
@@ -256,21 +323,18 @@ impl RLSwapperGui {
                                                 .eq_ignore_ascii_case(&prof.display_name))
                                 });
                                 let stroke_col = if is_active { MINT } else { BORDER_SUBTLE };
-                                let fill_col = if is_active {
-                                    Color32::from_rgb(10, 20, 16)
-                                } else {
-                                    BG_SURFACE
-                                };
+                                let fill_col = if is_active { BG_SELECTED } else { BG_CARD };
 
-                                egui::Frame::none()
+                                let row_resp = egui::Frame::none()
                                     .fill(fill_col)
-                                    .stroke(Stroke::new(1.0_f32, stroke_col))
-                                    .rounding(Rounding::same(3.0))
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::ZERO)
                                     .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                                     .show(sui, |rui| {
                                         rui.set_min_width(rui.available_width());
                                         rui.horizontal(|hui| {
-                                            // Initial badge + info (double-click to switch without stealing clicks from action buttons)
+                                            // Keep badge_resp and bounded info_resp strictly separate from right-aligned
+                                            // action buttons so Switch / Relaunch / Delete / Confirm never lose input.
                                             let initial = prof
                                                 .display_name
                                                 .chars()
@@ -287,66 +351,78 @@ impl RLSwapperGui {
                                             }
                                             hui.painter().rect_filled(
                                                 badge_rect,
-                                                Rounding::same(3.0),
+                                                Rounding::ZERO,
                                                 if is_active {
-                                                    Color32::from_rgb(18, 42, 32)
+                                                    with_alpha(MINT, 24)
                                                 } else {
-                                                    BG_SURFACE
+                                                    BG_WELL
                                                 },
                                             );
                                             hui.painter().rect_stroke(
                                                 badge_rect,
-                                                Rounding::same(3.0),
+                                                Rounding::ZERO,
                                                 Stroke::new(1.0_f32, stroke_col),
                                             );
                                             hui.painter().text(
                                                 badge_rect.center(),
                                                 egui::Align2::CENTER_CENTER,
                                                 initial,
-                                                FontId::monospace(13.0),
+                                                font_lg(),
                                                 if is_active { MINT } else { TEXT_PRIMARY },
                                             );
 
                                             hui.add_space(6.0);
+                                            let confirming = self.epic_confirm_delete.as_ref()
+                                                == Some(&prof.folder_path);
+                                            let act_reserve = if confirming { 205.0 } else { 175.0 };
+                                            let info_w = (hui.available_width() - act_reserve).max(90.0);
                                             let info_resp = hui
-                                                .vertical(|vui| {
-                                                    vui.horizontal(|top| {
-                                                        top.label(
-                                                            RichText::new(&prof.display_name)
-                                                                .font(FontId::monospace(13.0))
-                                                                .color(TEXT_PRIMARY)
-                                                                .strong(),
-                                                        );
-                                                        if is_active {
-                                                            top.add_space(4.0);
-                                                            top.label(
-                                                                RichText::new("[ACTIVE]")
-                                                                    .font(FontId::monospace(9.5))
-                                                                    .color(MINT)
-                                                                    .strong(),
+                                                .allocate_ui_with_layout(
+                                                    Vec2::new(info_w, 34.0),
+                                                    Layout::top_down(Align::LEFT),
+                                                    |vui| {
+                                                        vui.spacing_mut().item_spacing.y = 2.0;
+                                                        vui.horizontal(|top| {
+                                                            top.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(&prof.display_name)
+                                                                        .font(font_md())
+                                                                        .color(TEXT_PRIMARY)
+                                                                        .strong(),
+                                                                )
+                                                                .truncate()
+                                                                .selectable(false),
                                                             );
-                                                        }
-                                                    });
-                                                    let meta_line = if !prof.email.is_empty()
-                                                        && !prof.saved_at_label.is_empty()
-                                                    {
-                                                        format!(
-                                                            "{}  ·  Saved {}",
-                                                            prof.email, prof.saved_at_label
+                                                            if is_active {
+                                                                status_badge(top, "Active", MINT, true);
+                                                            }
+                                                        });
+                                                        let meta_line = if !prof.email.is_empty()
+                                                            && !prof.saved_at_label.is_empty()
+                                                        {
+                                                            format!(
+                                                                "{} · Saved {}",
+                                                                prof.email, prof.saved_at_label
+                                                            )
+                                                        } else if !prof.email.is_empty() {
+                                                            prof.email.clone()
+                                                        } else if !prof.saved_at_label.is_empty() {
+                                                            format!("Saved {}", prof.saved_at_label)
+                                                        } else {
+                                                            prof.folder_name.clone()
+                                                        };
+                                                        vui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&meta_line)
+                                                                    .font(font_xs())
+                                                                    .color(TEXT_MUTED),
+                                                            )
+                                                            .truncate()
+                                                            .selectable(false),
                                                         )
-                                                    } else if !prof.email.is_empty() {
-                                                        prof.email.clone()
-                                                    } else if !prof.saved_at_label.is_empty() {
-                                                        format!("Saved {}", prof.saved_at_label)
-                                                    } else {
-                                                        prof.folder_name.clone()
-                                                    };
-                                                    vui.label(
-                                                        RichText::new(meta_line)
-                                                            .font(FontId::monospace(9.8))
-                                                            .color(TEXT_MUTED),
-                                                    );
-                                                })
+                                                        .on_hover_text(meta_line);
+                                                    },
+                                                )
                                                 .response;
                                             if !self.is_busy
                                                 && info_resp
@@ -359,15 +435,11 @@ impl RLSwapperGui {
                                             hui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |act| {
-                                                    let confirming = self
-                                                        .epic_confirm_delete
-                                                        .as_ref()
-                                                        == Some(&prof.folder_path);
                                                     if confirming {
                                                         if act
                                                             .add_enabled(
                                                                 !self.is_busy,
-                                                                pill_button("Confirm Delete", CORAL),
+                                                                danger_button("Confirm Delete", CTRL_H),
                                                             )
                                                             .clicked()
                                                         {
@@ -375,10 +447,7 @@ impl RLSwapperGui {
                                                             self.epic_confirm_delete = None;
                                                         }
                                                         if act
-                                                            .add(pill_button(
-                                                                "Cancel",
-                                                                TEXT_SECONDARY,
-                                                            ))
+                                                            .add(pill_button("Cancel", TEXT_SECONDARY))
                                                             .clicked()
                                                         {
                                                             self.epic_confirm_delete = None;
@@ -387,7 +456,7 @@ impl RLSwapperGui {
                                                         if act
                                                             .add_enabled(
                                                                 !self.is_busy,
-                                                                pill_button("Delete", CORAL),
+                                                                danger_button("Delete", CTRL_H),
                                                             )
                                                             .clicked()
                                                         {
@@ -418,7 +487,26 @@ impl RLSwapperGui {
                                                 },
                                             );
                                         });
-                                    });
+                                    })
+                                    .response;
+
+                                if is_active {
+                                    let bar = egui::Rect::from_min_size(
+                                        row_resp.rect.min,
+                                        Vec2::new(2.0, row_resp.rect.height()),
+                                    );
+                                    sui.painter().rect_filled(bar, Rounding::ZERO, MINT);
+                                }
+                                if idx + 1 < profiles.len() {
+                                    let y = row_resp.rect.bottom();
+                                    sui.painter().line_segment(
+                                        [
+                                            egui::pos2(row_resp.rect.left(), y),
+                                            egui::pos2(row_resp.rect.right(), y),
+                                        ],
+                                        Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                    );
+                                }
                             }
                         });
                 }
@@ -434,12 +522,9 @@ impl RLSwapperGui {
 
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!(
-                    "Profiles stored DPAPI-encrypted (CurrentUser) in {}",
-                    accounts_root_dir().display()
-                ))
-                .font(FontId::monospace(9.0))
-                .color(TEXT_MUTED),
+                RichText::new("Saved accounts are encrypted locally for your Windows user.")
+                    .font(font_xs())
+                    .color(TEXT_MUTED),
             );
         });
     }

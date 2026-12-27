@@ -43,7 +43,6 @@ impl RLSwapperGui {
         }
         let paint_opts = self.active_multitone_paint_options(color_profile.as_ref());
         let paint_spec = paint_opts.primary.clone();
-        let total_slot_cnt = self.items_by_slot.get(slot).map(|v| v.len()).unwrap_or(0);
 
         // Clean Header Bar
         ui.horizontal(|ui| {
@@ -75,69 +74,21 @@ impl RLSwapperGui {
                 .as_ref()
                 .and_then(|h| self.state.active_swaps.get(&h.asset_package.to_lowercase()));
             let target_swapped = have_item.as_ref().map_or(false, |h| self.is_pkg_swapped(&h.asset_package));
-            let reserve = 350.0
-                + if is_body_slot { 112.0 } else { 0.0 }
-                + if target_swapped { 80.0 } else { 0.0 }
-                + if paint_opts.secondary.is_some() { 55.0 } else { 0.0 };
-            let headline_w = (ui.available_width() - reserve).max(120.0);
-            ui.allocate_ui_with_layout(Vec2::new(headline_w, 36.0), Layout::top_down(Align::LEFT), |hui| {
-                hui.spacing_mut().item_spacing.y = 1.0;
+            let reserve = 255.0
+                + if is_body_slot { 136.0 } else { 0.0 }
+                + if target_swapped { 84.0 } else { 0.0 };
+            let headline_w = (ui.available_width() - reserve).max(130.0);
+            ui.allocate_ui_with_layout(Vec2::new(headline_w, 36.0), Layout::left_to_right(Align::Center), |hui| {
                 let h_txt = if donor_nm == target_nm {
                     donor_nm.to_string()
                 } else {
                     format!("{} -> {}", donor_nm, target_nm)
                 };
-                hui.add(egui::Label::new(RichText::new(h_txt).font(FontId::monospace(15.5)).color(TEXT_PRIMARY).strong()).truncate());
-                hui.label(
-                    RichText::new(format!("{} // {} ITEMS", slot.to_uppercase(), total_slot_cnt))
-                        .font(FontId::monospace(9.8))
-                        .color(TEXT_MUTED),
-                );
-            });
-            ui.add_space(18.0);
-            ui.vertical(|pui| {
-                pui.set_max_width(175.0);
-                pui.spacing_mut().item_spacing.y = 1.0;
-                pui.label(RichText::new("Color").font(FontId::monospace(9.2)).color(TEXT_MUTED));
-                pui.horizontal(|hui| {
-                    hui.spacing_mut().item_spacing.x = 5.0;
-                    if self.strip_owned_paint {
-                        paint_dot(hui, MINT, 4.0);
-                        hui.label(RichText::new("Unpainted").font(FontId::monospace(11.4)).color(MINT).strong());
-                    } else if let Some(ref ps) = paint_opts.primary {
-                        let [pr, pg, pb] = ps.rgb8();
-                        paint_dot(hui, Color32::from_rgb(pr, pg, pb), 4.0);
-                        if let Some(ref sec) = paint_opts.secondary {
-                            let [sr, sg, sb] = sec.color.rgb8();
-                            paint_dot(hui, Color32::from_rgb(sr, sg, sb), 4.0);
-                            hui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("{} + {}", ps.name, sec.color.name))
-                                        .font(FontId::monospace(11.0))
-                                        .color(TEXT_PRIMARY)
-                                        .strong(),
-                                )
-                                .truncate(),
-                            );
-                        } else {
-                            hui.add(egui::Label::new(RichText::new(&ps.name).font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong()).truncate());
-                        }
-                    } else if let Some(ref sec) = paint_opts.secondary {
-                        let [sr, sg, sb] = sec.color.rgb8();
-                        paint_dot(hui, Color32::from_rgb(sr, sg, sb), 4.0);
-                        hui.add(
-                            egui::Label::new(
-                                RichText::new(format!("{}: {}", sec.label, sec.color.name))
-                                    .font(FontId::monospace(11.0))
-                                    .color(TEXT_PRIMARY)
-                                    .strong(),
-                            )
-                            .truncate(),
-                        );
-                    } else {
-                        hui.label(RichText::new("Default").font(FontId::monospace(11.4)).color(TEXT_SECONDARY));
-                    }
-                });
+                hui.add(
+                    egui::Label::new(RichText::new(&h_txt).font(font_xl()).color(TEXT_PRIMARY))
+                        .truncate(),
+                )
+                .on_hover_text(h_txt);
             });
             ui.add_space(12.0);
             if is_body_slot {
@@ -162,7 +113,7 @@ impl RLSwapperGui {
                                 format!("{} · Shifted", hh.label()),
                                 LEMON,
                                 format!(
-                                    "Same {} family, but shifted longitudinally (Want {:+.1} vs Own {:+.1}) — slight front/back visual offset in-game",
+                                    "Same {} family with slight front/back offset (Want {:+.1} vs Own {:+.1})",
                                     hh.label(),
                                     wx,
                                     hx
@@ -191,18 +142,28 @@ impl RLSwapperGui {
                     ui.add_space(12.0);
                 }
             }
-            let status_val = if let Some(rec) = target_rec {
+            let status_inline = if let Some(rec) = target_rec {
                 match &rec.paint_name {
-                    Some(pn) => format!("Swapped · {} ({})", rec.donor_desc, pn),
-                    None => format!("Swapped · {}", rec.donor_desc),
+                    Some(pn) => format!("Swapped ({})", pn),
+                    None => format!("-> {}", rec.donor_desc),
                 }
             } else if target_swapped {
                 "Swapped".into()
             } else {
                 "Original".into()
             };
-            meta_col(ui, "Status", if target_swapped { "Swapped" } else { "Original" }, if target_swapped { MINT } else { TEXT_SECONDARY })
-                .on_hover_text(status_val);
+            let status_tip = if let Some(rec) = target_rec {
+                match &rec.paint_name {
+                    Some(pn) => format!("Swapped to {} ({})", rec.donor_desc, pn),
+                    None => format!("Swapped to {}", rec.donor_desc),
+                }
+            } else {
+                status_inline.clone()
+            };
+            ui.allocate_ui_with_layout(Vec2::new(124.0, 36.0), Layout::top_down(Align::LEFT), |sui| {
+                meta_col(sui, "Status", &status_inline, if target_swapped { MINT } else { TEXT_SECONDARY })
+                    .on_hover_text(status_tip);
+            });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 let mut launch_pair: Option<(CatalogItem, CatalogItem)> = None;
@@ -218,24 +179,36 @@ impl RLSwapperGui {
                     && have_item.is_some()
                     && (!same_pkg || paint_opts.is_active() || self.strip_owned_paint);
                 let cta_lbl = if self.is_busy {
-                    "Working..."
+                    "Applying..."
                 } else if same_pkg && self.strip_owned_paint {
                     "Remove Paint"
                 } else if same_pkg && paint_opts.is_active() {
                     "Apply Color"
-                } else if same_pkg {
-                    "Same Item"
                 } else {
                     "Swap"
                 };
-                if white_cta_button(rui, can_swap, cta_lbl, 112.0) {
+                let disabled_tip = if self.rl_running {
+                    Some("Close Rocket League before applying swaps")
+                } else if !self.cooked_dir_exists {
+                    Some("Select your Rocket League folder first")
+                } else if same_pkg && !paint_opts.is_active() && !self.strip_owned_paint {
+                    Some("Pick a different item to swap, or select a Color to recolor this item")
+                } else {
+                    None
+                };
+                if primary_cta_btn(rui, can_swap, cta_lbl, 112.0, disabled_tip) {
                     if let (Some(w), Some(h)) = (want_item.clone(), have_item.clone()) {
                         launch_pair = Some((w, h));
                     }
                 }
                 if target_swapped {
                     if let Some(h) = have_item.clone() {
-                        if rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Restore", CORAL)).clicked() {
+                        let can_r = !self.is_busy && !self.rl_running;
+                        let resp = rui.add_enabled(can_r, header_button("Restore", CORAL));
+                        if !can_r && self.rl_running {
+                            resp.clone().on_disabled_hover_text("Close Rocket League first");
+                        }
+                        if resp.clicked() {
                             self.restore_target_pkg(&h.asset_package, &h.product);
                         }
                     }
@@ -307,163 +280,232 @@ impl RLSwapperGui {
         });
         ui.add_space(12.0);
 
-        // Main Card with Simple Filter Row + Dual Pickers
+        // Main Card with Responsive Filter Row + Dual Pickers (zero horizontal collision at 1024px/860px)
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            let mut filters_changed = false;
+            let mut toggle_fav: Option<(String, String)> = None;
+            let mut req_refresh_icons = false;
+            let has_active_filters = !self.want_search.is_empty()
+                || !self.have_search.is_empty()
+                || self.body_hitbox_filter.is_some()
+                || self.cosmetic_swapped_only;
+            let compact_bar = ui.available_width() < 940.0;
 
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Category").font(FontId::monospace(10.7)).color(TEXT_MUTED));
-                let cur_slot_idx = self.active_slot_idx;
+            let render_primary_filters = |ui: &mut egui::Ui, this: &mut Self, filters_changed: &mut bool| {
+                ui.label(RichText::new("Category").font(font_sm()).color(TEXT_MUTED));
+                let cur_slot_idx = this.active_slot_idx;
                 let mut next_slot_idx = None;
                 egui::ComboBox::from_id_salt("cosmetic_slot_dd")
                     .selected_text(RichText::new(slot).color(TEXT_PRIMARY))
-                    .width(142.0)
+                    .width(136.0)
                     .show_ui(ui, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for (idx, &s) in ORDERED_SLOTS.iter().enumerate() {
-                            let cnt = self.items_by_slot.get(s).map(|v| v.len()).unwrap_or(0);
-                            if ui.selectable_label(cur_slot_idx == idx, format!("{}  ({})", s, cnt)).clicked() {
+                            let cnt = this.items_by_slot.get(s).map(|v| v.len()).unwrap_or(0);
+                            if ui.selectable_label(cur_slot_idx == idx, format!("{} ({})", s, cnt)).clicked() {
                                 next_slot_idx = Some(idx);
                             }
                         }
                     });
                 if let Some(ns) = next_slot_idx {
-                    self.switch_cosmetic_slot(ns);
+                    this.switch_cosmetic_slot(ns);
                 }
 
-                if ui.add(pill_button("Packages", TEXT_SECONDARY))
-                    .on_hover_text("Inspect unlisted cosmetics and missing catalog files for this game folder")
-                    .clicked()
-                {
-                    self.catalog_report.open = true;
-                }
-                let mut filters_changed = false;
-                if self.current_slot() == "Body" {
+                if this.current_slot() == "Body" {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Hitbox").font(FontId::monospace(10.7)).color(TEXT_MUTED));
-                    let hb_lbl = self.body_hitbox_filter.map(|h| h.label()).unwrap_or("All");
+                    ui.label(RichText::new("Hitbox").font(font_sm()).color(TEXT_MUTED));
+                    let hb_lbl = this.body_hitbox_filter.map(|h| h.label()).unwrap_or("All");
                     egui::ComboBox::from_id_salt("cosmetic_hb_dd")
                         .selected_text(RichText::new(hb_lbl).color(TEXT_PRIMARY))
-                        .width(104.0)
+                        .width(96.0)
                         .show_ui(ui, |ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            if ui.selectable_label(self.body_hitbox_filter.is_none(), "All Hitboxes").clicked() {
-                                self.body_hitbox_filter = None;
-                                filters_changed = true;
+                            if ui.selectable_label(this.body_hitbox_filter.is_none(), "All Hitboxes").clicked() {
+                                this.body_hitbox_filter = None;
+                                *filters_changed = true;
                             }
                             for hb in CarHitbox::ALL {
-                                if ui.selectable_label(self.body_hitbox_filter == Some(hb), hb.label()).clicked() {
-                                    self.body_hitbox_filter = Some(hb);
-                                    filters_changed = true;
+                                if ui.selectable_label(this.body_hitbox_filter == Some(hb), hb.label()).clicked() {
+                                    this.body_hitbox_filter = Some(hb);
+                                    *filters_changed = true;
                                 }
                             }
                         });
                 }
 
                 ui.add_space(4.0);
-                ui.label(RichText::new("Color").font(FontId::monospace(10.7)).color(TEXT_MUTED));
-                let paint_lbl = if self.strip_owned_paint {
+                ui.label(RichText::new("Color").font(font_sm()).color(TEXT_MUTED));
+                let paint_lbl = if this.strip_owned_paint {
                     "Remove Paint".into()
-                } else if self.use_custom_hex {
-                    let [r, g, b] = self.custom_hex_color;
+                } else if this.use_custom_hex {
+                    let [r, g, b] = this.custom_hex_color;
                     format!("Custom #{:02X}{:02X}{:02X}", r, g, b)
                 } else {
-                    self.selected_paint_idx
-                        .and_then(|i| self.paints.get(i))
+                    this.selected_paint_idx
+                        .and_then(|i| this.paints.get(i))
                         .map(|p| p.name.clone())
                         .unwrap_or_else(|| "Default".into())
                 };
                 egui::ComboBox::from_id_salt("cosmetic_paint_dd")
                     .selected_text(RichText::new(paint_lbl).color(TEXT_PRIMARY))
-                    .width(156.0)
+                    .width(148.0)
                     .show_ui(ui, |ui| {
-                        let def_sel = self.selected_paint_idx.is_none() && !self.use_custom_hex && !self.strip_owned_paint;
+                        let def_sel = this.selected_paint_idx.is_none() && !this.use_custom_hex && !this.strip_owned_paint;
                         if paint_swatch_row(ui, def_sel, "Default", None) {
-                            self.selected_paint_idx = None;
-                            self.use_custom_hex = false;
-                            self.strip_owned_paint = false;
+                            this.selected_paint_idx = None;
+                            this.use_custom_hex = false;
+                            this.strip_owned_paint = false;
                         }
-                        if paint_swatch_row(ui, self.strip_owned_paint, "Remove Paint (Unpainted)", Some([52, 211, 153])) {
-                            self.selected_paint_idx = None;
-                            self.use_custom_hex = false;
-                            self.strip_owned_paint = true;
-                            self.second_paint_enabled = false;
-                            self.paint_glow_scale = 1.0;
+                        if paint_swatch_row(ui, this.strip_owned_paint, "Remove Paint (Unpainted)", Some([52, 211, 153])) {
+                            this.selected_paint_idx = None;
+                            this.use_custom_hex = false;
+                            this.strip_owned_paint = true;
+                            this.second_paint_enabled = false;
+                            this.paint_glow_scale = 1.0;
                         }
-                        for (idx, p) in self.paints.iter().enumerate() {
-                            let is_sel = !self.use_custom_hex && !self.strip_owned_paint && self.selected_paint_idx == Some(idx);
+                        for (idx, p) in this.paints.iter().enumerate() {
+                            let is_sel = !this.use_custom_hex && !this.strip_owned_paint && this.selected_paint_idx == Some(idx);
                             if paint_swatch_row(ui, is_sel, &p.name, Some(p.rgb8())) {
-                                self.selected_paint_idx = Some(idx);
-                                self.use_custom_hex = false;
-                                self.strip_owned_paint = false;
+                                this.selected_paint_idx = Some(idx);
+                                this.use_custom_hex = false;
+                                this.strip_owned_paint = false;
                             }
                         }
-                        if paint_swatch_row(ui, self.use_custom_hex, "Custom Color...", Some(self.custom_hex_color)) {
-                            self.use_custom_hex = true;
-                            self.strip_owned_paint = false;
+                        if paint_swatch_row(ui, this.use_custom_hex, "Custom Color...", Some(this.custom_hex_color)) {
+                            this.use_custom_hex = true;
+                            this.strip_owned_paint = false;
                         }
                     });
-                if self.use_custom_hex {
-                    ui.color_edit_button_srgb(&mut self.custom_hex_color);
+                if this.use_custom_hex {
+                    ui.color_edit_button_srgb(&mut this.custom_hex_color);
                 }
+            };
 
-                let mut toggle_fav: Option<(String, String)> = None;
-                ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                    if rui
-                        .add_enabled(!self.is_busy, pill_button("Refresh Icons", TEXT_SECONDARY))
-                        .on_hover_text("Load missing preview thumbnails for this category")
+            let render_secondary_actions = |ui: &mut egui::Ui,
+                                            this: &mut Self,
+                                            want_item: &Option<CatalogItem>,
+                                            filters_changed: &mut bool,
+                                            toggle_fav: &mut Option<(String, String)>,
+                                            req_refresh_icons: &mut bool| {
+                if minimal_switch(ui, &mut this.cosmetic_swapped_only, "Swapped Only") {
+                    *filters_changed = true;
+                }
+                if let Some(ref w) = want_item {
+                    let is_fav = this.state.favorite_pkgs.contains(&w.asset_package.to_lowercase());
+                    let fav_lbl = if is_fav { "Pinned" } else { "Pin" };
+                    let fav_col = if is_fav { LEMON } else { TEXT_SECONDARY };
+                    if ui
+                        .add(pill_button(fav_lbl, fav_col))
+                        .on_hover_text("Pin selected item to the top of the list (or right-click any item)")
                         .clicked()
                     {
-                        self.is_busy = true;
-                        self.status_is_error = false;
-                        self.status_text = format!("Refreshing {} icons...", slot);
-                        let mgr = Arc::clone(&self.icon_mgr);
-                        let cdir = PathBuf::from(&self.cooked_dir);
-                        let slot_str = self.current_slot().to_string();
-                        let list_cl = self.items_by_slot.get(slot_str.as_str()).cloned().unwrap_or_default();
-                        self.spawn_op_with_repaint(move |tx| {
-                            let (l, w, _) = mgr.bulk_sync_category(&cdir, &list_cl, true);
-                            let _ = tx.send(WorkerEvent::CategorySyncDone { slot: slot_str, local: l, web: w });
-                        });
+                        *toggle_fav = Some((w.asset_package.clone(), w.product.clone()));
                     }
-                    if let Some(ref w) = want_item {
-                        let is_fav = self.state.favorite_pkgs.contains(&w.asset_package.to_lowercase());
-                        let fav_lbl = if is_fav { "* PINNED" } else { "+ PIN" };
-                        let fav_col = if is_fav { LEMON } else { TEXT_SECONDARY };
+                }
+                if ui
+                    .add(pill_button("Unlisted", TEXT_SECONDARY))
+                    .on_hover_text("Inspect unlisted game files and missing catalog items")
+                    .clicked()
+                {
+                    this.catalog_report.open = true;
+                }
+                if ui
+                    .add_enabled(!this.is_busy, pill_button("Refresh Icons", TEXT_SECONDARY))
+                    .on_hover_text("Load missing preview thumbnails for this category")
+                    .clicked()
+                {
+                    *req_refresh_icons = true;
+                }
+                if has_active_filters && ui.add(pill_button("Clear", TEXT_MUTED)).clicked() {
+                    this.want_search.clear();
+                    this.have_search.clear();
+                    this.body_hitbox_filter = None;
+                    this.cosmetic_swapped_only = false;
+                    *filters_changed = true;
+                }
+            };
+
+            if compact_bar {
+                ui.horizontal_wrapped(|ui| {
+                    render_primary_filters(ui, self, &mut filters_changed);
+                });
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    render_secondary_actions(
+                        ui,
+                        self,
+                        &want_item,
+                        &mut filters_changed,
+                        &mut toggle_fav,
+                        &mut req_refresh_icons,
+                    );
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    render_primary_filters(ui, self, &mut filters_changed);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                         if rui
-                            .add(pill_button(fav_lbl, fav_col))
-                            .on_hover_text("Pin selected item to the top of the list")
+                            .add_enabled(!self.is_busy, pill_button("Refresh Icons", TEXT_SECONDARY))
+                            .on_hover_text("Load missing preview thumbnails for this category")
                             .clicked()
                         {
-                            toggle_fav = Some((w.asset_package.clone(), w.product.clone()));
+                            req_refresh_icons = true;
                         }
-                    }
-                    rui.add_space(4.0);
-                    if minimal_switch(rui, &mut self.cosmetic_swapped_only, "Swapped Only") {
-                        filters_changed = true;
-                    }
-                    if !self.want_search.is_empty()
-                        || !self.have_search.is_empty()
-                        || self.body_hitbox_filter.is_some()
-                        || self.cosmetic_swapped_only
-                    {
-                        if rui.add(pill_button("Clear", TEXT_MUTED)).clicked() {
+                        if rui
+                            .add(pill_button("Unlisted", TEXT_SECONDARY))
+                            .on_hover_text("Inspect unlisted game files and missing catalog items")
+                            .clicked()
+                        {
+                            self.catalog_report.open = true;
+                        }
+                        if let Some(ref w) = want_item {
+                            let is_fav = self.state.favorite_pkgs.contains(&w.asset_package.to_lowercase());
+                            let fav_lbl = if is_fav { "Pinned" } else { "Pin" };
+                            let fav_col = if is_fav { LEMON } else { TEXT_SECONDARY };
+                            if rui
+                                .add(pill_button(fav_lbl, fav_col))
+                                .on_hover_text("Pin selected item to the top of the list (or right-click any item)")
+                                .clicked()
+                            {
+                                toggle_fav = Some((w.asset_package.clone(), w.product.clone()));
+                            }
+                        }
+                        rui.add_space(4.0);
+                        if minimal_switch(rui, &mut self.cosmetic_swapped_only, "Swapped Only") {
+                            filters_changed = true;
+                        }
+                        if has_active_filters && rui.add(pill_button("Clear", TEXT_MUTED)).clicked() {
                             self.want_search.clear();
                             self.have_search.clear();
                             self.body_hitbox_filter = None;
                             self.cosmetic_swapped_only = false;
                             filters_changed = true;
                         }
-                    }
+                    });
                 });
-                if let Some((pkg, prod)) = toggle_fav {
-                    self.toggle_favorite_pkg(&pkg, &prod);
-                } else if filters_changed {
-                    self.sync_cosmetic_caches();
-                }
-            });
+            }
 
-            // Row 2: Dynamic Two-Tone & Emissive Glow controls — ONLY shown when the selected donor UPK actually supports them!
+            if req_refresh_icons {
+                self.is_busy = true;
+                self.status_is_error = false;
+                self.status_text = format!("Refreshing {} icons...", slot);
+                let mgr = Arc::clone(&self.icon_mgr);
+                let cdir = PathBuf::from(&self.cooked_dir);
+                let slot_str = self.current_slot().to_string();
+                let list_cl = self.items_by_slot.get(slot_str.as_str()).cloned().unwrap_or_default();
+                self.spawn_op_with_repaint(move |tx| {
+                    let (l, w, _) = mgr.bulk_sync_category(&cdir, &list_cl, true);
+                    let _ = tx.send(WorkerEvent::CategorySyncDone { slot: slot_str, local: l, web: w });
+                });
+            }
+            if let Some((pkg, prod)) = toggle_fav {
+                self.toggle_favorite_pkg(&pkg, &prod);
+            } else if filters_changed {
+                self.sync_cosmetic_caches();
+            }
+
+            // Row 2: Dynamic Two-Tone & Emissive Glow controls — ONLY shown when the selected donor supports them
             if !self.strip_owned_paint {
                 if let Some(ref prof) = color_profile {
                     let show_sec = !prof.secondary_channels.is_empty();
@@ -474,21 +516,21 @@ impl RLSwapperGui {
                             if show_sec {
                                 let sec_ch = &prof.secondary_channels[self.second_channel_idx.min(prof.secondary_channels.len() - 1)];
                                 let toggle_lbl = if self.second_paint_enabled {
-                                    format!("2-Tone: {}", sec_ch.label)
+                                    format!("Secondary: {}", sec_ch.label)
                                 } else {
-                                    format!("+ 2nd ({})", sec_ch.label)
+                                    format!("Secondary ({})", sec_ch.label)
                                 };
                                 if ui
                                     .add(pill_button(&toggle_lbl, if self.second_paint_enabled { MINT } else { TEXT_SECONDARY }))
                                     .on_hover_text(format!(
-                                        "Detected second color channel on this item ({} + {})",
+                                        "Customize second color channel on this item ({} + {})",
                                         prof.primary_label, sec_ch.label
                                     ))
                                     .clicked()
                                 {
                                     self.second_paint_enabled = !self.second_paint_enabled;
                                     if self.second_paint_enabled && self.second_paint_idx.is_none() && !self.second_use_custom_hex {
-                                        self.second_paint_idx = Some(8); // Sky Blue default contrast
+                                        self.second_paint_idx = Some(8);
                                     }
                                 }
                                 if self.second_paint_enabled {
@@ -511,7 +553,7 @@ impl RLSwapperGui {
                                         self.second_paint_idx
                                             .and_then(|i| self.paints.get(i))
                                             .map(|p| p.name.clone())
-                                            .unwrap_or_else(|| "Pick 2nd...".into())
+                                            .unwrap_or_else(|| "Choose color...".into())
                                     };
                                     egui::ComboBox::from_id_salt("cosmetic_sec_paint_dd")
                                         .selected_text(RichText::new(sec_lbl).color(TEXT_PRIMARY))
@@ -538,11 +580,13 @@ impl RLSwapperGui {
                                     ui.add_space(6.0);
                                 }
                                 let gl_lbl = format!("Glow {:.1}x", self.paint_glow_scale);
-                                if ui
-                                    .add(egui::Label::new(RichText::new(gl_lbl).font(FontId::monospace(10.2)).color(TEXT_MUTED)).sense(Sense::click()))
-                                    .on_hover_text("Emissive/particle glow intensity (click to reset to 1.0x)")
-                                    .clicked()
-                                {
+                                let gl_resp = ui
+                                    .add(egui::Label::new(RichText::new(gl_lbl).font(font_xs()).color(TEXT_MUTED)).sense(Sense::click()))
+                                    .on_hover_text("Glow intensity (click to reset to 1.0x)");
+                                if gl_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if gl_resp.clicked() {
                                     self.paint_glow_scale = 1.0;
                                 }
                                 ui.add(
@@ -557,7 +601,7 @@ impl RLSwapperGui {
                 }
             }
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
 
             // Split Pickers Without Any Per-Frame Catalog Cloning
             let cur_slot = self.current_slot();
@@ -566,6 +610,7 @@ impl RLSwapperGui {
             let mut new_want = None;
             let mut new_have = None;
             let mut rclick_pin: Option<(String, String)> = None;
+            let mut clear_all_filters = false;
             let cooked_dir_str = self.cooked_dir.as_str();
             let cooked_gen = self.cooked_dir_gen;
             let icon_job_tx = &self.icon_job_tx;
@@ -576,32 +621,41 @@ impl RLSwapperGui {
             let fav_pkgs = &self.state.favorite_pkgs;
             let sel_w = self.selected_want_idx;
             let sel_h = self.selected_have_idx;
+            let cooked_ok = self.cooked_dir_exists;
 
             ui.push_id("cosmetics_dual_pickers", |ui| {
                 ui.columns(2, |cols| {
                     cols[0].horizontal(|hui| {
-                        hui.label(RichText::new("Item You Want").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                        hui.label(RichText::new("Item You Want").font(font_md()).color(TEXT_PRIMARY));
                         hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                            rui.label(RichText::new(format!("{}", self.cached_want_idxs.len())).font(FontId::monospace(10.0)).color(TEXT_MUTED));
+                            rui.label(RichText::new(format!("{}", self.cached_want_idxs.len())).font(font_xs()).color(TEXT_MUTED));
                         });
                     });
                     cols[0].add_space(4.0);
-                    cols[0].allocate_ui_with_layout(Vec2::new(cols[0].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
+                    cols[0].allocate_ui_with_layout(Vec2::new(cols[0].available_width(), CTRL_H + 2.0), Layout::left_to_right(Align::Center), |sui| {
                         search_line(sui, &mut self.want_search, "Search item you want...");
                     });
                     cols[0].add_space(6.0);
-                    let ah0 = cols[0].available_height().max(200.0);
-                    let want_h = (ah0 - 18.0).max(140.0);
+                    let ah0 = cols[0].available_height().max(180.0);
+                    let want_h = (ah0 - 16.0).max(140.0);
                     list_frame().show(&mut cols[0], |ui| {
                         if self.cached_want_idxs.is_empty() {
                             ui.set_min_size(Vec2::new(ui.available_width(), want_h));
-                            paint_empty_preview(ui, Vec2::new(ui.available_width(), want_h), "No Matching Items", "Try a different search or filter");
+                            if paint_empty_with_action(
+                                ui,
+                                Vec2::new(ui.available_width(), want_h),
+                                if cooked_ok { "No Matching Items" } else { "Game Folder Not Set" },
+                                if cooked_ok { "Try clearing your search or hitbox filter" } else { "Choose your Rocket League folder first" },
+                                if cooked_ok && has_active_filters { Some("Clear Filters") } else { None },
+                            ) {
+                                clear_all_filters = true;
+                            }
                         } else {
                             egui::ScrollArea::vertical()
                                 .id_salt("min_want_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(want_h)
-                                .show_rows(ui, 36.0, self.cached_want_idxs.len(), |ui, range| {
+                                .show_rows(ui, ROW_H_ICON + 2.0, self.cached_want_idxs.len(), |ui, range| {
                                     let Some(list) = list_ref else { return };
                                     for row_i in range {
                                         let Some(&raw_idx) = self.cached_want_idxs.get(row_i) else { continue };
@@ -609,21 +663,14 @@ impl RLSwapperGui {
                                         let is_fav = is_pkg_fav_cached(&it.asset_package, fav_pkgs);
                                         let fk = Self::queue_item_icon(icon_job_tx, cooked_gen, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
                                         let tid = gpu_icons.get(&fk).map(|t| t.id());
-                                        let hb = if is_fav && !is_body_now {
-                                            Some(("*", LEMON))
-                                        } else if is_body_now {
+                                        let hb = if is_body_now {
                                             Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
+                                        } else if is_fav {
+                                            Some(("Pinned", LEMON))
                                         } else {
                                             None
                                         };
-                                        let fav_buf;
-                                        let disp_title: &str = if is_fav {
-                                            fav_buf = format!("* {}", it.product);
-                                            &fav_buf
-                                        } else {
-                                            &it.product
-                                        };
-                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, 34.0, tid, 26.0, disp_title, hb);
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, ROW_H_ICON, tid, 26.0, &it.product, hb);
                                         if clicked {
                                             new_want = Some(row_i);
                                         }
@@ -636,28 +683,36 @@ impl RLSwapperGui {
                     });
 
                     cols[1].horizontal(|hui| {
-                        hui.label(RichText::new("Item You Own").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                        hui.label(RichText::new("Item You Own").font(font_md()).color(TEXT_PRIMARY));
                         hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                            rui.label(RichText::new(format!("{}", self.cached_have_idxs.len())).font(FontId::monospace(10.2)).color(TEXT_MUTED));
+                            rui.label(RichText::new(format!("{}", self.cached_have_idxs.len())).font(font_xs()).color(TEXT_MUTED));
                         });
                     });
                     cols[1].add_space(4.0);
-                    cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 32.0), Layout::left_to_right(Align::Center), |sui| {
+                    cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), CTRL_H + 2.0), Layout::left_to_right(Align::Center), |sui| {
                         search_line(sui, &mut self.have_search, "Search item you own...");
                     });
                     cols[1].add_space(6.0);
-                    let ah1 = cols[1].available_height().max(200.0);
-                    let have_h = (ah1 - 18.0).max(140.0);
+                    let ah1 = cols[1].available_height().max(180.0);
+                    let have_h = (ah1 - 16.0).max(140.0);
                     list_frame().show(&mut cols[1], |ui| {
                         if self.cached_have_idxs.is_empty() {
                             ui.set_min_size(Vec2::new(ui.available_width(), have_h));
-                            paint_empty_preview(ui, Vec2::new(ui.available_width(), have_h), "No Matching Items", "Try clearing your search or filters");
+                            if paint_empty_with_action(
+                                ui,
+                                Vec2::new(ui.available_width(), have_h),
+                                if cooked_ok { "No Matching Items" } else { "Game Folder Not Set" },
+                                if cooked_ok { "Try clearing your search or filters" } else { "Choose your Rocket League folder first" },
+                                if cooked_ok && has_active_filters { Some("Clear Filters") } else { None },
+                            ) {
+                                clear_all_filters = true;
+                            }
                         } else {
                             egui::ScrollArea::vertical()
                                 .id_salt("min_have_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(have_h)
-                                .show_rows(ui, 36.0, self.cached_have_idxs.len(), |ui, range| {
+                                .show_rows(ui, ROW_H_ICON + 2.0, self.cached_have_idxs.len(), |ui, range| {
                                     let Some(list) = list_ref else { return };
                                     for row_i in range {
                                         let Some(&raw_idx) = self.cached_have_idxs.get(row_i) else { continue };
@@ -667,22 +722,15 @@ impl RLSwapperGui {
                                         let fk = Self::queue_item_icon(icon_job_tx, cooked_gen, cooked_dir_str, gpu_icons, pending_icons, it, None, 40);
                                         let tid = gpu_icons.get(&fk).map(|t| t.id());
                                         let tag = if swapped {
-                                            Some(("SWAPPED", MINT))
+                                            Some(("Swapped", MINT))
                                         } else if is_body_now {
                                             Some((body_hitbox_for_item(&it.product, &it.asset_package).label(), if is_fav { LEMON } else { TEXT_MUTED }))
                                         } else if is_fav {
-                                            Some(("*", LEMON))
+                                            Some(("Pinned", LEMON))
                                         } else {
                                             None
                                         };
-                                        let fav_buf;
-                                        let disp_title: &str = if is_fav {
-                                            fav_buf = format!("* {}", it.product);
-                                            &fav_buf
-                                        } else {
-                                            &it.product
-                                        };
-                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, 34.0, tid, 26.0, disp_title, tag);
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, ROW_H_ICON, tid, 26.0, &it.product, tag);
                                         if clicked {
                                             new_have = Some(row_i);
                                         }
@@ -696,6 +744,13 @@ impl RLSwapperGui {
                 });
             });
 
+            if clear_all_filters {
+                self.want_search.clear();
+                self.have_search.clear();
+                self.body_hitbox_filter = None;
+                self.cosmetic_swapped_only = false;
+                self.sync_cosmetic_caches();
+            }
             if let Some(w) = new_want {
                 if self.selected_want_idx != w {
                     self.selected_want_idx = w;

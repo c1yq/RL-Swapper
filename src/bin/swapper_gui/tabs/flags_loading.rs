@@ -40,22 +40,39 @@ impl RLSwapperGui {
             self.fl_mode = 0;
         }
 
+        let any_loading_active = self.state.active_swaps.values().any(|r| r.kind == "LOADING")
+            || self.is_pkg_swapped("GFx_LoadingScreen_SF.upk")
+            || self
+                .loading_targets
+                .iter()
+                .any(|(_, p)| p != "__ALL_MAP_IMAGES__" && self.is_pkg_swapped(p));
+
         ui.horizontal(|ui| {
-            let hdr = if self.fl_mode == 1 {
-                "LOADING SCREENS"
-            } else {
-                "ANTENNA FLAGS"
-            };
-            ui.label(
-                RichText::new(hdr)
-                    .font(FontId::monospace(16.0))
-                    .color(TEXT_PRIMARY)
-                    .strong(),
-            );
+            if segmented_btn(ui, self.fl_mode == 0, "Antenna Flag") {
+                self.fl_mode = 0;
+            }
+            if segmented_btn(ui, self.fl_mode == 1, "Loading Screen") {
+                self.fl_mode = 1;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 if self.fl_mode == 0 {
-                    let can_apply = !self.is_busy && !self.rl_running && sel_antenna.is_some() && self.flag_custom_img.is_some();
-                    if white_cta_button(rui, can_apply, "Apply Flag", 108.0) {
+                    let can_apply = !self.is_busy && !self.rl_running && self.cooked_dir_exists && sel_antenna.is_some() && self.flag_custom_img.is_some();
+                    let dis_tip = if self.rl_running {
+                        Some("Close Rocket League before applying flag changes")
+                    } else if !self.cooked_dir_exists {
+                        Some("Select your Rocket League folder first")
+                    } else if self.flag_custom_img.is_none() {
+                        Some("Choose an image first")
+                    } else {
+                        None
+                    };
+                    if primary_cta_btn(
+                        rui,
+                        can_apply,
+                        if self.is_busy { "Applying..." } else { "Apply Flag" },
+                        108.0,
+                        dis_tip,
+                    ) {
                         if let (Some(ant), Some(img)) = (sel_antenna.clone(), self.flag_custom_img.clone()) {
                             let _ = save_custom_image_to_library("Flags", &ant.product, &img);
                             self.saved_flags_at = None;
@@ -107,13 +124,33 @@ impl RLSwapperGui {
                         }
                     }
                     if let Some(ref ant) = sel_antenna {
-                        if self.is_pkg_swapped(&ant.asset_package) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
-                            self.restore_target_pkg(&ant.asset_package, &ant.product);
+                        if self.is_pkg_swapped(&ant.asset_package) {
+                            let can_r = !self.is_busy && !self.rl_running;
+                            let resp = rui.add_enabled(can_r, header_button("Reset", CORAL));
+                            if !can_r && self.rl_running {
+                                resp.clone().on_disabled_hover_text("Close Rocket League first");
+                            }
+                            if resp.clicked() {
+                                self.restore_target_pkg(&ant.asset_package, &ant.product);
+                            }
                         }
                     }
                 } else if self.fl_mode == 1 {
-                    let can_apply = !self.is_busy && !self.rl_running && sel_loading.is_some();
-                    if white_cta_button(rui, can_apply, "Apply Screen", 116.0) {
+                    let can_apply = !self.is_busy && !self.rl_running && self.cooked_dir_exists && sel_loading.is_some();
+                    let dis_tip = if self.rl_running {
+                        Some("Close Rocket League before applying loading screen changes")
+                    } else if !self.cooked_dir_exists {
+                        Some("Select your Rocket League folder first")
+                    } else {
+                        None
+                    };
+                    if primary_cta_btn(
+                        rui,
+                        can_apply,
+                        if self.is_busy { "Applying..." } else { "Apply Screen" },
+                        116.0,
+                        dis_tip,
+                    ) {
                         if let Some((lbl, pkg_or_all)) = sel_loading.clone() {
                             let img_ready = self
                                 .loading_custom_img
@@ -181,13 +218,7 @@ impl RLSwapperGui {
                     }
                     if let Some((ref lbl, ref pkg)) = sel_loading {
                         if pkg == "__ALL_MAP_IMAGES__" {
-                            let any_loading = self.state.active_swaps.values().any(|r| r.kind == "LOADING")
-                                || self.is_pkg_swapped("GFx_LoadingScreen_SF.upk")
-                                || self
-                                    .loading_targets
-                                    .iter()
-                                    .any(|(_, p)| p != "__ALL_MAP_IMAGES__" && self.is_pkg_swapped(p));
-                            if any_loading && rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, pill_button("Reset All", CORAL)).clicked() {
+                            if any_loading_active && rui.add_enabled(!self.is_busy && !self.rl_running && !self.rl_restarting, header_button("Reset All", CORAL)).clicked() {
                                 let mut to_reset: Vec<String> = self
                                     .loading_targets
                                     .iter()
@@ -228,7 +259,7 @@ impl RLSwapperGui {
                                         }
                                         clear_rl_texture_cache();
                                         let msg = if failed == 0 {
-                                            format!("Restored {} loading screen(s) to vanilla", cleared.len())
+                                            format!("Restored {} loading screen(s) to default", cleared.len())
                                         } else {
                                             format!("Restored {}, failed {} locked loading screen(s)", cleared.len(), failed)
                                         };
@@ -242,26 +273,18 @@ impl RLSwapperGui {
                                     });
                                 }
                             }
-                        } else if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy && !self.rl_running, pill_button("Reset", CORAL)).clicked() {
+                        } else if self.is_pkg_swapped(pkg) && rui.add_enabled(!self.is_busy && !self.rl_running, header_button("Reset", CORAL)).clicked() {
                             self.restore_target_pkg(pkg, lbl);
                         }
                     }
                 }
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if segmented_btn(ui, self.fl_mode == 0, "Antenna Flag") {
-                    self.fl_mode = 0;
-                }
-                if segmented_btn(ui, self.fl_mode == 1, "Loading Screen") {
-                    self.fl_mode = 1;
-                }
-                ui.add_space(8.0);
-
                 if self.fl_mode == 0 {
                     if ui.add(pill_button("Choose Image", TEXT_PRIMARY)).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
@@ -315,7 +338,7 @@ impl RLSwapperGui {
                         }
                     }
                 } else if self.fl_mode == 1 {
-                    if ui.add(pill_button("Choose 16:9 Image", TEXT_PRIMARY)).clicked() {
+                    if ui.add(pill_button("Choose Image", TEXT_PRIMARY)).clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
                             .pick_file()
@@ -376,50 +399,76 @@ impl RLSwapperGui {
                     self.flag_preview_dirty = false;
                 }
                 let mut picked_ant = None;
+                let mut clear_flag_search = false;
                 ui.columns(2, |cols| {
                     cols[0].vertical_centered(|ui| {
                         ui.add_space(12.0);
                         well_frame().show(ui, |wui| {
                             if let Some(ref tex) = self.flag_preview_tex {
-                                wui.image((tex.id(), Vec2::new(300.0, 206.0)));
+                                let w = wui.available_width().min(300.0);
+                                wui.image((tex.id(), Vec2::new(w, w * 206.0 / 300.0)));
                             }
                         });
                         ui.add_space(8.0);
                         let lbl = if self.flag_custom_label.is_empty() {
-                            "Load any PNG/JPG to preview waving flag"
+                            "Choose an image to preview your custom flag"
                         } else {
                             self.flag_custom_label.as_str()
                         };
-                        ui.label(RichText::new(lbl).font(FontId::monospace(11.2)).color(TEXT_SECONDARY));
+                        ui.add(egui::Label::new(RichText::new(lbl).font(font_sm()).color(TEXT_SECONDARY)).truncate());
                     });
 
-                    cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
-                        search_line(ui, &mut self.flag_search, &format!("Search {} target antennas...", self.cached_flag_antenna_idxs.len()));
+                    cols[1].horizontal(|hui| {
+                        hui.label(RichText::new("Antenna You Own").font(font_md()).color(TEXT_PRIMARY));
+                        hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
+                            rui.label(RichText::new(format!("{}", self.cached_flag_antenna_idxs.len())).font(font_xs()).color(TEXT_MUTED));
+                        });
+                    });
+                    cols[1].add_space(4.0);
+                    cols[1].allocate_ui_with_layout(Vec2::new(cols[1].available_width(), CTRL_H + 2.0), Layout::left_to_right(Align::Center), |ui| {
+                        search_line(ui, &mut self.flag_search, "Search owned antennas...");
                     });
                     cols[1].add_space(6.0);
-                    let ah = cols[1].available_height().max(200.0);
+                    let ah = cols[1].available_height().max(180.0);
+                    let list_h = (ah - 16.0).max(140.0);
                     let ant_idxs = self.cached_flag_antenna_idxs.clone();
                     let cur_flag_idx = self.flag_target_idx;
                     let ant_list = self.items_by_slot.get("Antenna");
                     list_frame().show(&mut cols[1], |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("min_flag_ant_list")
-                            .auto_shrink([false, false])
-                            .max_height((ah - 18.0).max(140.0))
-                            .show_rows(ui, 30.0, ant_idxs.len(), |ui, range| {
-                                let Some(list) = ant_list else { return };
-                                for row in range {
-                                    let Some(&ri) = ant_idxs.get(row) else { continue };
-                                    let Some(ant) = list.get(ri) else { continue };
-                                    let swapped = is_pkg_swapped_cached(&ant.asset_package, &self.state.active_swaps, &self.health_bak_set);
-                                    let tag = if swapped { Some(("Custom", MINT)) } else { None };
-                                    if minimal_row(ui, cur_flag_idx == row, 28.0, None, 0.0, &ant.product, tag) {
-                                        picked_ant = Some(row);
+                        if ant_idxs.is_empty() {
+                            ui.set_min_size(Vec2::new(ui.available_width(), list_h));
+                            if paint_empty_with_action(
+                                ui,
+                                Vec2::new(ui.available_width(), list_h),
+                                "No Matching Antennas",
+                                "Try a different search term",
+                                if !self.flag_search.is_empty() { Some("Clear Search") } else { None },
+                            ) {
+                                clear_flag_search = true;
+                            }
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("min_flag_ant_list")
+                                .auto_shrink([false, false])
+                                .max_height(list_h)
+                                .show_rows(ui, ROW_H_COMPACT + 2.0, ant_idxs.len(), |ui, range| {
+                                    let Some(list) = ant_list else { return };
+                                    for row in range {
+                                        let Some(&ri) = ant_idxs.get(row) else { continue };
+                                        let Some(ant) = list.get(ri) else { continue };
+                                        let swapped = is_pkg_swapped_cached(&ant.asset_package, &self.state.active_swaps, &self.health_bak_set);
+                                        let tag = if swapped { Some(("Custom", MINT)) } else { None };
+                                        if minimal_row(ui, cur_flag_idx == row, ROW_H_COMPACT, None, 0.0, &ant.product, tag) {
+                                            picked_ant = Some(row);
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        }
                     });
                 });
+                if clear_flag_search {
+                    self.flag_search.clear();
+                }
                 if let Some(r) = picked_ant {
                     self.flag_target_idx = r;
                 }
@@ -440,27 +489,37 @@ impl RLSwapperGui {
                             }
                         });
                         ui.add_space(8.0);
-                        ui.label(RichText::new(&self.loading_custom_label).font(FontId::monospace(11.4)).color(TEXT_PRIMARY));
+                        ui.add(egui::Label::new(RichText::new(&self.loading_custom_label).font(font_sm()).color(TEXT_PRIMARY)).truncate());
                     });
 
-                    cols[1].label(RichText::new("Where to Apply").font(FontId::monospace(11.4)).color(TEXT_PRIMARY).strong());
+                    cols[1].label(RichText::new("Where to Apply").font(font_md()).color(TEXT_PRIMARY));
                     cols[1].add_space(6.0);
-                    let ah = cols[1].available_height().max(200.0);
+                    let ah = cols[1].available_height().max(180.0);
+                    let list_h = (ah - 16.0).max(140.0);
                     list_frame().show(&mut cols[1], |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("min_loading_pkg_list")
-                            .auto_shrink([false, false])
-                            .max_height((ah - 18.0).max(140.0))
-                            .show_rows(ui, 30.0, self.loading_targets.len(), |ui, range| {
-                                for row in range {
-                                    let Some((lbl, pkg)) = self.loading_targets.get(row) else { continue };
-                                    let swapped = pkg != "__ALL_MAP_IMAGES__" && self.is_pkg_swapped(pkg);
-                                    let tag = if swapped { Some(("Custom", MINT)) } else { None };
-                                    if minimal_row(ui, self.loading_target_idx == row, 28.0, None, 0.0, lbl, tag) {
-                                        picked_ld = Some(row);
+                        if self.loading_targets.is_empty() {
+                            ui.set_min_size(Vec2::new(ui.available_width(), list_h));
+                            paint_empty_preview(ui, Vec2::new(ui.available_width(), list_h), "No Loading Screens Found", "Select your Rocket League folder first");
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("min_loading_pkg_list")
+                                .auto_shrink([false, false])
+                                .max_height(list_h)
+                                .show_rows(ui, ROW_H_COMPACT + 2.0, self.loading_targets.len(), |ui, range| {
+                                    for row in range {
+                                        let Some((lbl, pkg)) = self.loading_targets.get(row) else { continue };
+                                        let swapped = if pkg == "__ALL_MAP_IMAGES__" {
+                                            any_loading_active
+                                        } else {
+                                            self.is_pkg_swapped(pkg)
+                                        };
+                                        let tag = if swapped { Some(("Custom", MINT)) } else { None };
+                                        if minimal_row(ui, self.loading_target_idx == row, ROW_H_COMPACT, None, 0.0, lbl, tag) {
+                                            picked_ld = Some(row);
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        }
                     });
                 });
                 if let Some(r) = picked_ld {

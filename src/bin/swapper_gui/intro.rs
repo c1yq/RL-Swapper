@@ -340,15 +340,15 @@ impl AsciiBirdIntro {
                         egui::pos2(start_cx, title_y),
                         egui::Align2::CENTER_CENTER,
                         title_slice,
-                        FontId::monospace(15.0),
-                        Color32::from_rgba_unmultiplied(245, 245, 247, title_a),
+                        font_xl(),
+                        with_alpha(TEXT_PRIMARY, title_a),
                     );
                     painter.text(
                         egui::pos2(start_cx, title_y + 20.0),
                         egui::Align2::CENTER_CENTER,
-                        format!("v{}  //  CLICK OR ESC TO SKIP", CURRENT_APP_VERSION),
-                        FontId::monospace(9.5),
-                        Color32::from_rgba_unmultiplied(128, 132, 146, sub_a),
+                        format!("v{} · Click or press Esc to skip", CURRENT_APP_VERSION),
+                        font_xs(),
+                        with_alpha(TEXT_MUTED, sub_a),
                     );
                 }
             });
