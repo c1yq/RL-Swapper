@@ -7,6 +7,7 @@
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes256;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -130,6 +131,139 @@ fn write_coal_fstring(out: &mut Vec<u8>, fs_val: &CoalescedFString) {
         out.extend_from_slice(&bytes);
         out.push(0);
     }
+}
+
+fn skip_coal_fstring(buf: &[u8], pos: &mut usize) -> Result<(), String> {
+    if *pos + 4 > buf.len() {
+        return Err("Truncated Coalesced FString length".into());
+    }
+    let len = read_i32_le(buf, *pos);
+    *pos += 4;
+    if len == 0 {
+        return Ok(());
+    }
+    let byte_len = if len > 0 {
+        len as usize
+    } else {
+        len.unsigned_abs()
+            .checked_mul(2)
+            .ok_or("UTF16 FString overflow")? as usize
+    };
+    if *pos + byte_len > buf.len() {
+        return Err("Truncated Coalesced FString payload".into());
+    }
+    *pos += byte_len;
+    Ok(())
+}
+
+/// Fast, low-allocation extractor that decrypts `Coalesced_*.bin` and reads ONLY `Products.*`
+/// section labels (`LongLabel` preferred over `Label`), skipping all other `.int` files without
+/// allocating strings for them.
+pub fn parse_product_labels_from_coalesced_bytes(
+    encrypted: &[u8],
+) -> Result<HashMap<String, String>, String> {
+    if encrypted.is_empty() || encrypted.len() % 16 != 0 {
+        return Err(format!(
+            "Invalid Coalesced file length {} (must be non-empty 16-byte multiple)",
+            encrypted.len()
+        ));
+    }
+    let cipher = coalesced_cipher()?;
+    let mut dec = encrypted.to_vec();
+    for blk in dec.chunks_exact_mut(16) {
+        cipher.decrypt_block(blk.into());
+    }
+
+    let mut pos = 0usize;
+    if dec.len() < 8 {
+        return Err("Decrypted Coalesced archive too small".into());
+    }
+    let file_count = read_u32_le(&dec, pos) as usize;
+    pos += 4;
+    if file_count == 0 || file_count > 5000 {
+        return Err(format!("Unexpected Coalesced file count {}", file_count));
+    }
+
+    let mut labels = HashMap::new();
+    for _ in 0..file_count {
+        let filename = read_coal_fstring(&dec, &mut pos)?;
+        if pos + 4 > dec.len() {
+            return Err("Truncated section count".into());
+        }
+        let sec_count = read_u32_le(&dec, pos) as usize;
+        pos += 4;
+        let is_products = coalesced_file_stem(&filename.text).eq_ignore_ascii_case("products");
+
+        if !is_products {
+            for _ in 0..sec_count {
+                skip_coal_fstring(&dec, &mut pos)?;
+                if pos + 4 > dec.len() {
+                    return Err("Truncated key/value count".into());
+                }
+                let kv_count = read_u32_le(&dec, pos) as usize;
+                pos += 4;
+                for _ in 0..kv_count {
+                    skip_coal_fstring(&dec, &mut pos)?;
+                    skip_coal_fstring(&dec, &mut pos)?;
+                }
+            }
+            continue;
+        }
+
+        labels.reserve(sec_count);
+        for _ in 0..sec_count {
+            let sname = read_coal_fstring(&dec, &mut pos)?;
+            if pos + 4 > dec.len() {
+                return Err("Truncated key/value count".into());
+            }
+            let kv_count = read_u32_le(&dec, pos) as usize;
+            pos += 4;
+            let mut label: Option<String> = None;
+            let mut long_label: Option<String> = None;
+            for _ in 0..kv_count {
+                let key = read_coal_fstring(&dec, &mut pos)?;
+                if key.text.eq_ignore_ascii_case("LongLabel") {
+                    let val = read_coal_fstring(&dec, &mut pos)?;
+                    if !val.text.trim().is_empty() {
+                        long_label = Some(val.text);
+                    }
+                } else if key.text.eq_ignore_ascii_case("Label") {
+                    let val = read_coal_fstring(&dec, &mut pos)?;
+                    if !val.text.trim().is_empty() {
+                        label = Some(val.text);
+                    }
+                } else {
+                    skip_coal_fstring(&dec, &mut pos)?;
+                }
+            }
+            if let Some(best) = long_label.or(label) {
+                labels.insert(sname.text.to_ascii_lowercase(), best);
+            }
+        }
+    }
+
+    Ok(labels)
+}
+
+/// Loads live Rocket League product display names from `Coalesced_INT.bin` (`Products.int`).
+/// Prefers the live file so Rocket League patches/hotfixes take effect immediately, falling back
+/// to the pristine backup if the live file cannot be parsed.
+pub fn load_live_product_labels(cooked_dir: &Path) -> Result<HashMap<String, String>, String> {
+    let live = cooked_dir.join("Coalesced_INT.bin");
+    if live.is_file() {
+        if let Ok(bytes) = fs::read(&live) {
+            if let Ok(map) = parse_product_labels_from_coalesced_bytes(&bytes) {
+                return Ok(map);
+            }
+        }
+    }
+    let fallback = pristine_source_path_or_live(&live);
+    if fallback != live && fallback.is_file() {
+        let bytes = fs::read(&fallback)
+            .map_err(|e| format!("Failed reading {}: {e}", fallback.display()))?;
+        return parse_product_labels_from_coalesced_bytes(&bytes);
+    }
+    Err("Coalesced_INT.bin not found or unreadable".into())
 }
 
 /// Decrypts and parses a `Coalesced_*.bin` archive.
@@ -427,5 +561,86 @@ mod tests {
         let hits = apply_text_preset_pack(&mut arc, "hype_clips");
         assert_eq!(hits, 1);
         assert_eq!(arc.files[0].sections[0].entries[0].value.text, "CLIPPED!");
+    }
+
+    #[test]
+    fn product_labels_extractor_skips_other_files_and_prefers_long_label() {
+        let arc = CoalescedArchive {
+            files: vec![
+                CoalescedFile {
+                    filename: CoalescedFString {
+                        text: "..\\..\\TAGame\\Localization\\INT\\StatEvents.int".into(),
+                        is_utf16: false,
+                    },
+                    sections: vec![CoalescedSection {
+                        name: CoalescedFString {
+                            text: "Events.Goal StatEvent_TA".into(),
+                            is_utf16: false,
+                        },
+                        entries: vec![CoalescedEntry {
+                            key: CoalescedFString { text: "Label".into(), is_utf16: false },
+                            value: CoalescedFString { text: "Goal".into(), is_utf16: false },
+                        }],
+                    }],
+                },
+                CoalescedFile {
+                    filename: CoalescedFString {
+                        text: "..\\..\\TAGame\\Localization\\INT\\Products.int".into(),
+                        is_utf16: true,
+                    },
+                    sections: vec![
+                        CoalescedSection {
+                            name: CoalescedFString {
+                                text: "boost_alphadevreward".into(),
+                                is_utf16: false,
+                            },
+                            entries: vec![CoalescedEntry {
+                                key: CoalescedFString { text: "Label".into(), is_utf16: false },
+                                value: CoalescedFString { text: "Dev Boost".into(), is_utf16: true },
+                            }],
+                        },
+                        CoalescedSection {
+                            name: CoalescedFString {
+                                text: "Body_Sourdough".into(),
+                                is_utf16: false,
+                            },
+                            entries: vec![
+                                CoalescedEntry {
+                                    key: CoalescedFString { text: "Label".into(), is_utf16: false },
+                                    value: CoalescedFString { text: "Short".into(), is_utf16: false },
+                                },
+                                CoalescedEntry {
+                                    key: CoalescedFString { text: "LongLabel".into(), is_utf16: false },
+                                    value: CoalescedFString { text: "Jäger 619".into(), is_utf16: true },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+            trailing_magic: COALESCED_EOF_MAGIC,
+        };
+        let enc = serialize_coalesced_bytes(&arc).unwrap();
+        let labels = parse_product_labels_from_coalesced_bytes(&enc).unwrap();
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels.get("boost_alphadevreward").map(String::as_str), Some("Dev Boost"));
+        assert_eq!(labels.get("body_sourdough").map(String::as_str), Some("Jäger 619"));
+    }
+
+    #[test]
+    fn live_product_labels_resolves_dev_boost_and_gwagon_when_rl_installed() {
+        let Some(inst) = crate::upk_engine::discover_rl_installations().into_iter().next() else {
+            return;
+        };
+        if !inst.cooked_dir.join("Coalesced_INT.bin").is_file() {
+            return;
+        }
+        let labels = load_live_product_labels(&inst.cooked_dir).expect("load live Products.int");
+        assert!(labels.len() > 5000);
+        assert_eq!(labels.get("boost_alphadevreward").map(String::as_str), Some("Dev Boost"));
+        assert_eq!(
+            labels.get("body_sandtote").map(String::as_str),
+            Some("Mercedes-AMG G 63 'G-Wagon'")
+        );
     }
 }

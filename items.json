@@ -1475,7 +1475,7 @@
                       "AssetPackage":  "CountryFlag_IvoryCoast_SF.upk",
                       "AssetPath":  "CountryFlag_IvoryCoast.CountryFlag_IvoryCoast",
                       "ID":  165,
-                      "Product":  "Cte d\u0027Ivoire",
+                      "Product":  "Côte d'Ivoire",
                       "Quality":  "Common",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -2156,7 +2156,7 @@
                       "AssetPackage":  "Hat_Viking_Helmet_SF.upk",
                       "AssetPath":  "Hat_Viking_Helmet.Hat_Viking_Helmet",
                       "ID":  241,
-                      "Product":  "Brnnehilde",
+                      "Product":  "Brünnehilde",
                       "Quality":  "Uncommon",
                       "Slot":  "Topper",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -3428,7 +3428,7 @@
                       "AssetPackage":  "Antenna_Pinata_SF.upk",
                       "AssetPath":  "Antenna_Pinata.Antenna_Pinata",
                       "ID":  400,
-                      "Product":  "Piata",
+                      "Product":  "Piñata",
                       "Quality":  "Uncommon",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -4924,7 +4924,7 @@
                       "AssetPackage":  "CountryFlag_Reunion_SF.upk",
                       "AssetPath":  "CountryFlag_Reunion.CountryFlag_Reunion",
                       "ID":  566,
-                      "Product":  "Runion",
+                      "Product":  "Réunion",
                       "Quality":  "Common",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -6844,7 +6844,7 @@
                       "AssetPackage":  "CountryFlag_Curacao_SF.upk",
                       "AssetPath":  "CountryFlag_Curacao.CountryFlag_Curacao",
                       "ID":  840,
-                      "Product":  "Curacao",
+                      "Product":  "Curaçao",
                       "Quality":  "Common",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -11445,7 +11445,7 @@
                       "AssetPackage":  "body_Sourdough_SF.upk",
                       "AssetPath":  "body_Sourdough.body_Sourdough",
                       "ID":  1856,
-                      "Product":  "Jger 619",
+                      "Product":  "Jäger 619",
                       "Quality":  "Import",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -11481,7 +11481,7 @@
                       "AssetPackage":  "engineAudio_Sourdough_SF.upk",
                       "AssetPath":  "engineAudio_Sourdough.engineAudio_Sourdough",
                       "ID":  1869,
-                      "Product":  "Jger 619",
+                      "Product":  "Jäger 619",
                       "Quality":  "Common",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -12799,7 +12799,7 @@
                       "AssetPackage":  "skin_sourdough_stripes_SF.upk",
                       "AssetPath":  "skin_sourdough_stripes.skin_sourdough_stripes",
                       "ID":  2081,
-                      "Product":  "Jger 619: Stripes",
+                      "Product":  "Jäger 619: Stripes",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -12841,7 +12841,7 @@
                       "AssetPackage":  "skin_sourdough_meteor_SF.upk",
                       "AssetPath":  "skin_sourdough_meteor.skin_sourdough_meteor",
                       "ID":  2097,
-                      "Product":  "Jger 619: The Summit",
+                      "Product":  "Jäger 619: The Summit",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -12859,7 +12859,7 @@
                       "AssetPackage":  "skin_sourdough_squid_SF.upk",
                       "AssetPath":  "skin_sourdough_squid.skin_sourdough_squid",
                       "ID":  2157,
-                      "Product":  "Jger 619: Kraken",
+                      "Product":  "Jäger 619: Kraken",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -13156,7 +13156,7 @@
                       "AssetPackage":  "skin_sourdough_storm_SF.upk",
                       "AssetPath":  "skin_sourdough_storm.skin_sourdough_storm",
                       "ID":  2277,
-                      "Product":  "Jger 619: Storm Warning",
+                      "Product":  "Jäger 619: Storm Warning",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -13165,7 +13165,7 @@
                       "AssetPackage":  "skin_sourdough_tri_SF.upk",
                       "AssetPath":  "skin_sourdough_tri.skin_sourdough_tri",
                       "ID":  2278,
-                      "Product":  "Jger 619: Euphoria",
+                      "Product":  "Jäger 619: Euphoria",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -13635,7 +13635,7 @@
                       "AssetPackage":  "skin_sourdough_livery_SF.upk",
                       "AssetPath":  "skin_sourdough_livery.skin_sourdough_livery",
                       "ID":  2378,
-                      "Product":  "Jger 619: Circuit Pro",
+                      "Product":  "Jäger 619: Circuit Pro",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -13671,7 +13671,7 @@
                       "AssetPackage":  "body_sourdough_premium_skins_SF.upk",
                       "AssetPath":  "body_sourdough_premium_skins.skin_sourdough_edgestatic",
                       "ID":  2391,
-                      "Product":  "Jger 619: Distortion",
+                      "Product":  "Jäger 619: Distortion",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -13680,7 +13680,7 @@
                       "AssetPackage":  "body_sourdough_premium_skins_SF.upk",
                       "AssetPath":  "body_sourdough_premium_skins.skin_Sourdough_Snakeskin",
                       "ID":  2392,
-                      "Product":  "Jger 619: Snakeskin",
+                      "Product":  "Jäger 619: Snakeskin",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -13689,7 +13689,7 @@
                       "AssetPackage":  "body_sourdough_premium_skins_SF.upk",
                       "AssetPath":  "body_sourdough_premium_skins.skin_sourdough_techarrows",
                       "ID":  2393,
-                      "Product":  "Jger 619: Vector",
+                      "Product":  "Jäger 619: Vector",
                       "Quality":  "VeryRare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -14871,7 +14871,7 @@
                       "AssetPackage":  "skin_sourdough_boltspitter_SF.upk",
                       "AssetPath":  "skin_sourdough_boltspitter.skin_sourdough_boltspitter",
                       "ID":  2548,
-                      "Product":  "Jger 619: Mister Monsoon",
+                      "Product":  "Jäger 619: Mister Monsoon",
                       "Quality":  "Rare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -14880,7 +14880,7 @@
                       "AssetPackage":  "skin_sourdough_divinestyler_SF.upk",
                       "AssetPath":  "skin_sourdough_divinestyler.skin_sourdough_divinestyler",
                       "ID":  2549,
-                      "Product":  "Jger 619: Shark Tooth",
+                      "Product":  "Jäger 619: Shark Tooth",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -14889,7 +14889,7 @@
                       "AssetPackage":  "skin_sourdough_rabbitjack_SF.upk",
                       "AssetPath":  "skin_sourdough_rabbitjack.skin_sourdough_rabbitjack",
                       "ID":  2550,
-                      "Product":  "Jger 619: Hip-Hop",
+                      "Product":  "Jäger 619: Hip-Hop",
                       "Quality":  "Rare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -14898,7 +14898,7 @@
                       "AssetPackage":  "skin_sourdough_starlighter_SF.upk",
                       "AssetPath":  "skin_sourdough_starlighter.skin_sourdough_starlighter",
                       "ID":  2551,
-                      "Product":  "Jger 619: StarLighter",
+                      "Product":  "Jäger 619: StarLighter",
                       "Quality":  "Rare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -15096,7 +15096,7 @@
                       "AssetPackage":  "skin_sourdough_sixteen_SF.upk",
                       "AssetPath":  "skin_sourdough_sixteen.skin_sourdough_sixteen",
                       "ID":  2581,
-                      "Product":  "Jger 619: XVI",
+                      "Product":  "Jäger 619: XVI",
                       "Quality":  "Rare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -15204,7 +15204,7 @@
                       "AssetPackage":  "skin_sourdough_jawbone_SF.upk",
                       "AssetPath":  "skin_sourdough_jawbone.skin_sourdough_jawbone",
                       "ID":  2599,
-                      "Product":  "Jger 619: Camazotz",
+                      "Product":  "Jäger 619: Camazotz",
                       "Quality":  "Rare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -15996,7 +15996,7 @@
                       "AssetPackage":  "Wheel_ANouvea_SF.upk",
                       "AssetPath":  "Wheel_ANouvea.Wheel_ANouvea",
                       "ID":  2729,
-                      "Product":  "Balla-Carr",
+                      "Product":  "Balla-Carrà",
                       "Quality":  "Exotic",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -21268,7 +21268,7 @@
                       "AssetPackage":  "skin_octane_pinatamonster_SF.upk",
                       "AssetPath":  "skin_octane_pinatamonster.skin_octane_pinatamonster",
                       "ID":  3608,
-                      "Product":  "Octane: Piata Monster",
+                      "Product":  "Octane: Piñata Monster",
                       "Quality":  "Rare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -27602,7 +27602,7 @@
                       "AssetPackage":  "wheel_bluesteel_se_SF.upk",
                       "AssetPath":  "wheel_bluesteel_se.wheel_bluesteel_SE_Inverted_PA",
                       "ID":  4585,
-                      "Product":  "Dimonix",
+                      "Product":  "Dimonix: Inverted",
                       "Quality":  "Limited",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -33111,7 +33111,7 @@
                       "AssetPackage":  "ShopItem_Body_Sourdough_SF.upk",
                       "AssetPath":  "ShopItem_Body_Sourdough.ShopItem_Body_Sourdough",
                       "ID":  5442,
-                      "Product":  "Jger 619",
+                      "Product":  "Jäger 619",
                       "Quality":  "Common",
                       "Slot":  "",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -34345,7 +34345,7 @@
                       "AssetPackage":  "skin_octane_elp_SF.upk",
                       "AssetPath":  "skin_octane_elp.skin_octane_elp",
                       "ID":  5617,
-                      "Product":  "Octane: Pel",
+                      "Product":  "Octane: Pelé",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -34381,7 +34381,7 @@
                       "AssetPackage":  "playerbanner_elp_SF.upk",
                       "AssetPath":  "playerbanner_elp.playerbanner_elp",
                       "ID":  5621,
-                      "Product":  "Pel",
+                      "Product":  "Pelé",
                       "Quality":  "Rare",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -34390,7 +34390,7 @@
                       "AssetPackage":  "wheel_elp_SF.upk",
                       "AssetPath":  "wheel_elp.wheel_elp",
                       "ID":  5622,
-                      "Product":  "Pel",
+                      "Product":  "Pelé",
                       "Quality":  "VeryRare",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -36101,7 +36101,7 @@
                       "AssetPackage":  "flag_elp_SF.upk",
                       "AssetPath":  "flag_elp.flag_elp",
                       "ID":  5853,
-                      "Product":  "Pel",
+                      "Product":  "Pelé",
                       "Quality":  "Rare",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -36989,7 +36989,7 @@
                       "AssetPackage":  "body_oblong_SF.upk",
                       "AssetPath":  "body_oblong.body_oblong",
                       "ID":  5964,
-                      "Product":  "Lamborghini Huracn STO",
+                      "Product":  "Lamborghini Huracán STO",
                       "Quality":  "Exotic",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -37097,7 +37097,7 @@
                       "AssetPackage":  "engineaudio_oblong_SF.upk",
                       "AssetPath":  "engineaudio_oblong.engineaudio_oblong",
                       "ID":  5980,
-                      "Product":  "Lamborghini Huracn STO",
+                      "Product":  "Lamborghini Huracán STO",
                       "Quality":  "Common",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -37115,7 +37115,7 @@
                       "AssetPackage":  "wheel_oblong_SF.upk",
                       "AssetPath":  "wheel_oblong.wheel_oblong",
                       "ID":  5982,
-                      "Product":  "Lamborghini Huracn STO v1",
+                      "Product":  "Lamborghini Huracán STO v1",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -37214,7 +37214,7 @@
                       "AssetPackage":  "wheel_oblongb_SF.upk",
                       "AssetPath":  "wheel_oblongb.wheel_oblongb",
                       "ID":  6003,
-                      "Product":  "Lamborghini Huracn STO v2",
+                      "Product":  "Lamborghini Huracán STO v2",
                       "Quality":  "Exotic",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -37223,7 +37223,7 @@
                       "AssetPackage":  "skin_oblongb_SF.upk",
                       "AssetPath":  "skin_oblongb.skin_oblongb",
                       "ID":  6004,
-                      "Product":  "Lamborghini Huracn STO: Lamborghini Huracn STO",
+                      "Product":  "Lamborghini Huracán STO: Lamborghini Huracán STO",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -37232,7 +37232,7 @@
                       "AssetPackage":  "flag_oblongb_SF.upk",
                       "AssetPath":  "flag_oblongb.flag_oblongb",
                       "ID":  6006,
-                      "Product":  "Lamborghini Huracn STO",
+                      "Product":  "Lamborghini Huracán STO",
                       "Quality":  "VeryRare",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -37403,7 +37403,7 @@
                       "AssetPackage":  "playerbanner_oblongb_SF.upk",
                       "AssetPath":  "playerbanner_oblongb.playerbanner_oblongb",
                       "ID":  6027,
-                      "Product":  "Lamborghini Huracn STO",
+                      "Product":  "Lamborghini Huracán STO",
                       "Quality":  "VeryRare",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -38714,7 +38714,7 @@
                       "AssetPackage":  "wheel_maple_b_SF.upk",
                       "AssetPath":  "wheel_maple_b.wheel_maple_b",
                       "ID":  6207,
-                      "Product":  "Jurassic Jeep Wrangler",
+                      "Product":  "Jurassic Jeep Wrangler - Tour",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -45783,7 +45783,7 @@
                       "AssetPackage":  "skin_Fireworks_Holofoil_SF.upk",
                       "AssetPath":  "skin_Fireworks_Holofoil.skin_Fireworks_Holofoil",
                       "ID":  7375,
-                      "Product":  "Fireworks (Multichrome)",
+                      "Product":  "Fireworks: Multichrome",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -45792,7 +45792,7 @@
                       "AssetPackage":  "antenna_pinata_canvas_SF.upk",
                       "AssetPath":  "antenna_pinata_canvas.antenna_pinata_canvas",
                       "ID":  7376,
-                      "Product":  "Painted Piata",
+                      "Product":  "Painted Piñata",
                       "Quality":  "VeryRare",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -45801,7 +45801,7 @@
                       "AssetPackage":  "antenna_soccerball_pulse_SF.upk",
                       "AssetPath":  "antenna_soccerball_pulse.antenna_soccerball_pulse",
                       "ID":  7377,
-                      "Product":  "Ftbol",
+                      "Product":  "Fútbol",
                       "Quality":  "VeryRare",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -49236,7 +49236,7 @@
                       "AssetPackage":  "skin_octane_ngu_SF.upk",
                       "AssetPath":  "skin_octane_ngu.skin_octane_ngu",
                       "ID":  7814,
-                      "Product":  "Octane: Nike Air Zoom Mercurial Yellow",
+                      "Product":  "Octane: Nike Air Zoom Mercurial – Yellow",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -50206,7 +50206,7 @@
                       "AssetPackage":  "skin_octane_elin_SF.upk",
                       "AssetPath":  "skin_octane_elin.skin_octane_elin",
                       "ID":  7951,
-                      "Product":  "Octane: Sganme los Buenos",
+                      "Product":  "Octane: Síganme los Buenos",
                       "Quality":  "VeryRare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -50458,7 +50458,7 @@
                       "AssetPackage":  "wheel_elin_SF.upk",
                       "AssetPath":  "wheel_elin.Materials.wheel_elin",
                       "ID":  7991,
-                      "Product":  "Ms Rpido que una Tortuga",
+                      "Product":  "Más Rápido que una Tortuga",
                       "Quality":  "VeryRare",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -50800,7 +50800,7 @@
                       "AssetPackage":  "playerbanner_elin_SF.upk",
                       "AssetPath":  "playerbanner_elin.playerbanner_elin",
                       "ID":  8044,
-                      "Product":  "Hroe Colorado",
+                      "Product":  "Héroe Colorado",
                       "Quality":  "VeryRare",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -52462,7 +52462,7 @@
                       "AssetPackage":  "explosion_mexico_SF.upk",
                       "AssetPath":  "explosion_mexico.explosion_mexico",
                       "ID":  8262,
-                      "Product":  "Chipote Chilln",
+                      "Product":  "Chipote Chillón",
                       "Quality":  "Exotic",
                       "Slot":  "Goal Explosion",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -56539,7 +56539,7 @@
                       "AssetPackage":  "body_dub_t1_SF.upk",
                       "AssetPath":  "body_dub_t1.body_dub_t1",
                       "ID":  8806,
-                      "Product":  "Volkswagen Golf GTI",
+                      "Product":  "Volkswagen Golf II GTI",
                       "Quality":  "Limited",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -56548,7 +56548,7 @@
                       "AssetPackage":  "body_dub_t2_SF.upk",
                       "AssetPath":  "body_dub_t2.body_dub_t2",
                       "ID":  8807,
-                      "Product":  "Volkswagen Golf GTI RLE",
+                      "Product":  "Volkswagen Golf II GTI RLE",
                       "Quality":  "Limited",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -56752,7 +56752,7 @@
                       "AssetPackage":  "wheel_fcacm_SF.upk",
                       "AssetPath":  "wheel_fcacm.wheel_fcacm",
                       "ID":  8833,
-                      "Product":  "AC Milan (PUMA x KOCH)",
+                      "Product":  "AC Milan (PUMA x KOCHÉ)",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -56851,7 +56851,7 @@
                       "AssetPackage":  "skin_dub_huntress_tierall_SF.upk",
                       "AssetPath":  "skin_dub_huntress_tierall.skin_dub_huntress_tierall",
                       "ID":  8845,
-                      "Product":  "Volkswagen Golf GTI: Huntress",
+                      "Product":  "Volkswagen Golf II GTI: Huntress",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -56887,7 +56887,7 @@
                       "AssetPackage":  "skin_octane_fcacm_SF.upk",
                       "AssetPath":  "skin_octane_fcacm.skin_octane_fcacm",
                       "ID":  8849,
-                      "Product":  "Octane: AC Milan (PUMA x KOCH)",
+                      "Product":  "Octane: AC Milan (PUMA x KOCHÉ)",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -56923,7 +56923,7 @@
                       "AssetPackage":  "skin_musclecar_fcacm_SF.upk",
                       "AssetPath":  "skin_musclecar_fcacm.skin_musclecar_fcacm",
                       "ID":  8853,
-                      "Product":  "Dominus: AC Milan (PUMA x KOCH)",
+                      "Product":  "Dominus: AC Milan (PUMA x KOCHÉ)",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -56941,7 +56941,7 @@
                       "AssetPackage":  "wheel_dub_t1_SF.upk",
                       "AssetPath":  "wheel_dub_t1.wheel_dub_t1",
                       "ID":  8856,
-                      "Product":  "Volkswagen Golf GTI",
+                      "Product":  "Volkswagen Golf II GTI",
                       "Quality":  "Limited",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -57175,7 +57175,7 @@
                       "AssetPackage":  "skin_dub_flames_tierall_SF.upk",
                       "AssetPath":  "skin_dub_flames_tierall.skin_dub_flames_tierall",
                       "ID":  8885,
-                      "Product":  "Volkswagen Golf GTI: Flames",
+                      "Product":  "Volkswagen Golf II GTI: Flames",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -57184,7 +57184,7 @@
                       "AssetPackage":  "skin_dub_lightning_tierall_SF.upk",
                       "AssetPath":  "skin_dub_lightning_tierall.skin_dub_lightning_tierall",
                       "ID":  8886,
-                      "Product":  "Volkswagen Golf GTI: Lightning",
+                      "Product":  "Volkswagen Golf II GTI: Lightning",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -57193,7 +57193,7 @@
                       "AssetPackage":  "skin_dub_stripes_tierall_SF.upk",
                       "AssetPath":  "skin_dub_stripes_tierall.skin_dub_stripes_tierall",
                       "ID":  8887,
-                      "Product":  "Volkswagen Golf GTI: Stripes",
+                      "Product":  "Volkswagen Golf II GTI: Stripes",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -57202,7 +57202,7 @@
                       "AssetPackage":  "skin_dub_wings_tierall_SF.upk",
                       "AssetPath":  "skin_dub_wings_tierall.skin_dub_wings_tierall",
                       "ID":  8888,
-                      "Product":  "Volkswagen Golf GTI: Wings",
+                      "Product":  "Volkswagen Golf II GTI: Wings",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -57211,7 +57211,7 @@
                       "AssetPackage":  "skin_dub_kingsnake_tierall_SF.upk",
                       "AssetPath":  "skin_dub_kingsnake_tierall.skin_dub_kingsnake_tierall",
                       "ID":  8889,
-                      "Product":  "Volkswagen Golf GTI: Team Kingsnake",
+                      "Product":  "Volkswagen Golf II GTI: Team Kingsnake",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -57220,7 +57220,7 @@
                       "AssetPackage":  "skin_dub_ten_tierall_SF.upk",
                       "AssetPath":  "skin_dub_ten_tierall.skin_dub_ten_tierall",
                       "ID":  8890,
-                      "Product":  "Volkswagen Golf GTI: Track Ready",
+                      "Product":  "Volkswagen Golf II GTI: Track Ready",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -57229,7 +57229,7 @@
                       "AssetPackage":  "wheel_dub_t2_SF.upk",
                       "AssetPath":  "wheel_dub_t2.wheel_dub_t2",
                       "ID":  8891,
-                      "Product":  "Volkswagen Golf GTI RLE",
+                      "Product":  "Volkswagen Golf II GTI RLE",
                       "Quality":  "Limited",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -57427,7 +57427,7 @@
                       "AssetPackage":  "playerbanner_dub_SF.upk",
                       "AssetPath":  "playerbanner_dub.playerbanner_dub",
                       "ID":  8926,
-                      "Product":  "Volkswagen Golf GTI",
+                      "Product":  "Volkswagen Golf II GTI",
                       "Quality":  "Limited",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -57454,7 +57454,7 @@
                       "AssetPackage":  "engineaudio_dub_SF.upk",
                       "AssetPath":  "engineaudio_dub.engineaudio_dub",
                       "ID":  8935,
-                      "Product":  "Volkswagen Golf GTI",
+                      "Product":  "Volkswagen Golf II GTI",
                       "Quality":  "Common",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -57463,7 +57463,7 @@
                       "AssetPackage":  "engineaudio_dub_t2_SF.upk",
                       "AssetPath":  "engineaudio_dub_t2.engineaudio_dub_t2",
                       "ID":  8936,
-                      "Product":  "Volkswagen Golf GTI RLE",
+                      "Product":  "Volkswagen Golf II GTI RLE",
                       "Quality":  "Common",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -57499,7 +57499,7 @@
                       "AssetPackage":  "skin_sourdough_viral_SF.upk",
                       "AssetPath":  "skin_sourdough_viral.skin_sourdough_viral",
                       "ID":  8940,
-                      "Product":  "Jger 619: Neo-Viral",
+                      "Product":  "Jäger 619: Neo-Viral",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -58863,7 +58863,7 @@
                       "AssetPackage":  "wheel_pinata_SF.upk",
                       "AssetPath":  "wheel_pinata.wheel_pinata",
                       "ID":  9152,
-                      "Product":  "Piata",
+                      "Product":  "Piñata",
                       "Quality":  "Limited",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -59520,7 +59520,7 @@
                       "AssetPackage":  "anthem_bhaskar_afterclapp_naoseiparar_SF.upk",
                       "AssetPath":  "anthem_bhaskar_afterclapp_naoseiparar.anthem_bhaskar_afterclapp_naoseiparar",
                       "ID":  9270,
-                      "Product":  "No Sei Parar",
+                      "Product":  "Não Sei Parar",
                       "Quality":  "Import",
                       "Slot":  "Player Anthem",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -59727,7 +59727,7 @@
                       "AssetPackage":  "playerbanner_bl_hawk_SF.upk",
                       "AssetPath":  "playerbanner_bl_hawk.playerbanner_bl_hawk",
                       "ID":  9296,
-                      "Product":  "FC Bayern Mnchen",
+                      "Product":  "FC Bayern München",
                       "Quality":  "VeryRare",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -60357,7 +60357,7 @@
                       "AssetPackage":  "skin_grain_ba_mu_SF.upk",
                       "AssetPath":  "skin_grain_ba_mu.skin_grain_ba_mu",
                       "ID":  9391,
-                      "Product":  "Fennec: FC Bayern Mnchen",
+                      "Product":  "Fennec: FC Bayern München",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -60807,7 +60807,7 @@
                       "AssetPackage":  "flag_mc_ownboss_SF.upk",
                       "AssetPath":  "flag_mc_ownboss.flag_mc_ownboss",
                       "ID":  9452,
-                      "Product":  "wnboss",
+                      "Product":  "Öwnboss",
                       "Quality":  "Common",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -63150,7 +63150,7 @@
                       "AssetPackage":  "playerbanner_rlcs24_kru_SF.upk",
                       "AssetPath":  "playerbanner_rlcs24_kru.playerbanner_rlcs24_kru",
                       "ID":  9858,
-                      "Product":  "KR 2024",
+                      "Product":  "KRÜ 2024",
                       "Quality":  "Rare",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -64440,7 +64440,7 @@
                       "AssetPackage":  "skin_musclecar_kru_024_SF.upk",
                       "AssetPath":  "skin_musclecar_kru_024.skin_musclecar_kru_024",
                       "ID":  10059,
-                      "Product":  "Dominus: KR 2024",
+                      "Product":  "Dominus: KRÜ 2024",
                       "Quality":  "VeryRare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -64485,7 +64485,7 @@
                       "AssetPackage":  "skin_octane_kru_024_SF.upk",
                       "AssetPath":  "skin_octane_kru_024.skin_octane_kru_024",
                       "ID":  10064,
-                      "Product":  "Octane: KR 2024",
+                      "Product":  "Octane: KRÜ 2024",
                       "Quality":  "VeryRare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -64611,7 +64611,7 @@
                       "AssetPackage":  "skin_grain_kru_024_SF.upk",
                       "AssetPath":  "skin_grain_kru_024.skin_grain_kru_024",
                       "ID":  10078,
-                      "Product":  "Fennec: KR 2024",
+                      "Product":  "Fennec: KRÜ 2024",
                       "Quality":  "VeryRare",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -65421,7 +65421,7 @@
                       "AssetPackage":  "ESportsTeam_KRU_SF.upk",
                       "AssetPath":  "ESportsTeam_KRU.ESportsTeam_KRU",
                       "ID":  10196,
-                      "Product":  "KR 2024",
+                      "Product":  "KRÜ 2024",
                       "Quality":  "Common",
                       "Slot":  "",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -65439,7 +65439,7 @@
                       "AssetPackage":  "ESportsTeam_NIP_SF.upk",
                       "AssetPath":  "ESportsTeam_NIP.ESportsTeam_NIP",
                       "ID":  10198,
-                      "Product":  "Ninjas in Pyjamas",
+                      "Product":  "Ninjas In Pyjamas",
                       "Quality":  "Common",
                       "Slot":  "",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -68254,7 +68254,7 @@
                       "AssetPackage":  "skin_sourdough_aw_SF.upk",
                       "AssetPath":  "skin_sourdough_aw.skin_sourdough_aw",
                       "ID":  10630,
-                      "Product":  "Jger 619: Walker World",
+                      "Product":  "Jäger 619: Walker World",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -68458,7 +68458,7 @@
                       "AssetPackage":  "skin_oblong_flames_SF.upk",
                       "AssetPath":  "skin_oblong_flames.skin_oblong_flames",
                       "ID":  10657,
-                      "Product":  "Lamborghini Huracn STO: Flames",
+                      "Product":  "Lamborghini Huracán STO: Flames",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -68467,7 +68467,7 @@
                       "AssetPackage":  "skin_oblong_lightning_SF.upk",
                       "AssetPath":  "skin_oblong_lightning.skin_oblong_lightning",
                       "ID":  10658,
-                      "Product":  "Lamborghini Huracn STO: Lightning",
+                      "Product":  "Lamborghini Huracán STO: Lightning",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -68476,7 +68476,7 @@
                       "AssetPackage":  "skin_oblong_stripes_SF.upk",
                       "AssetPath":  "skin_oblong_stripes.skin_oblong_stripes",
                       "ID":  10659,
-                      "Product":  "Lamborghini Huracn STO: Stripes",
+                      "Product":  "Lamborghini Huracán STO: Stripes",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -68485,7 +68485,7 @@
                       "AssetPackage":  "skin_oblong_wings_SF.upk",
                       "AssetPath":  "skin_oblong_wings.skin_oblong_wings",
                       "ID":  10660,
-                      "Product":  "Lamborghini Huracn STO: Wings",
+                      "Product":  "Lamborghini Huracán STO: Wings",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -68503,7 +68503,7 @@
                       "AssetPackage":  "skin_sourdough_heavy_SF.upk",
                       "AssetPath":  "skin_sourdough_heavy.skin_sourdough_heavy",
                       "ID":  10662,
-                      "Product":  "Jger 619: Puppetmaster",
+                      "Product":  "Jäger 619: Puppetmaster",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -68722,7 +68722,7 @@
                       "AssetPackage":  "skin_sourdough_thunder_SF.upk",
                       "AssetPath":  "skin_sourdough_thunder.skin_sourdough_thunder",
                       "ID":  10686,
-                      "Product":  "Jger 619: adidas - F50",
+                      "Product":  "Jäger 619: adidas - F50",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -74907,7 +74907,7 @@
                       "AssetPackage":  "flag_mc_aeonmode_SF.upk",
                       "AssetPath":  "flag_mc_aeonmode.flag_mc_aeonmode",
                       "ID":  11588,
-                      "Product":  "ON:MODE",
+                      "Product":  "ÆON:MODE",
                       "Quality":  "Common",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -77683,7 +77683,7 @@
                       "AssetPackage":  "skin_ten_livery03_SF.upk",
                       "AssetPath":  "skin_ten_livery03.skin_ten_livery03",
                       "ID":  11966,
-                      "Product":  "Bugatti Centodieci: Cosmic Chrome",
+                      "Product":  "Bugatti Centodieci: Cosmo Chrome",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -78079,7 +78079,7 @@
                       "AssetPackage":  "wheel_rose_SF.upk",
                       "AssetPath":  "wheel_rose.wheel_rose",
                       "ID":  12033,
-                      "Product":  "toile",
+                      "Product":  "Étoile",
                       "Quality":  "Limited",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -78589,7 +78589,7 @@
                       "AssetPackage":  "skin_oblong_curioustuna01_SF.upk",
                       "AssetPath":  "skin_oblong_curioustuna01.skin_oblong_curioustuna01",
                       "ID":  12109,
-                      "Product":  "Lamborghini Huracn STO: Throne of Thorns",
+                      "Product":  "Lamborghini Huracán STO: Throne of Thorns",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -78652,7 +78652,7 @@
                       "AssetPackage":  "skin_oblong_curioustuna02_SF.upk",
                       "AssetPath":  "skin_oblong_curioustuna02.skin_oblong_curioustuna02",
                       "ID":  12116,
-                      "Product":  "Lamborghini Huracn STO: Doja Driver",
+                      "Product":  "Lamborghini Huracán STO: Doja Driver",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -79219,7 +79219,7 @@
                       "AssetPackage":  "skin_force_renoir_SF.upk",
                       "AssetPath":  "skin_force_renoir.skin_force_renoir",
                       "ID":  12197,
-                      "Product":  "Breakout: Lumire",
+                      "Product":  "Breakout: Lumière",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -79759,7 +79759,7 @@
                       "AssetPackage":  "skin_octane_modernartgraffiti01_SF.upk",
                       "AssetPath":  "skin_octane_modernartgraffiti01.skin_octane_modernartgraffiti01",
                       "ID":  12260,
-                      "Product":  "Octane: Chanoir",
+                      "Product":  "Octane: Noir Chat",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -79988,7 +79988,7 @@
                       "AssetPackage":  "skin_jekyll_livery02_SF.upk",
                       "AssetPath":  "skin_jekyll_livery02.skin_jekyll_livery02",
                       "ID":  12289,
-                      "Product":  "Corlay: Quel Arrt",
+                      "Product":  "Corlay: Quel Arrêt",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -80105,7 +80105,7 @@
                       "AssetPackage":  "skin_hydet1_livery02_SF.upk",
                       "AssetPath":  "skin_hydet1_livery02.skin_hydet1_livery02",
                       "ID":  12302,
-                      "Product":  "Magnifique: Quel Arrt",
+                      "Product":  "Magnifique: Quel Arrêt",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -80213,7 +80213,7 @@
                       "AssetPackage":  "Wheel_RL209SE_SF.upk",
                       "AssetPath":  "Wheel_RL209SE.Wheel_RL209SE",
                       "ID":  12316,
-                      "Product":  "Chromium",
+                      "Product":  "Meticulous: Crystallized",
                       "Quality":  "Exotic",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -80348,7 +80348,7 @@
                       "AssetPackage":  "skin_hydet2_livery02_SF.upk",
                       "AssetPath":  "skin_hydet2_livery02.skin_hydet2_livery02",
                       "ID":  12333,
-                      "Product":  "Magnifique GXT: Quel Arrt",
+                      "Product":  "Magnifique GXT: Quel Arrêt",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -81488,7 +81488,7 @@
                       "AssetPackage":  "explosion_esports_v4_SF.upk",
                       "AssetPath":  "explosion_esports_v4.Product.Explosion_NIP_V4",
                       "ID":  12504,
-                      "Product":  "Ninjas in Pyjamas (2026)",
+                      "Product":  "Ninjas In Pyjamas (2026)",
                       "Quality":  "Import",
                       "Slot":  "Goal Explosion",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -82187,7 +82187,7 @@
                                          }
                                      ],
                       "ID":  12591,
-                      "Product":  "Cooking Pot Crate",
+                      "Product":  "Cooking Pot Gift",
                       "Quality":  "Rare",
                       "Slot":  "Crate",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -82553,7 +82553,7 @@
                       "AssetPackage":  "Skin_ScarB_Ramuh01_SF.upk",
                       "AssetPath":  "Skin_ScarB_Ramuh01.Skin_ScarB_Ramuh01",
                       "ID":  12644,
-                      "Product":  "NASCAR Next Gen Chevrolet Camaro: Haas",
+                      "Product":  "NASCAR Next Gen Chevrolet Camaro: Haas Factory Team",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -82589,7 +82589,7 @@
                       "AssetPackage":  "Skin_ScarB_Ramuh05_SF.upk",
                       "AssetPath":  "Skin_ScarB_Ramuh05.Skin_ScarB_Ramuh05",
                       "ID":  12648,
-                      "Product":  "NASCAR Next Gen Chevrolet Camaro: Hendrick Motorsport",
+                      "Product":  "NASCAR Next Gen Chevrolet Camaro: Hendrick Motorsports",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -82598,7 +82598,7 @@
                       "AssetPackage":  "Skin_ScarB_Ramuh06_SF.upk",
                       "AssetPath":  "Skin_ScarB_Ramuh06.Skin_ScarB_Ramuh06",
                       "ID":  12649,
-                      "Product":  "NASCAR Next Gen Chevrolet Camaro: AmeriVet",
+                      "Product":  "NASCAR Next Gen Chevrolet Camaro: Team AmeriVet",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -83111,7 +83111,7 @@
                       "AssetPackage":  "skin_autogoo_SF.upk",
                       "AssetPath":  "skin_autogoo.skin_autogoo",
                       "ID":  11116,
-                      "Product":  "autogoo",
+                      "Product":  "Drippy",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -83309,7 +83309,7 @@
                       "AssetPackage":  "wheel_rl249_SF.upk",
                       "AssetPath":  "wheel_rl249.wheel_rl249",
                       "ID":  12124,
-                      "Product":  "rl249",
+                      "Product":  "Fast Forward",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -83516,7 +83516,7 @@
                       "AssetPackage":  "boost_redplasma_SF.upk",
                       "AssetPath":  "boost_redplasma.boost_redplasma",
                       "ID":  12524,
-                      "Product":  "redplasma",
+                      "Product":  "Villainous",
                       "Quality":  "Exotic",
                       "Slot":  "Rocket Boost",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -83615,7 +83615,7 @@
                       "AssetPackage":  "boost_umbragenesis_SF.upk",
                       "AssetPath":  "boost_umbragenesis.boost_umbragenesis",
                       "ID":  12681,
-                      "Product":  "umbragenesis",
+                      "Product":  "Morgana's Token",
                       "Quality":  "Limited",
                       "Slot":  "Rocket Boost",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -83633,7 +83633,7 @@
                       "AssetPackage":  "explosion_opticorange01_SF.upk",
                       "AssetPath":  "explosion_opticorange01.explosion_opticorange01",
                       "ID":  12687,
-                      "Product":  "Keyblade Master",
+                      "Product":  "Seal the Goal",
                       "Quality":  "Exotic",
                       "Slot":  "Goal Explosion",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84056,7 +84056,7 @@
                       "AssetPackage":  "boost_opticorangelte01_SF.upk",
                       "AssetPath":  "boost_opticorangelte01.boost_opticorangelte01",
                       "ID":  12764,
-                      "Product":  "Starlight",
+                      "Product":  "Star Trails",
                       "Quality":  "Limited",
                       "Slot":  "Rocket Boost",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84173,7 +84173,7 @@
                       "AssetPackage":  "body_sandscreen_SF.upk",
                       "AssetPath":  "body_sandscreen.body_sandscreen",
                       "ID":  12779,
-                      "Product":  "Jeep Wrangler",
+                      "Product":  "Jeep Wrangler JK",
                       "Quality":  "Exotic",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84191,7 +84191,7 @@
                       "AssetPackage":  "body_fancyflake_SF.upk",
                       "AssetPath":  "body_fancyflake.body_fancyflake",
                       "ID":  12781,
-                      "Product":  "Dodge Viper",
+                      "Product":  "Dodge Viper GTS-R",
                       "Quality":  "Exotic",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84290,7 +84290,7 @@
                       "AssetPackage":  "skin_octane_spheregulp18_SF.upk",
                       "AssetPath":  "skin_octane_spheregulp18.skin_octane_spheregulp18",
                       "ID":  12792,
-                      "Product":  "Octane: CuraÃƒÂ§ao",
+                      "Product":  "Octane: Curaçao",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84443,7 +84443,7 @@
                       "AssetPackage":  "wheel_sandscreen01_SF.upk",
                       "AssetPath":  "wheel_sandscreen01.wheel_sandscreen01",
                       "ID":  12809,
-                      "Product":  "Jeep Wrangler",
+                      "Product":  "Jeep Wrangler JK",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84560,7 +84560,7 @@
                       "AssetPackage":  "explosion_luckyonyx01_SF.upk",
                       "AssetPath":  "explosion_luckyonyx01.explosion_luckyonyx01",
                       "ID":  12822,
-                      "Product":  "ArsÃƒÂ¨ne",
+                      "Product":  "Arsène",
                       "Quality":  "BlackMarket",
                       "Slot":  "Goal Explosion",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84578,7 +84578,7 @@
                       "AssetPackage":  "ss_opticorangelte01_SF.upk",
                       "AssetPath":  "ss_opticorangelte01.ss_opticorangelte01",
                       "ID":  12824,
-                      "Product":  "Starlight",
+                      "Product":  "Star Trails",
                       "Quality":  "Limited",
                       "Slot":  "Trail",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84614,7 +84614,7 @@
                       "AssetPackage":  "engineaudio_fancyflake_SF.upk",
                       "AssetPath":  "engineaudio_fancyflake.engineaudio_fancyflake",
                       "ID":  12828,
-                      "Product":  "Dodge Viper",
+                      "Product":  "Dodge Viper GTS-R",
                       "Quality":  "Common",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -84632,7 +84632,7 @@
                       "AssetPackage":  "wheel_fancyflake01_SF.upk",
                       "AssetPath":  "wheel_fancyflake01.wheel_fancyflake01",
                       "ID":  12830,
-                      "Product":  "Dodge Viper",
+                      "Product":  "Dodge Viper GTS-R",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84749,7 +84749,7 @@
                       "AssetPackage":  "skin_fancyflakeflames_SF.upk",
                       "AssetPath":  "skin_fancyflakeflames.skin_fancyflakeflames",
                       "ID":  12846,
-                      "Product":  "Dodge Viper: Flames",
+                      "Product":  "Dodge Viper GTS-R: Flames",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -84758,7 +84758,7 @@
                       "AssetPackage":  "skin_fancyflakelivery02_SF.upk",
                       "AssetPath":  "skin_fancyflakelivery02.skin_fancyflakelivery02",
                       "ID":  12847,
-                      "Product":  "Dodge Viper: Track Ready",
+                      "Product":  "Dodge Viper GTS-R: Track Ready",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84767,7 +84767,7 @@
                       "AssetPackage":  "skin_fancyflakelivery03_SF.upk",
                       "AssetPath":  "skin_fancyflakelivery03.skin_fancyflakelivery03",
                       "ID":  12848,
-                      "Product":  "Dodge Viper: Stripes",
+                      "Product":  "Dodge Viper GTS-R: Stripes",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84776,7 +84776,7 @@
                       "AssetPackage":  "skin_fancyflakewings_SF.upk",
                       "AssetPath":  "skin_fancyflakewings.skin_fancyflakewings",
                       "ID":  12849,
-                      "Product":  "Dodge Viper: Wings",
+                      "Product":  "Dodge Viper GTS-R: Wings",
                       "Quality":  "Common",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -84875,7 +84875,7 @@
                       "AssetPackage":  "skin_sandscreen02_SF.upk",
                       "AssetPath":  "skin_sandscreen02.skin_sandscreen02",
                       "ID":  12860,
-                      "Product":  "Jeep Wrangler: Rubber Duck",
+                      "Product":  "Jeep Wrangler JK: Rubber Duck",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84884,7 +84884,7 @@
                       "AssetPackage":  "skin_sandscreen03_SF.upk",
                       "AssetPath":  "skin_sandscreen03.skin_sandscreen03",
                       "ID":  12861,
-                      "Product":  "Jeep Wrangler: StoneBlue",
+                      "Product":  "Jeep Wrangler JK: StoneBlue",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84893,7 +84893,7 @@
                       "AssetPackage":  "skin_sandscreen04_SF.upk",
                       "AssetPath":  "skin_sandscreen04.skin_sandscreen04",
                       "ID":  12862,
-                      "Product":  "Jeep Wrangler: Rad Racer",
+                      "Product":  "Jeep Wrangler JK: Rad Racer",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84947,7 +84947,7 @@
                       "AssetPackage":  "Wheel_SandScreen02_SF.upk",
                       "AssetPath":  "Wheel_SandScreen02.Wheel_SandScreen02",
                       "ID":  12870,
-                      "Product":  "Jeep Wrangler Off-Road",
+                      "Product":  "Jeep Wrangler JK Off-Road",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84965,7 +84965,7 @@
                       "AssetPackage":  "skin_octane_spheregulp16_SF.upk",
                       "AssetPath":  "skin_octane_spheregulp16.skin_octane_spheregulp16",
                       "ID":  12872,
-                      "Product":  "Octane: TÃƒÂ¼rkiye",
+                      "Product":  "Octane: Türkiye",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -84983,7 +84983,7 @@
                       "AssetPackage":  "hat_benchriver01_SF.upk",
                       "AssetPath":  "hat_benchriver01.hat_benchriver01",
                       "ID":  12874,
-                      "Product":  "JynxziÃ¢â‚¬â„¢s OG Chair",
+                      "Product":  "Jynxzi's OG Chair",
                       "Quality":  "Limited",
                       "Slot":  "Topper",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85064,7 +85064,7 @@
                       "AssetPackage":  "boost_luckyonyx_SF.upk",
                       "AssetPath":  "boost_luckyonyx.boost_luckyonyx",
                       "ID":  12884,
-                      "Product":  "Grimoire",
+                      "Product":  "Anti-Magic",
                       "Quality":  "Import",
                       "Slot":  "Rocket Boost",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85154,7 +85154,7 @@
                       "AssetPackage":  "engineaudio_sandscreen_SF.upk",
                       "AssetPath":  "engineaudio_sandscreen.engineaudio_sandscreen",
                       "ID":  12894,
-                      "Product":  "Jeep Wrangler",
+                      "Product":  "Jeep Wrangler JK",
                       "Quality":  "Common",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Default"
@@ -85208,7 +85208,7 @@
                       "AssetPackage":  "skin_fancyflakelivery01_SF.upk",
                       "AssetPath":  "skin_fancyflakelivery01.skin_fancyflakelivery01",
                       "ID":  12900,
-                      "Product":  "Dodge Viper: American Made",
+                      "Product":  "Dodge Viper GTS-R: American Made",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85217,7 +85217,7 @@
                       "AssetPackage":  "Skin_SandScreen01_SF.upk",
                       "AssetPath":  "Skin_SandScreen01.Skin_SandScreen01",
                       "ID":  12901,
-                      "Product":  "Jeep Wrangler: Jeep Wrangler Willys",
+                      "Product":  "Jeep Wrangler JK: Jeep Wrangler Willys",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85226,7 +85226,7 @@
                       "AssetPackage":  "skin_octane_spheregulp19_SF.upk",
                       "AssetPath":  "skin_octane_spheregulp19.skin_octane_spheregulp19",
                       "ID":  12902,
-                      "Product":  "Octane: CÃƒÂ´te d\u0027Ivoire",
+                      "Product":  "Octane: Côte d'Ivoire",
                       "Quality":  "Limited",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85424,7 +85424,7 @@
                       "AssetPackage":  "skin_opticorange01_SF.upk",
                       "AssetPath":  "skin_opticorange01.skin_opticorange01",
                       "ID":  12926,
-                      "Product":  "Gummi Ship: Classic Gummi",
+                      "Product":  "Gummi Ship: Classic",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85433,7 +85433,7 @@
                       "AssetPackage":  "skin_opticorange02_SF.upk",
                       "AssetPath":  "skin_opticorange02.skin_opticorange02",
                       "ID":  12927,
-                      "Product":  "Gummi Ship: Pure Magic",
+                      "Product":  "Gummi Ship: Magic",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85703,7 +85703,7 @@
                       "AssetPackage":  "boost_alphadevreward_SF.upk",
                       "AssetPath":  "boost_alphadevreward.boost_alphadevreward",
                       "ID":  12968,
-                      "Product":  "The Boost",
+                      "Product":  "Dev Boost",
                       "Quality":  "Limited",
                       "Slot":  "Rocket Boost",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85730,7 +85730,7 @@
                       "AssetPackage":  "ss_luckyonyx01_SF.upk",
                       "AssetPath":  "ss_luckyonyx01.ss_luckyonyx01",
                       "ID":  12973,
-                      "Product":  "Grimoire",
+                      "Product":  "Anti-Magic",
                       "Quality":  "Import",
                       "Slot":  "Trail",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85784,7 +85784,7 @@
                       "AssetPackage":  "avatarborder_opticorangelte01_SF.upk",
                       "AssetPath":  "avatarborder_opticorangelte01.avatarborder_opticorangelte01",
                       "ID":  12979,
-                      "Product":  "Xehanort",
+                      "Product":  "Keyblade",
                       "Quality":  "Limited",
                       "Slot":  "PlayerAvatarBorder",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85856,7 +85856,7 @@
                       "AssetPackage":  "wheel_luckyonyx01_SF.upk",
                       "AssetPath":  "wheel_luckyonyx01.wheel_luckyonyx01",
                       "ID":  12992,
-                      "Product":  "Grimwheel",
+                      "Product":  "Anti-Magic",
                       "Quality":  "Exotic",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -85892,7 +85892,7 @@
                       "AssetPackage":  "body_trackspice_SF.upk",
                       "AssetPath":  "body_trackspice.body_trackspice",
                       "ID":  12999,
-                      "Product":  "Mercedes-Benz 190E Evo II: Mercedes-Benz 190E Evo II",
+                      "Product":  "Mercedes-Benz 190E Evo II",
                       "Quality":  "Exotic",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86189,7 +86189,7 @@
                       "AssetPackage":  "skin_revivalline_luckyonyx_01_SF.upk",
                       "AssetPath":  "skin_revivalline_luckyonyx_01.skin_revivalline_luckyonyx_01",
                       "ID":  13053,
-                      "Product":  "Nissan GT-R Nismo: Black Bull",
+                      "Product":  "Nissan GT-R Nismo: Black Bulls Asta",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86252,7 +86252,7 @@
                       "AssetPackage":  "wheel_hardpointse_SF.upk",
                       "AssetPath":  "wheel_hardpointse.wheel_hardpointse",
                       "ID":  13063,
-                      "Product":  "Drillbit: Remix",
+                      "Product":  "Drillbit: Remixed",
                       "Quality":  "Limited",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86288,7 +86288,7 @@
                       "AssetPackage":  "body_neonmarmot_SF.upk",
                       "AssetPath":  "body_neonmarmot.body_neonmarmot",
                       "ID":  13071,
-                      "Product":  "Dominus GT 76: Dominus GT 76",
+                      "Product":  "Dominus GT 76",
                       "Quality":  "Limited",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86297,7 +86297,7 @@
                       "AssetPackage":  "skin_revivalline_luckyonyx_02_SF.upk",
                       "AssetPath":  "skin_revivalline_luckyonyx_02.skin_revivalline_luckyonyx_02",
                       "ID":  13072,
-                      "Product":  "Nissan GT-R Nismo: Golden Dawn",
+                      "Product":  "Nissan GT-R Nismo: Golden Dawn Yuno",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86306,7 +86306,7 @@
                       "AssetPackage":  "skin_revivalline_luckyonyx_03_SF.upk",
                       "AssetPath":  "skin_revivalline_luckyonyx_03.skin_revivalline_luckyonyx_03",
                       "ID":  13073,
-                      "Product":  "Nissan GT-R Nismo: Black Bull - Pink",
+                      "Product":  "Nissan GT-R Nismo: Black Bulls Noelle",
                       "Quality":  "Exotic",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86324,7 +86324,7 @@
                       "AssetPackage":  "body_safari_SF.upk",
                       "AssetPath":  "body_safari.body_safari",
                       "ID":  13075,
-                      "Product":  "Pareto 5S: Pareto 5S",
+                      "Product":  "Pareto 5S",
                       "Quality":  "Limited",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86486,7 +86486,7 @@
                       "AssetPackage":  "engineaudio_umbragenesis_SF.upk",
                       "AssetPath":  "engineaudio_umbragenesis.engineaudio_umbragenesis",
                       "ID":  13096,
-                      "Product":  "Morgana Bus",
+                      "Product":  "Mona Car",
                       "Quality":  "Common",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86927,7 +86927,7 @@
                       "AssetPackage":  "p0cfa2e182ccb31b17ef8_SF.upk",
                       "AssetPath":  "engineaudio_sandtote.engineaudio_sandtote",
                       "ID":  90010,
-                      "Product":  "Sandtote",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon'",
                       "Quality":  "Import",
                       "Slot":  "Engine Audio",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86936,7 +86936,7 @@
                       "AssetPackage":  "p131efd2dbff21711e844_SF.upk",
                       "AssetPath":  "hat_routinebarley01.hat_routinebarley01",
                       "ID":  90011,
-                      "Product":  "Routine Barley 01",
+                      "Product":  "Luffy's Straw Hat",
                       "Quality":  "Import",
                       "Slot":  "Topper",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86945,7 +86945,7 @@
                       "AssetPackage":  "p18fa2f03e43369b65959_SF.upk",
                       "AssetPath":  "skin_scara_ramuh03.skin_scara_ramuh03",
                       "ID":  90012,
-                      "Product":  "NASCAR Next Gen Ford Mustang: Ramuh 03",
+                      "Product":  "NASCAR Next Gen Ford Mustang: Front Row Motorsports",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86954,7 +86954,7 @@
                       "AssetPackage":  "p1de5a14868664de6550d_SF.upk",
                       "AssetPath":  "body_sandtote.body_sandtote",
                       "ID":  90013,
-                      "Product":  "Sandtote",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon'",
                       "Quality":  "Import",
                       "Slot":  "Body",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86963,7 +86963,7 @@
                       "AssetPackage":  "p21791ddef8bfb72d7372_SF.upk",
                       "AssetPath":  "skin_scara_ramuh04.skin_scara_ramuh04",
                       "ID":  90014,
-                      "Product":  "NASCAR Next Gen Ford Mustang: Ramuh 04",
+                      "Product":  "NASCAR Next Gen Ford Mustang: RFK Racing",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86972,7 +86972,7 @@
                       "AssetPackage":  "p2b98ff8f37b914ecb6a4_SF.upk",
                       "AssetPath":  "skin_burnishedraven_treasurehunt01.skin_burnishedraven_treasurehunt01",
                       "ID":  90015,
-                      "Product":  "Cadillac CT5-V Blackwing: Treasure Hunt 01",
+                      "Product":  "Cadillac CT5-V Blackwing: Golden Llama Crew",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86981,7 +86981,7 @@
                       "AssetPackage":  "p2f8f28aae74179fbef22_SF.upk",
                       "AssetPath":  "explosion_routinebarley01.explosion_routinebarley01",
                       "ID":  90016,
-                      "Product":  "Routine Barley 01",
+                      "Product":  "Going Merry",
                       "Quality":  "Import",
                       "Slot":  "Goal Explosion",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86990,7 +86990,7 @@
                       "AssetPackage":  "p3221a92cf85aa6429117_SF.upk",
                       "AssetPath":  "skin_unisunseteffigylte01.skin_unisunseteffigylte01",
                       "ID":  90017,
-                      "Product":  "Sunset Effigy LTE 01 (Universal)",
+                      "Product":  "Five Nights",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -86999,7 +86999,7 @@
                       "AssetPackage":  "p3d33aad7355577626f79_SF.upk",
                       "AssetPath":  "ss_routinebarley01.ss_routinebarley01",
                       "ID":  90018,
-                      "Product":  "Routine Barley 01",
+                      "Product":  "Going Merry Sea Trail",
                       "Quality":  "Import",
                       "Slot":  "Trail",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87008,7 +87008,7 @@
                       "AssetPackage":  "p3d7d433e2008897b9448_SF.upk",
                       "AssetPath":  "boost_routinebarley01.boost_routinebarley01",
                       "ID":  90019,
-                      "Product":  "Routine Barley 01",
+                      "Product":  "Straw Hat Crew",
                       "Quality":  "Import",
                       "Slot":  "Rocket Boost",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87017,7 +87017,7 @@
                       "AssetPackage":  "p3d91b762de8b7f3e5a98_SF.upk",
                       "AssetPath":  "playerbanner_sunseteffigylte01.playerbanner_sunseteffigylte01",
                       "ID":  90020,
-                      "Product":  "Sunset Effigy LTE 01",
+                      "Product":  "Freddy Fazbear",
                       "Quality":  "Import",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87026,7 +87026,7 @@
                       "AssetPackage":  "p568d898d082ff315b2e9_SF.upk",
                       "AssetPath":  "wheel_routinebarley01.wheel_routinebarley01",
                       "ID":  90021,
-                      "Product":  "Routine Barley 01",
+                      "Product":  "Straw Hats' Jolly Roger",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87035,7 +87035,7 @@
                       "AssetPackage":  "p59b5e43ce05d93b164b2_SF.upk",
                       "AssetPath":  "playerbanner_routinebarleylte02.playerbanner_routinebarleylte02",
                       "ID":  90022,
-                      "Product":  "Routine Barley LTE 02",
+                      "Product":  "One Piece",
                       "Quality":  "Import",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87044,7 +87044,7 @@
                       "AssetPackage":  "p6459d473afebe3e5eb00_SF.upk",
                       "AssetPath":  "skin_sandtotelivery03.skin_sandtotelivery03",
                       "ID":  90023,
-                      "Product":  "Sandtote: Livery 03",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Inka",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87053,7 +87053,7 @@
                       "AssetPackage":  "p6a07fe0ff42393155810_SF.upk",
                       "AssetPath":  "explosion_sunseteffgy01.explosion_sunseteffgy01",
                       "ID":  90024,
-                      "Product":  "Sunset Effigy 01",
+                      "Product":  "Freddy Fazbear",
                       "Quality":  "Import",
                       "Slot":  "Goal Explosion",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87062,7 +87062,7 @@
                       "AssetPackage":  "p6a6c148044c72d948f94_SF.upk",
                       "AssetPath":  "skin_eagle_treasurehunt01.skin_eagle_treasurehunt01",
                       "ID":  90025,
-                      "Product":  "Chevrolet Corvette ZR1: Treasure Hunt 01",
+                      "Product":  "Chevrolet Corvette ZR1: Golden Llama Crew",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87071,7 +87071,7 @@
                       "AssetPackage":  "p6c3c2bbeba9ded88ef26_SF.upk",
                       "AssetPath":  "hat_sunseteffigylte04.hat_sunseteffigylte04",
                       "ID":  90026,
-                      "Product":  "Sunset Effigy LTE 04",
+                      "Product":  "Chica The Chicken",
                       "Quality":  "Import",
                       "Slot":  "Topper",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87080,7 +87080,7 @@
                       "AssetPackage":  "p7254d7cd4f6f2d9fa41e_SF.upk",
                       "AssetPath":  "explosion_s24rlcswinner.explosion_s24rlcswinner",
                       "ID":  90027,
-                      "Product":  "S24 RLCS Winner",
+                      "Product":  "World Champs",
                       "Quality":  "Import",
                       "Slot":  "Goal Explosion",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87089,7 +87089,7 @@
                       "AssetPackage":  "p889932aada4a4583cdab_SF.upk",
                       "AssetPath":  "skin_wurst_treasurehunt01.skin_wurst_treasurehunt01",
                       "ID":  90028,
-                      "Product":  "Lamborghini Urus SE: Treasure Hunt 01",
+                      "Product":  "Lamborghini Urus SE: Golden Llama Crew",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87098,7 +87098,7 @@
                       "AssetPackage":  "p8987ee2b982634d4d1c0_SF.upk",
                       "AssetPath":  "skin_octane_routinebarley01.skin_octane_routinebarley01",
                       "ID":  90029,
-                      "Product":  "Octane: Routine Barley 01",
+                      "Product":  "Octane: Monkey D. Luffy",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87107,7 +87107,7 @@
                       "AssetPackage":  "p8d2a0ce0d7765fe4132f_SF.upk",
                       "AssetPath":  "hat_sunseteffigylte01.hat_sunseteffigylte01",
                       "ID":  90030,
-                      "Product":  "Sunset Effigy LTE 01",
+                      "Product":  "Freddy Fazbear",
                       "Quality":  "Import",
                       "Slot":  "Topper",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87116,7 +87116,7 @@
                       "AssetPackage":  "p8f7e61deca53c9737c50_SF.upk",
                       "AssetPath":  "wheel_sandtote01.wheel_sandtote01",
                       "ID":  90031,
-                      "Product":  "Sandtote 01",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon'",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87125,7 +87125,7 @@
                       "AssetPackage":  "p910e9d1d8e5953af7682_SF.upk",
                       "AssetPath":  "skin_grain_routinebarley02.skin_grain_routinebarley02",
                       "ID":  90032,
-                      "Product":  "Fennec: Routine Barley 02",
+                      "Product":  "Fennec: Going Merry",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87134,7 +87134,7 @@
                       "AssetPackage":  "p9384b55de17df6ea1948_SF.upk",
                       "AssetPath":  "wheel_sunseteffigylte01.wheel_sunseteffigylte01",
                       "ID":  90033,
-                      "Product":  "Sunset Effigy LTE 01",
+                      "Product":  "Faz-Token",
                       "Quality":  "Import",
                       "Slot":  "Wheels",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87143,7 +87143,7 @@
                       "AssetPackage":  "p989ff474604aed5939d2_SF.upk",
                       "AssetPath":  "skin_sandtotelivery01.skin_sandtotelivery01",
                       "ID":  90034,
-                      "Product":  "Sandtote: Livery 01",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Baroque",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87152,7 +87152,7 @@
                       "AssetPackage":  "p9ab0276bef6256933767_SF.upk",
                       "AssetPath":  "hat_sunseteffigylte03.hat_sunseteffigylte03",
                       "ID":  90035,
-                      "Product":  "Sunset Effigy LTE 03",
+                      "Product":  "Bonnie The Bunny",
                       "Quality":  "Import",
                       "Slot":  "Topper",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87161,7 +87161,7 @@
                       "AssetPackage":  "pa9bb2d502f6d7f98554d_SF.upk",
                       "AssetPath":  "skin_octane_routinebarley02.skin_octane_routinebarley02",
                       "ID":  90036,
-                      "Product":  "Octane: Routine Barley 02",
+                      "Product":  "Octane: Going Merry",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87170,7 +87170,7 @@
                       "AssetPackage":  "paca6f52bcd3aad77dd19_SF.upk",
                       "AssetPath":  "avatarborder_sunseteffigylte01.avatarborder_sunseteffigylte01",
                       "ID":  90037,
-                      "Product":  "Sunset Effigy LTE 01",
+                      "Product":  "Five Nights",
                       "Quality":  "Import",
                       "Slot":  "Avatar Border",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87179,7 +87179,7 @@
                       "AssetPackage":  "pb796c032ea0ad02ae43b_SF.upk",
                       "AssetPath":  "skin_sandtoteroutinebarley02.skin_sandtoteroutinebarley02",
                       "ID":  90038,
-                      "Product":  "Sandtote: Routine Barley 02",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Going Merry",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87188,7 +87188,7 @@
                       "AssetPackage":  "pbd6fcb2b099758bc5a86_SF.upk",
                       "AssetPath":  "skin_scara_ramuh01.skin_scara_ramuh01",
                       "ID":  90039,
-                      "Product":  "NASCAR Next Gen Ford Mustang: Ramuh 01",
+                      "Product":  "NASCAR Next Gen Ford Mustang: Team Penske",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87197,7 +87197,7 @@
                       "AssetPackage":  "pc04f9b5511d4163830d9_SF.upk",
                       "AssetPath":  "antenna_routinebarley01.antenna_routinebarley01",
                       "ID":  90040,
-                      "Product":  "Routine Barley 01",
+                      "Product":  "One Piece",
                       "Quality":  "Import",
                       "Slot":  "Antenna",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87206,7 +87206,7 @@
                       "AssetPackage":  "pc66fb0063d7f357c3e78_SF.upk",
                       "AssetPath":  "skin_grain_routinebarley01.skin_grain_routinebarley01",
                       "ID":  90041,
-                      "Product":  "Fennec: Routine Barley 01",
+                      "Product":  "Fennec: Monkey D. Luffy",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87215,7 +87215,7 @@
                       "AssetPackage":  "pc9aba5e9ec19e8460f96_SF.upk",
                       "AssetPath":  "hat_sunseteffigylte02.hat_sunseteffigylte02",
                       "ID":  90042,
-                      "Product":  "Sunset Effigy LTE 02",
+                      "Product":  "Foxy The Pirate Fox",
                       "Quality":  "Import",
                       "Slot":  "Topper",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87224,7 +87224,7 @@
                       "AssetPackage":  "pdf890ce32ea725e790f7_SF.upk",
                       "AssetPath":  "skin_sandtoteroutinebarley03.skin_sandtoteroutinebarley03",
                       "ID":  90043,
-                      "Product":  "Sandtote: Routine Barley 03",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Straw Hat Gold",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87233,7 +87233,7 @@
                       "AssetPackage":  "pe52a6efdf972e672a224_SF.upk",
                       "AssetPath":  "skin_sandtote_treasurehunt01.skin_sandtote_treasurehunt01",
                       "ID":  90044,
-                      "Product":  "Sandtote: Treasure Hunt 01",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Golden Llama Crew",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87242,7 +87242,7 @@
                       "AssetPackage":  "pf9d83f4769fa093d94d4_SF.upk",
                       "AssetPath":  "skin_octane_sunseteffigy01.skin_octane_sunseteffigy01",
                       "ID":  90045,
-                      "Product":  "Octane: Sunset Effigy 01",
+                      "Product":  "Octane: Freddy Fazbear",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87251,7 +87251,7 @@
                       "AssetPackage":  "pfa08d3e742383f4b7a76_SF.upk",
                       "AssetPath":  "skin_scar_a_default.skin_scar_a_default",
                       "ID":  90046,
-                      "Product":  "NASCAR Next Gen Ford Mustang: Default",
+                      "Product":  "NASCAR Next Gen Ford Mustang: NASCAR Classic",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87260,7 +87260,7 @@
                       "AssetPackage":  "pfb5daef05d170d49422c_SF.upk",
                       "AssetPath":  "skin_sandtotetreasurehunt02.skin_sandtotetreasurehunt02",
                       "ID":  90047,
-                      "Product":  "Sandtote: Treasure Hunt 02",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Golden Llama Crew - Sleek",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87269,7 +87269,7 @@
                       "AssetPackage":  "pfb87dcd2aa05b98b1a78_SF.upk",
                       "AssetPath":  "playerbanner_routinebarleylte01.playerbanner_routinebarleylte01",
                       "ID":  90048,
-                      "Product":  "Routine Barley LTE 01",
+                      "Product":  "Going Merry Journey",
                       "Quality":  "Import",
                       "Slot":  "Player Banner",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87278,7 +87278,7 @@
                       "AssetPackage":  "pfc5176e958772f90da16_SF.upk",
                       "AssetPath":  "skin_sandtotelivery02.skin_sandtotelivery02",
                       "ID":  90049,
-                      "Product":  "Sandtote: Livery 02",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Selfie Snap",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87287,7 +87287,7 @@
                       "AssetPackage":  "pfcee27d80de07ae30151_SF.upk",
                       "AssetPath":  "skin_sandtoteroutinebarley01.skin_sandtoteroutinebarley01",
                       "ID":  90050,
-                      "Product":  "Sandtote: Routine Barley 01",
+                      "Product":  "Mercedes-AMG G 63 'G-Wagon': Monkey D. Luffy",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -87296,7 +87296,7 @@
                       "AssetPackage":  "pfd7991ca6610a59c0915_SF.upk",
                       "AssetPath":  "skin_scara_ramuh02.skin_scara_ramuh02",
                       "ID":  90051,
-                      "Product":  "NASCAR Next Gen Ford Mustang: Ramuh 02",
+                      "Product":  "NASCAR Next Gen Ford Mustang: Wood Brothers Racing",
                       "Quality":  "Import",
                       "Slot":  "Decal",
                       "UnlockMethod":  "UnlockMethod_Online"
@@ -88563,7 +88563,7 @@
                   },
                   {
                       "ID":  90192,
-                      "Product":  "Jurassic Jeep Wrangler: Livery 01",
+                      "Product":  "Jurassic Jeep Wrangler: Tour Vehicle",
                       "Slot":  "Decal",
                       "Quality":  "Limited",
                       "UnlockMethod":  "UnlockMethod_Online",
@@ -88626,7 +88626,7 @@
                   },
                   {
                       "ID":  90199,
-                      "Product":  "Jurassic Jeep Wrangler: Default A",
+                      "Product":  "Jurassic Jeep Wrangler: Staff Vehicle",
                       "Slot":  "Decal",
                       "Quality":  "Limited",
                       "UnlockMethod":  "UnlockMethod_Online",

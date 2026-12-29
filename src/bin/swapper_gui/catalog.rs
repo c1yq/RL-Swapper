@@ -12,12 +12,21 @@ pub(crate) struct InstalledCatalog {
 pub(crate) struct CatalogReport {
     pub ready: bool,
     pub open: bool,
+    pub live_names_loaded: bool,
+    pub live_names_total: usize,
+    pub live_names_updated: usize,
     unlisted: Vec<(String, String)>,
     missing: Vec<(String, String)>,
     show_missing: bool,
     search: String,
     cache_key: Option<(bool, String)>,
     cached_idxs: Vec<usize>,
+}
+
+#[derive(Default)]
+pub(crate) struct CatalogReportAction {
+    pub copied_count: Option<usize>,
+    pub refresh_catalog: bool,
 }
 
 fn slot_for_file(name: &str, disk: &HashMap<String, String>) -> Option<&'static str> {
@@ -94,6 +103,14 @@ impl InstalledCatalog {
             for rows in [&mut catalog_report.unlisted, &mut catalog_report.missing] {
                 rows.sort_by_cached_key(|(slot, name)| (slot.clone(), name.to_ascii_lowercase()));
             }
+            if let Ok(live_labels) = load_live_product_labels(folder) {
+                if !live_labels.is_empty() {
+                    catalog_report.live_names_loaded = true;
+                    catalog_report.live_names_total = live_labels.len();
+                    catalog_report.live_names_updated =
+                        apply_live_product_names(&mut items, &live_labels);
+                }
+            }
             catalog_report.ready = true;
         }
 
@@ -118,12 +135,12 @@ impl InstalledCatalog {
 }
 
 impl CatalogReport {
-    pub fn render(&mut self, ctx: &egui::Context) -> Option<usize> {
+    pub fn render(&mut self, ctx: &egui::Context) -> CatalogReportAction {
         if !self.open {
-            return None;
+            return CatalogReportAction::default();
         }
         let scrim_clicked = paint_modal_scrim(ctx, "min_catalog_scrim");
-        let mut copied_count = None;
+        let mut action = CatalogReportAction::default();
         let mut open = self.open && !scrim_clicked;
         let win_w = (ctx.screen_rect().width() - 32.0).min(580.0).max(400.0);
         let list_h = (ctx.screen_rect().height() - 270.0).clamp(160.0, 310.0);
@@ -176,6 +193,27 @@ impl CatalogReport {
                 ui.add(
                     egui::Label::new(RichText::new(desc).font(font_xs()).color(TEXT_MUTED)).wrap(),
                 );
+                let live_status = if self.live_names_loaded {
+                    if self.live_names_updated > 0 {
+                        format!(
+                            "Live names synced from Coalesced_INT.bin ({} entries · {} updated)",
+                            self.live_names_total, self.live_names_updated
+                        )
+                    } else {
+                        format!(
+                            "Live names synced from Coalesced_INT.bin ({} entries · up to date)",
+                            self.live_names_total
+                        )
+                    }
+                } else {
+                    "Using built-in catalog names (Coalesced_INT.bin not found)".into()
+                };
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(live_status)
+                        .font(font_xs())
+                        .color(if self.live_names_loaded { MINT } else { TEXT_MUTED }),
+                );
                 ui.add_space(6.0);
                 search_line(ui, &mut self.search, "Search by category or file name...");
 
@@ -223,7 +261,14 @@ impl CatalogReport {
                                 .collect::<Vec<_>>()
                                 .join("\n");
                             rui.ctx().copy_text(text);
-                            copied_count = Some(self.cached_idxs.len());
+                            action.copied_count = Some(self.cached_idxs.len());
+                        }
+                        if rui
+                            .add(pill_button("Refresh", TEXT_SECONDARY))
+                            .on_hover_text("Rescan installed packages and reload live names from Coalesced_INT.bin")
+                            .clicked()
+                        {
+                            action.refresh_catalog = true;
                         }
                     });
                 });
@@ -259,7 +304,7 @@ impl CatalogReport {
                 });
             });
         self.open = open;
-        copied_count
+        action
     }
 }
 
@@ -313,6 +358,60 @@ mod tests {
             .any(|(_, file)| file == "body_grain_SF.upk"));
         fs::remove_dir_all(&folder).unwrap();
         assert!(!InstalledCatalog::load(&folder).catalog_report.ready);
+    }
+
+    #[test]
+    fn installed_catalog_syncs_live_names_from_synthetic_coalesced_int() {
+        use rl_swapper::coalesced::{
+            serialize_coalesced_bytes, CoalescedEntry, CoalescedFString, CoalescedFile,
+            CoalescedSection, COALESCED_EOF_MAGIC,
+        };
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!("rl-catalog-live-{}-{id}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("boost_alphadevreward_SF.upk"), b"stub").unwrap();
+        fs::write(folder.join("Body_Octane_SF.upk"), b"stub").unwrap();
+
+        let arc = CoalescedArchive {
+            files: vec![CoalescedFile {
+                filename: CoalescedFString {
+                    text: "..\\..\\TAGame\\Localization\\INT\\Products.int".into(),
+                    is_utf16: true,
+                },
+                sections: vec![CoalescedSection {
+                    name: CoalescedFString {
+                        text: "boost_alphadevreward".into(),
+                        is_utf16: false,
+                    },
+                    entries: vec![CoalescedEntry {
+                        key: CoalescedFString { text: "Label".into(), is_utf16: false },
+                        value: CoalescedFString {
+                            text: "Dev Boost Live".into(),
+                            is_utf16: true,
+                        },
+                    }],
+                }],
+            }],
+            trailing_magic: COALESCED_EOF_MAGIC,
+        };
+        let enc = serialize_coalesced_bytes(&arc).unwrap();
+        fs::write(folder.join("Coalesced_INT.bin"), enc).unwrap();
+
+        let loaded = InstalledCatalog::load(&folder);
+        assert!(loaded.catalog_report.live_names_loaded);
+        assert_eq!(loaded.catalog_report.live_names_total, 1);
+        assert_eq!(loaded.catalog_report.live_names_updated, 1);
+        let boost = loaded
+            .items_by_slot
+            .get("Rocket Boost")
+            .and_then(|v| v.iter().find(|it| it.id == 12968))
+            .expect("Dev Boost entry present");
+        assert_eq!(boost.product, "Dev Boost Live");
+
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

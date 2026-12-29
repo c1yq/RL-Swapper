@@ -34,6 +34,163 @@ pub(super) struct RawCatalogFile {
     pub(super) items: Vec<CatalogItem>,
 }
 
+/// Sanitizes a raw display name from Rocket League's `Products.int`, rejecting internal
+/// placeholders (`-sfx ...-`, `None`, `TBD`, multiline text) and stripping UE3 markup tokens
+/// (`{TM}`, `{R}`, `{C}`, `®`, `™`) while normalizing typographic quotes and whitespace.
+pub fn sanitize_live_product_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+        return None;
+    }
+    if trimmed.len() >= 2 && trimmed.starts_with('-') && trimmed.ends_with('-') {
+        return None;
+    }
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "none" | "tbd" | "placeholder" | "test"
+    ) {
+        return None;
+    }
+    let mut s = trimmed.to_string();
+    for tok in ["{TM}", "{tm}", "{Tm}", "{tM}", "{R}", "{r}", "{C}", "{c}", "®", "™"] {
+        if s.contains(tok) {
+            s = s.replace(tok, "");
+        }
+    }
+    if s.contains(['\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}']) {
+        s = s
+            .replace(['\u{2018}', '\u{2019}'], "'")
+            .replace(['\u{201C}', '\u{201D}'], "\"");
+    }
+    let mut out = String::with_capacity(s.len());
+    for word in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn lookup_live_product_label(
+    item: &CatalogItem,
+    live_labels: &HashMap<String, String>,
+) -> Option<String> {
+    if !item.asset_path.is_empty() {
+        if let Some(obj) = item.asset_path.rsplit('.').next() {
+            let key = obj.trim().to_ascii_lowercase();
+            if let Some(raw) = live_labels.get(&key) {
+                return sanitize_live_product_label(raw);
+            }
+        }
+    }
+    if !item.asset_package.is_empty() {
+        let low = item.asset_package.trim().to_ascii_lowercase();
+        let stem = low
+            .strip_suffix("_sf.upk")
+            .or_else(|| low.strip_suffix(".upk"))
+            .unwrap_or(&low);
+        if let Some(raw) = live_labels.get(stem) {
+            return sanitize_live_product_label(raw);
+        }
+    }
+    None
+}
+
+/// Applies live `Products.int` names onto `items` in two passes:
+/// 1. Updates Bodies and all non-Decal items, recording renamed Body names (`old -> new`).
+/// 2. Updates Decals while preserving `<Body>: ` prefixes (resolving renamed Body prefixes too)
+///    and avoiding double-prefixing on universal colon decals (e.g. `Flutterby: Multichrome`).
+///
+/// Returns the number of catalog entries whose display name changed.
+pub fn apply_live_product_names(
+    items: &mut [CatalogItem],
+    live_labels: &HashMap<String, String>,
+) -> usize {
+    if live_labels.is_empty() {
+        return 0;
+    }
+
+    let mut known_bodies: HashSet<String> = HashSet::new();
+    for it in items.iter() {
+        if it.slot == "Body" {
+            let p = it.product.trim();
+            if !p.is_empty() {
+                known_bodies.insert(p.to_lowercase());
+            }
+        }
+    }
+
+    let mut body_renames: HashMap<String, String> = HashMap::new();
+    let mut updated = 0usize;
+
+    // Pass 1: Bodies and all non-Decal slots
+    for it in items.iter_mut() {
+        if it.slot == "Decal" {
+            continue;
+        }
+        let old = it.product.trim().to_string();
+        if let Some(clean) = lookup_live_product_label(it, live_labels) {
+            if clean != old {
+                if it.slot == "Body" {
+                    body_renames.insert(old.to_lowercase(), clean.clone());
+                    known_bodies.insert(clean.to_lowercase());
+                }
+                it.product = clean;
+                updated += 1;
+            }
+        }
+    }
+
+    // Pass 2: Decals (preserve car prefixes & propagate Body renames)
+    for it in items.iter_mut() {
+        if it.slot != "Decal" {
+            continue;
+        }
+        let old = it.product.trim();
+        let live_opt = lookup_live_product_label(it, live_labels);
+        let candidate = if let Some((car_raw, old_suf_raw)) = old.split_once(": ") {
+            let car_trim = car_raw.trim();
+            let car_low = car_trim.to_lowercase();
+            let is_body_prefix =
+                known_bodies.contains(&car_low) || body_renames.contains_key(&car_low);
+            let live_is_bare = live_opt.as_ref().is_some_and(|l| !l.contains(": "));
+            if is_body_prefix || live_is_bare {
+                let new_car = body_renames
+                    .get(&car_low)
+                    .map(String::as_str)
+                    .unwrap_or(car_trim);
+                let new_suf = live_opt.as_deref().unwrap_or(old_suf_raw.trim());
+                let prefix_check = format!("{}: ", new_car.to_lowercase());
+                if new_suf.to_lowercase().starts_with(&prefix_check) {
+                    new_suf.to_string()
+                } else {
+                    format!("{new_car}: {new_suf}")
+                }
+            } else if let Some(clean) = live_opt {
+                clean
+            } else {
+                continue;
+            }
+        } else if let Some(clean) = live_opt {
+            clean
+        } else {
+            continue;
+        };
+
+        if candidate != old {
+            it.product = candidate;
+            updated += 1;
+        }
+    }
+
+    updated
+}
+
 pub fn load_catalog_items(cooked_dir: Option<&Path>) -> Vec<CatalogItem> {
     let mut list: Vec<CatalogItem> = serde_json::from_str::<RawCatalogFile>(EMBEDDED_ITEMS_JSON)
         .map(|f| f.items)
@@ -69,6 +226,9 @@ pub fn load_catalog_items(cooked_dir: Option<&Path>) -> Vec<CatalogItem> {
                         }
                     }
                 }
+            }
+            if let Ok(live_labels) = crate::coalesced::load_live_product_labels(dir) {
+                apply_live_product_names(&mut list, &live_labels);
             }
         }
     }
@@ -2179,4 +2339,67 @@ pub fn build_body_trim_resized_replacements(
 ) -> (Vec<(usize, Vec<u8>)>, Vec<String>, usize) {
     let plan = UpkPaintPlan::analyze(upk, mod_bytes, color);
     build_paint_resized_replacements(upk, mod_bytes, color, &plan)
+}
+
+#[cfg(test)]
+mod live_name_sync_tests {
+    use super::*;
+
+    fn mk_item(id: i64, slot: &str, product: &str, pkg: &str, path: &str) -> CatalogItem {
+        CatalogItem {
+            id,
+            product: product.into(),
+            slot: slot.into(),
+            asset_package: pkg.into(),
+            asset_path: path.into(),
+            quality: "Limited".into(),
+        }
+    }
+
+    #[test]
+    fn sanitize_and_apply_live_product_names_handles_bodies_decals_and_placeholders() {
+        assert_eq!(sanitize_live_product_label("-sfx birthdayball-"), None);
+        assert_eq!(sanitize_live_product_label("None"), None);
+        assert_eq!(sanitize_live_product_label("Line1\nLine2"), None);
+        assert_eq!(
+            sanitize_live_product_label("Bone Shaker{TM}"),
+            Some("Bone Shaker".into())
+        );
+        assert_eq!(
+            sanitize_live_product_label("Jurassic Jeep® Wrangler"),
+            Some("Jurassic Jeep Wrangler".into())
+        );
+        assert_eq!(
+            sanitize_live_product_label("Jynxzi\u{2019}s  OG Chair"),
+            Some("Jynxzi's OG Chair".into())
+        );
+
+        let mut items = vec![
+            mk_item(12968, "Rocket Boost", "The Boost", "boost_alphadevreward_SF.upk", "boost_alphadevreward.boost_alphadevreward"),
+            mk_item(90013, "Body", "Sandtote", "p1de5a14868664de6550d_SF.upk", "body_sandtote.body_sandtote"),
+            mk_item(90050, "Decal", "Sandtote: Routine Barley 01", "pfcee27d80de07ae30151_SF.upk", "skin_sandtoteroutinebarley01.skin_sandtoteroutinebarley01"),
+            mk_item(90017, "Decal", "Sunset Effigy LTE 01 (Universal)", "p3221a92cf85aa6429117_SF.upk", "skin_unisunseteffigylte01.skin_unisunseteffigylte01"),
+            mk_item(8871, "Decal", "Flutterby: Multichrome", "skin_flutterby_SF.upk", "skin_flutterby.skin_flutterby"),
+            mk_item(9223, "Player Anthem", "Hemi Birthday", "anthem_sfx_birthdayball_SF.upk", "anthem_sfx_birthdayball.anthem_sfx_birthdayball"),
+            mk_item(90218, "Body", "Audi R8", "pf737edeb48d91e8978d5_SF.upk", "body_runwaybook.body_runwaybook"),
+        ];
+
+        let mut live = HashMap::new();
+        live.insert("boost_alphadevreward".into(), "Dev Boost".into());
+        live.insert("body_sandtote".into(), "Mercedes-AMG G 63 'G-Wagon'".into());
+        live.insert("skin_sandtoteroutinebarley01".into(), "Monkey D. Luffy".into());
+        live.insert("skin_unisunseteffigylte01".into(), "Five Nights".into());
+        live.insert("skin_flutterby".into(), "Flutterby: Multichrome".into());
+        live.insert("anthem_sfx_birthdayball".into(), "-sfx birthdayball-".into());
+
+        let changed = apply_live_product_names(&mut items, &live);
+        assert_eq!(changed, 4);
+        assert_eq!(items[0].product, "Dev Boost");
+        assert_eq!(items[1].product, "Mercedes-AMG G 63 'G-Wagon'");
+        assert_eq!(items[2].product, "Mercedes-AMG G 63 'G-Wagon': Monkey D. Luffy");
+        assert_eq!(items[3].product, "Five Nights");
+        assert_eq!(items[4].product, "Flutterby: Multichrome");
+        assert_eq!(items[5].product, "Hemi Birthday");
+        assert_eq!(items[6].product, "Audi R8");
+    }
 }

@@ -580,18 +580,18 @@ fn test_v4_complete_pipeline() {
         "PlayerAvatarBorder items (Azumaya, etc.) must normalize into 'Avatar Border' slot!"
     );
     assert!(
-        ab_catalog_items.iter().any(|c| c.product == "Sunset Effigy LTE 01"),
-        "Sunset Effigy LTE 01 must be in 'Avatar Border' slot!"
+        ab_catalog_items.iter().any(|c| c.product == "Five Nights" && c.asset_package == "paca6f52bcd3aad77dd19_SF.upk"),
+        "Five Nights (paca6f52bcd3aad77dd19_SF.upk) must be in 'Avatar Border' slot with live Products.int name!"
     );
     let custom_borders = list_avatar_border_packages_with_catalog(real_cooked, &catalog);
     assert!(
         custom_borders.len() >= 177,
-        "Expected all 177 Avatar Borders (incl. obfuscated Sunset Effigy), got {}",
+        "Expected all 177 Avatar Borders (incl. obfuscated Five Nights), got {}",
         custom_borders.len()
     );
     assert!(custom_borders.iter().any(|(lbl, _)| lbl == "Twinkle Box"), "Custom Avatar must use catalog name 'Twinkle Box', not 'Wispy'!");
     assert!(custom_borders.iter().any(|(lbl, _)| lbl == "XP Level 25"), "Custom Avatar must use catalog name 'XP Level 25', not 'XPTier1'!");
-    assert!(custom_borders.iter().any(|(lbl, _)| lbl == "Sunset Effigy LTE 01"));
+    assert!(custom_borders.iter().any(|(lbl, _)| lbl == "Five Nights"));
     assert_eq!(list_avatar_border_packages(real_cooked).len(), custom_borders.len());
 
     // Confirm every single Avatar Border on disk renders a valid 120x120 preview cutout (previously 60/176 returned None!)

@@ -8,8 +8,8 @@ pub(crate) use eframe::egui::{
 pub(crate) use image::{imageops, imageops::FilterType, ImageFormat, RgbaImage};
 pub(crate) use rl_swapper::coalesced::{
     apply_text_preset_pack, coalesced_file_stem, list_coalesced_languages,
-    load_coalesced_from_cooked, load_pristine_coalesced_from_cooked, save_coalesced_to_cooked,
-    CoalescedArchive,
+    load_coalesced_from_cooked, load_live_product_labels, load_pristine_coalesced_from_cooked,
+    save_coalesced_to_cooked, CoalescedArchive,
 };
 pub(crate) use rl_swapper::replays::{
     backup_all_replays_to_hub, discover_replay_dirs, export_replay_copy, list_all_replays,
@@ -72,7 +72,8 @@ pub(crate) use rl_swapper::templates::{
     render_2d_banner_scoreboard_preview, render_2d_car_decal_with_mask_preview,
 };
 pub(crate) use rl_swapper::upk_engine::{
-    append_swap_history_log, atomic_write_bytes, bak_path_for, body_hitbox_for_item,
+    append_swap_history_log, apply_live_product_names, atomic_write_bytes, bak_path_for,
+    body_hitbox_for_item,
     body_hitbox_x_shift,
     try_clear_manifest_modded, clear_rl_texture_cache, detect_car_uv_label,
     discover_rl_installations, ensure_rl_closed_for_write, get_appdata_dir, get_config_dir,
@@ -129,6 +130,7 @@ pub(crate) struct RLSwapperGui {
     // Memory-compact catalog (moved directly into slot buckets; no duplicate full Vec)
     pub(crate) items_by_slot: HashMap<String, Vec<CatalogItem>>,
     pub(crate) catalog_report: catalog::CatalogReport,
+    pub(crate) coalesced_int_sig: Option<(u64, std::time::SystemTime)>,
     pub(crate) avatar_borders: Vec<(String, String)>,
     pub(crate) player_banners: Vec<(String, String)>,
     pub(crate) paints: Vec<PaintColorSpec>,
@@ -604,6 +606,7 @@ impl RLSwapperGui {
             active_slot_idx: saved_slot_idx,
             items_by_slot,
             catalog_report,
+            coalesced_int_sig: ops::coalesced_int_signature(&cooked_path),
             avatar_borders,
             player_banners,
             paints: official_paints(),
@@ -2022,7 +2025,14 @@ impl eframe::App for RLSwapperGui {
             }
         }
 
+        let was_rl_running = self.rl_running;
         self.rl_running = self.rl_running_flag.load(Ordering::Relaxed) || self.rl_restarting;
+        if was_rl_running && !self.rl_running && self.cooked_dir_exists && !self.is_busy {
+            let next_sig = ops::coalesced_int_signature(Path::new(&self.cooked_dir));
+            if next_sig != self.coalesced_int_sig {
+                self.reload_installed_catalog();
+            }
+        }
 
         // Auto-refresh Epic accounts when window regains focus while viewing Accounts tab
         let focused_now = ctx.input(|i| i.viewport().focused).unwrap_or(true);
@@ -2635,9 +2645,22 @@ impl eframe::App for RLSwapperGui {
             } else if self.show_reset_modal {
                 self.render_reset_modal(ctx);
             } else if self.catalog_report.open {
-                if let Some(copied) = self.catalog_report.render(ctx) {
+                let act = self.catalog_report.render(ctx);
+                if let Some(copied) = act.copied_count {
                     self.status_is_error = false;
                     self.status_text = format!("Copied {} package entries to clipboard", copied);
+                }
+                if act.refresh_catalog {
+                    self.reload_installed_catalog();
+                    self.status_is_error = false;
+                    self.status_text = if self.catalog_report.live_names_loaded {
+                        format!(
+                            "Catalog refreshed ({} live names synced from Coalesced_INT.bin)",
+                            self.catalog_report.live_names_total
+                        )
+                    } else {
+                        "Catalog refreshed".into()
+                    };
                 }
             }
         }
@@ -3165,6 +3188,7 @@ mod tests {
             active_slot_idx: 1, // Decal (3300+ items)
             items_by_slot,
             catalog_report: Default::default(),
+            coalesced_int_sig: None,
             avatar_borders: Vec::new(),
             player_banners: Vec::new(),
             paints: official_paints(),
@@ -4616,5 +4640,37 @@ mod tests {
             assert_eq!(st.visuals.window_rounding, Rounding::ZERO);
             assert!(st.spacing.scroll.bar_width >= 6.0);
         }
+    }
+
+    #[test]
+    fn diacritic_folding_search_matches_accented_items_without_breaking_ascii() {
+        assert!(contains_case_insensitive_low("Jäger 619", "jager"));
+        assert!(contains_case_insensitive_low("Jäger 619", "jäger"));
+        assert!(contains_case_insensitive_low("Lamborghini Huracán STO", "huracan"));
+        assert!(contains_case_insensitive_low("Octane: Türkiye", "turkiye"));
+        assert!(contains_case_insensitive_low("Octane: Côte d'Ivoire", "cote"));
+        assert!(contains_case_insensitive_low("Arsène", "arsene"));
+        assert!(contains_case_insensitive_low("Pelé", "pele"));
+        assert!(contains_case_insensitive_low("ÆON:MODE", "aeon"));
+        assert!(contains_case_insensitive_low("Dev Boost", "dev boost"));
+        assert!(!contains_case_insensitive_low("Jäger 619", "fennec"));
+
+        let catalog = load_catalog_items(None);
+        let boosts: Vec<CatalogItem> = catalog
+            .into_iter()
+            .filter(|it| it.slot == "Rocket Boost")
+            .collect();
+        let alpha_hits = filter_cosmetic_indices(
+            &boosts,
+            "alpha",
+            None,
+            false,
+            &HashMap::new(),
+            Path::new("."),
+        );
+        assert!(
+            alpha_hits.iter().any(|&i| boosts[i].id == 12968 && boosts[i].product == "Dev Boost"),
+            "Searching 'alpha' must match Dev Boost via asset_path/asset_package"
+        );
     }
 }

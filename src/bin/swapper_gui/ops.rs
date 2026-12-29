@@ -2,7 +2,34 @@
 
 use crate::*;
 
+pub(crate) fn coalesced_int_signature(cooked_dir: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = fs::metadata(cooked_dir.join("Coalesced_INT.bin")).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
 impl RLSwapperGui {
+    /// Reloads installed packages and live `Products.int` display names without resetting unrelated
+    /// studio state or clearing GPU icon caches.
+    pub(crate) fn reload_installed_catalog(&mut self) {
+        let folder = PathBuf::from(&self.cooked_dir);
+        let was_open = self.catalog_report.open;
+        let catalog = catalog::InstalledCatalog::load(&folder);
+        self.items_by_slot = catalog.items_by_slot;
+        self.catalog_report = catalog.catalog_report;
+        self.catalog_report.open = was_open;
+        self.coalesced_int_sig = coalesced_int_signature(&folder);
+        self.avatar_borders = catalog.avatar_borders;
+        self.player_banners = catalog.player_banners;
+        self.cache_slot_key.0.clear();
+        self.cache_have_key.0.clear();
+        self.cache_decal_key = None;
+        self.cache_pfp_q = None;
+        self.cache_banner_q = None;
+        self.flag_search_cache_key = None;
+        self.audio_donor_cache_key = (usize::MAX, String::new(), 0, 0);
+        self.audio_target_cache_key = (usize::MAX, String::new(), 0, 0);
+        self.sync_cosmetic_caches();
+    }
     /// Recomputes `cached_want_idxs` & `cached_have_idxs` for the active slot/filters and clamps selections.
     pub(crate) fn sync_cosmetic_caches(&mut self) {
         let slot = self.current_slot();
@@ -48,7 +75,8 @@ impl RLSwapperGui {
                         .filter(|(_, it)| {
                             let q_ok = have_key.2.is_empty()
                                 || contains_case_insensitive_low(&it.product, &have_key.2)
-                                || contains_case_insensitive_low(&it.asset_package, &have_key.2);
+                                || contains_case_insensitive_low(&it.asset_package, &have_key.2)
+                                || contains_case_insensitive_low(&it.asset_path, &have_key.2);
                             let hb_ok = hb_filter.map_or(true, |hb| {
                                 body_hitbox_for_item(&it.product, &it.asset_package) == hb
                             });
@@ -244,6 +272,7 @@ impl RLSwapperGui {
         let catalog = catalog::InstalledCatalog::load(&folder);
         self.items_by_slot = catalog.items_by_slot;
         self.catalog_report = catalog.catalog_report;
+        self.coalesced_int_sig = coalesced_int_signature(&folder);
         self.avatar_borders = catalog.avatar_borders;
         self.player_banners = catalog.player_banners;
         self.cached_want_idxs.clear();
@@ -3040,8 +3069,9 @@ impl RLSwapperGui {
                             || detect_car_uv_label(&format!("{} {}", d.product, d.asset_package))
                                 == Some(self.decal_car_label);
                         let q_ok = q_low.is_empty()
-                            || d.product.to_lowercase().contains(&q_low)
-                            || d.asset_package.to_lowercase().contains(&q_low);
+                            || contains_case_insensitive_low(&d.product, &q_low)
+                            || contains_case_insensitive_low(&d.asset_package, &q_low)
+                            || contains_case_insensitive_low(&d.asset_path, &q_low);
                         car_ok && q_ok
                     })
                     .map(|(i, d)| {

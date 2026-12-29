@@ -876,7 +876,95 @@ pub(crate) fn with_ascii_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
-/// Zero-allocation case-insensitive substring check against an already-lowercased `needle_low`.
+#[inline]
+fn fold_latin_char(ch: char) -> Option<&'static str> {
+    match ch {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' => Some("a"),
+        'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => Some("e"),
+        'í' | 'ì' | 'î' | 'ï' | 'ı' | 'İ' | 'Í' | 'Ì' | 'Î' | 'Ï' => Some("i"),
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'Ø' => Some("o"),
+        'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => Some("u"),
+        'ñ' | 'Ñ' => Some("n"),
+        'ç' | 'Ç' => Some("c"),
+        'ş' | 'Ş' => Some("s"),
+        'ğ' | 'Ğ' => Some("g"),
+        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => Some("y"),
+        'æ' | 'Æ' => Some("ae"),
+        'œ' | 'Œ' => Some("oe"),
+        'ß' => Some("ss"),
+        '\u{2018}' | '\u{2019}' => Some("'"),
+        '\u{201C}' | '\u{201D}' => Some("\""),
+        _ => None,
+    }
+}
+
+fn fold_into_stack_buf(s: &str, buf: &mut [u8; 256]) -> Option<usize> {
+    let mut len = 0usize;
+    for ch in s.chars() {
+        if ch.is_ascii() {
+            if len >= buf.len() {
+                return None;
+            }
+            buf[len] = ch.to_ascii_lowercase() as u8;
+            len += 1;
+        } else if let Some(rep) = fold_latin_char(ch) {
+            let rb = rep.as_bytes();
+            if len + rb.len() > buf.len() {
+                return None;
+            }
+            buf[len..len + rb.len()].copy_from_slice(rb);
+            len += rb.len();
+        } else {
+            let mut tmp = [0u8; 4];
+            for lc in ch.to_lowercase() {
+                let enc = lc.encode_utf8(&mut tmp).as_bytes();
+                if len + enc.len() > buf.len() {
+                    return None;
+                }
+                buf[len..len + enc.len()].copy_from_slice(enc);
+                len += enc.len();
+            }
+        }
+    }
+    Some(len)
+}
+
+fn fold_to_owned_search_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii() {
+            out.push(ch.to_ascii_lowercase());
+        } else if let Some(rep) = fold_latin_char(ch) {
+            out.push_str(rep);
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+fn bytes_contains(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > hay.len() {
+        return false;
+    }
+    let first = needle[0];
+    let limit = hay.len() - needle.len();
+    for i in 0..=limit {
+        if hay[i] == first && hay[i + 1..i + needle.len()] == needle[1..] {
+            return true;
+        }
+    }
+    false
+}
+
+/// Zero-allocation case-insensitive (and Latin diacritic-folding) substring check against an
+/// already-lowercased `needle_low`.
 #[inline]
 pub(crate) fn contains_case_insensitive_low(haystack: &str, needle_low: &str) -> bool {
     if needle_low.is_empty() {
@@ -899,7 +987,16 @@ pub(crate) fn contains_case_insensitive_low(haystack: &str, needle_low: &str) ->
         }
         false
     } else {
-        haystack.to_lowercase().contains(needle_low)
+        let mut hbuf = [0u8; 256];
+        let mut nbuf = [0u8; 256];
+        if let (Some(hl), Some(nl)) = (
+            fold_into_stack_buf(haystack, &mut hbuf),
+            fold_into_stack_buf(needle_low, &mut nbuf),
+        ) {
+            bytes_contains(&hbuf[..hl], &nbuf[..nl])
+        } else {
+            fold_to_owned_search_string(haystack).contains(&fold_to_owned_search_string(needle_low))
+        }
     }
 }
 
@@ -945,7 +1042,8 @@ pub(crate) fn filter_cosmetic_indices(
         .filter(|(_, it)| {
             let q_ok = query_low.is_empty()
                 || contains_case_insensitive_low(&it.product, query_low)
-                || contains_case_insensitive_low(&it.asset_package, query_low);
+                || contains_case_insensitive_low(&it.asset_package, query_low)
+                || contains_case_insensitive_low(&it.asset_path, query_low);
             let hb_ok = hb_filter.map_or(true, |hb| body_hitbox_for_item(&it.product, &it.asset_package) == hb);
             let sw_ok = !swapped_only || is_pkg_swapped_in_state(&it.asset_package, active_swaps, cooked_dir);
             q_ok && hb_ok && sw_ok
