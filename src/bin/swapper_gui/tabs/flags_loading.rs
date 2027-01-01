@@ -108,7 +108,7 @@ impl RLSwapperGui {
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: Some(sd),
+                                        studio_delta: Some(Box::new(sd)),
                                     });
                                 }
                                 Err(e) => {
@@ -201,7 +201,7 @@ impl RLSwapperGui {
                                         message: msg,
                                         swapped_pkgs: recs,
                                         cleared_pkgs: vec![],
-                                        studio_delta: Some(sd),
+                                        studio_delta: Some(Box::new(sd)),
                                     });
                                 }
                                 Err(e) => {
@@ -437,12 +437,13 @@ impl RLSwapperGui {
                     list_frame().show(&mut cols[1], |ui| {
                         if ant_idxs.is_empty() {
                             ui.set_min_size(Vec2::new(ui.available_width(), list_h));
+                            let filtered = ant_list.is_some_and(|items| !items.is_empty()) && !self.flag_search.is_empty();
                             if paint_empty_with_action(
                                 ui,
                                 Vec2::new(ui.available_width(), list_h),
-                                "No Matching Antennas",
-                                "Try a different search term",
-                                if !self.flag_search.is_empty() { Some("Clear Search") } else { None },
+                                if filtered { "No Matching Antennas" } else { "No Antennas Found" },
+                                if filtered { "Try a different search term." } else { "Check the selected game folder." },
+                                filtered.then_some("Clear Search"),
                             ) {
                                 clear_flag_search = true;
                             }
@@ -451,7 +452,7 @@ impl RLSwapperGui {
                                 .id_salt("min_flag_ant_list")
                                 .auto_shrink([false, false])
                                 .max_height(list_h)
-                                .show_rows(ui, ROW_H_COMPACT + 2.0, ant_idxs.len(), |ui, range| {
+                                .show_rows(ui, ROW_H_COMPACT, ant_idxs.len(), |ui, range| {
                                     let Some(list) = ant_list else { return };
                                     for row in range {
                                         let Some(&ri) = ant_idxs.get(row) else { continue };
@@ -505,7 +506,7 @@ impl RLSwapperGui {
                                 .id_salt("min_loading_pkg_list")
                                 .auto_shrink([false, false])
                                 .max_height(list_h)
-                                .show_rows(ui, ROW_H_COMPACT + 2.0, self.loading_targets.len(), |ui, range| {
+                                .show_rows(ui, ROW_H_COMPACT, self.loading_targets.len(), |ui, range| {
                                     for row in range {
                                         let Some((lbl, pkg)) = self.loading_targets.get(row) else { continue };
                                         let swapped = if pkg == "__ALL_MAP_IMAGES__" {

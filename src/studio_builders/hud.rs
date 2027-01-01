@@ -368,6 +368,13 @@ pub fn build_custom_hud_with_legacy(
 
     // Clean up any leftover scoreboard modifications from earlier versions so the scoreboard stays vanilla.
     let legacy_cleared = restore_legacy_scoreboard_packages(cooked_dir);
+    let (message, modified_pkgs) = build_hud_only(cooked_dir, cfg)?;
+    Ok((message, modified_pkgs, legacy_cleared))
+}
+
+/// A selective preset merge must not reset unrelated scoreboard files.
+pub fn build_hud_only(cooked_dir: &Path, cfg: &HudStudioConfig) -> Result<(String, Vec<String>), String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
 
     let mut modified_pkgs = Vec::new();
     let mut total_sprites = 0usize;
@@ -451,7 +458,6 @@ pub fn build_custom_hud_with_legacy(
             modified_pkgs.len()
         ),
         modified_pkgs,
-        legacy_cleared,
     ))
 }
 

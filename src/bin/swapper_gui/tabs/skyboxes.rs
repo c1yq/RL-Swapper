@@ -284,7 +284,7 @@ impl RLSwapperGui {
                             egui::ScrollArea::vertical()
                                 .id_salt("sky_arenas_scroll")
                                 .max_height(list_h)
-                                .show_rows(lui, ROW_H_COMPACT + 2.0, filtered_idxs.len(), |sui, range| {
+                                .show_rows(lui, ROW_H_COMPACT, filtered_idxs.len(), |sui, range| {
                                     for pos in range {
                                         let ri = filtered_idxs[pos];
                                         let (ref title, ref pkg) = self.sky_arenas[ri];
@@ -380,7 +380,7 @@ impl RLSwapperGui {
                                 message: msg,
                                 swapped_pkgs: recs,
                                 cleared_pkgs,
-                                studio_delta: Some(sd),
+                                studio_delta: Some(Box::new(sd)),
                             });
                         }
                         Err(e) => {
@@ -489,7 +489,7 @@ impl RLSwapperGui {
                                 message: msg,
                                 swapped_pkgs: recs,
                                 cleared_pkgs,
-                                studio_delta: sd_opt,
+                                studio_delta: sd_opt.map(Box::new),
                             });
                         }
                         Err(e) => {

@@ -3,6 +3,21 @@
 use crate::*;
 
 impl RLSwapperGui {
+    pub(crate) fn refresh_workshop_library(&mut self) {
+        let selected = self.workshop_library.get(self.workshop_selected_idx).map(|m| &m.id);
+        let library = list_library_maps();
+        self.workshop_selected_idx = selected.and_then(|id| library.iter().position(|m| &m.id == id))
+            .unwrap_or_else(|| self.workshop_selected_idx.min(library.len().saturating_sub(1)));
+        self.workshop_library = library;
+        self.workshop_local_thumb = (String::new(), None);
+        self.workshop_cached_tex_count = count_cached_workshop_textures();
+        self.workshop_missing_deps = self.workshop_library.get(self.workshop_selected_idx)
+            .map(|entry| scan_upk_external_dependencies(
+                &get_workshop_library_dir().join(&entry.id).join(&entry.map_file_rel),
+                Path::new(&self.cooked_dir)))
+            .unwrap_or_default();
+    }
+
     // ── 6. Workshop Maps ─────────────────────────────────────────────────────
     pub(crate) fn render_workshop_maps_studio(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let underpass_active = self.is_pkg_swapped(WORKSHOP_SAFE_SLOT);
@@ -22,11 +37,13 @@ impl RLSwapperGui {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 let sel_opt = self.workshop_library.get(self.workshop_selected_idx).cloned();
-                let can_load = !self.is_busy && !self.rl_restarting && sel_opt.is_some();
+                let can_load = !self.is_busy && !self.rl_restarting && !self.rl_running && sel_opt.is_some();
                 let disabled_tip = if sel_opt.is_none() {
                     Some("Download or import a map first")
                 } else if self.rl_restarting {
                     Some("Waiting for Rocket League to restart")
+                } else if self.rl_running {
+                    Some("Close Rocket League before loading a Workshop map")
                 } else {
                     Some("Waiting for the current task to finish")
                 };
@@ -36,9 +53,10 @@ impl RLSwapperGui {
                 if underpass_active
                     && rui
                         .add_enabled(
-                            !self.is_busy && !self.rl_restarting,
+                            !self.is_busy && !self.rl_restarting && !self.rl_running,
                             header_button("Restore Underpass", CORAL),
                         )
+                        .on_disabled_hover_text(if self.rl_running { "Close Rocket League before restoring Underpass" } else { "Waiting for the current task to finish" })
                         .clicked()
                 {
                     self.restore_target_pkg(WORKSHOP_SAFE_SLOT, "Underpass");
@@ -92,13 +110,13 @@ impl RLSwapperGui {
             ui.add_space(8.0);
         }
 
-        if self.workshop_online_items.is_empty()
+        if self.snap_state.is_none() && self.workshop_online_items.is_empty()
             && !self.workshop_online_loading
             && !self.workshop_online_attempted
         {
             self.workshop_online_loading = true;
             self.workshop_online_attempted = true;
-            self.spawn_op_with_repaint(|tx| {
+            self.spawn_background(BackgroundJob::WorkshopCatalog, |tx| {
                 let _ = tx.send(WorkerEvent::WorkshopCatalogDone(fetch_all_online_workshop_maps(
                     false,
                 )));
@@ -127,7 +145,7 @@ impl RLSwapperGui {
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if ui.add(pill_button("Import Map", TEXT_PRIMARY)).clicked() {
+                if ui.add_enabled(!self.is_busy, pill_button("Import Map", TEXT_PRIMARY)).clicked() {
                     trigger_import = true;
                 }
                 let cached_tex_cnt = self.workshop_cached_tex_count;
@@ -150,13 +168,15 @@ impl RLSwapperGui {
                     trigger_dl_textures = true;
                 }
                 if ui
-                    .add_enabled(!self.workshop_online_loading, pill_button("Refresh", TEXT_SECONDARY))
+                    .add_enabled(!self.is_busy && !self.workshop_online_loading, pill_button("Refresh", TEXT_SECONDARY))
+                    .on_hover_text("Refresh your local library and the online catalog")
                     .clicked()
                 {
+                    self.refresh_workshop_library();
                     self.workshop_online_loading = true;
                     self.workshop_online_failed_thumbs.clear();
                     self.workshop_online_pending_thumbs.clear();
-                    self.spawn_op_with_repaint(|tx| {
+                    self.spawn_background(BackgroundJob::WorkshopCatalog, |tx| {
                         let _ = tx.send(WorkerEvent::WorkshopCatalogDone(
                             fetch_all_online_workshop_maps(true),
                         ));
@@ -230,46 +250,23 @@ impl RLSwapperGui {
                                 let dir = get_workshop_library_dir().join(&sel.id);
                                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
                             }
+                            let in_use = self.state.uses_workshop_map(&sel.id);
                             if confirm_danger_button(
                                 ui,
                                 ("ws_del_map", &sel.id),
-                                !self.is_busy,
+                                !self.is_busy && !in_use,
                                 "Delete Map",
                                 "Confirm Delete",
                                 CTRL_H,
-                                Some("Waiting for the current task to finish"),
+                                Some(if in_use { "Restore Underpass on the installation using this map first" }
+                                    else { "Waiting for the current task to finish" }),
                             ) {
-                                match delete_library_map(&sel) {
-                                    Ok(()) => {
-                                        if self.state.active_studio.workshop_map_id.as_deref()
-                                            == Some(sel.id.as_str())
-                                        {
-                                            self.state.active_studio.workshop_map_id = None;
-                                            self.save_state();
-                                        }
-                                        self.workshop_library = list_library_maps();
-                                        self.workshop_selected_idx = 0;
-                                        self.workshop_local_thumb = (String::new(), None);
-                                        self.workshop_missing_deps = self
-                                            .workshop_library
-                                            .first()
-                                            .map(|first| {
-                                                scan_upk_external_dependencies(
-                                                    &get_workshop_library_dir()
-                                                        .join(&first.id)
-                                                        .join(&first.map_file_rel),
-                                                    Path::new(&self.cooked_dir),
-                                                )
-                                            })
-                                            .unwrap_or_default();
-                                        self.status_is_error = false;
-                                        self.status_text = format!("Deleted map '{}'", sel.name);
-                                    }
-                                    Err(e) => {
-                                        self.status_is_error = true;
-                                        self.status_text = e;
-                                    }
-                                }
+                                self.is_busy = true;
+                                self.status_text = format!("Checking files for '{}'...", sel.name);
+                                self.spawn_op_with_repaint(move |tx| {
+                                    let result = delete_library_map(&sel).map(|()| sel.name);
+                                    let _ = tx.send(WorkerEvent::WorkshopDeleteDone(result));
+                                });
                             }
                         }
                     });
@@ -382,7 +379,7 @@ impl RLSwapperGui {
                             .id_salt("min_ws_lib")
                             .auto_shrink([false, false])
                             .max_height(left_list_h)
-                            .show_rows(ui, 30.0, lib.len(), |ui, range| {
+                            .show_rows(ui, ROW_H_COMPACT, lib.len(), |ui, range| {
                                 for i in range {
                                     let is_active_ws = active_ws_id == Some(lib[i].id.as_str());
                                     let extra_tag = if is_active_ws {
@@ -459,7 +456,7 @@ impl RLSwapperGui {
                             search_line(sui, &mut self.workshop_online_search, "Search maps...");
                         });
                         let src_lbl = match self.workshop_source_filter {
-                            1 => "Bakkes",
+                            1 => "Modify",
                             2 => "Lethamyr",
                             3 => "Steam",
                             _ => "All",
@@ -471,7 +468,7 @@ impl RLSwapperGui {
                                 dui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 for (sid, lbl) in [
                                     (0usize, "All Sources"),
-                                    (1, "BakkesPlugins"),
+                                    (1, "Modify (BakkesPlugins)"),
                                     (2, "Lethamyr"),
                                     (3, "Steam"),
                                 ] {
@@ -519,6 +516,13 @@ impl RLSwapperGui {
                                 "Loading Catalog...",
                                 "Fetching online Workshop maps",
                             );
+                        } else if online.is_empty() {
+                            paint_empty_preview(
+                                ui,
+                                Vec2::new(ui.available_width(), right_list_h),
+                                "No Online Maps Available",
+                                "Use Refresh to retry or import a local map.",
+                            );
                         } else if paint_empty_with_action(
                             ui,
                             Vec2::new(ui.available_width(), right_list_h),
@@ -533,7 +537,7 @@ impl RLSwapperGui {
                             .id_salt("min_ws_online")
                             .auto_shrink([false, false])
                             .max_height(right_list_h)
-                            .show_rows(ui, 54.0, ws_idxs.len(), |ui, range| {
+                            .show_rows(ui, 50.0, ws_idxs.len(), |ui, range| {
                                 for r in range {
                                     let Some(&real_i) = ws_idxs.get(r) else { continue };
                                     let Some(item) = online.get(real_i) else { continue };
@@ -750,7 +754,7 @@ impl RLSwapperGui {
                 );
             }
             if let Some(di) = dbl_pick_lib {
-                if !self.is_busy && !self.rl_restarting {
+                if !self.is_busy && !self.rl_restarting && !self.rl_running {
                     if let Some(entry) = self.workshop_library.get(di).cloned() {
                         load_sel = Some(entry);
                     }

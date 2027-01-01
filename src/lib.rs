@@ -8,6 +8,7 @@ pub mod mesh_3d;
 pub mod studio_builders;
 pub mod updater;
 pub mod graphics_ini;
+pub mod ini_backup;
 pub mod input_ini;
 pub mod coalesced;
 pub mod replays;

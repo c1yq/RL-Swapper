@@ -53,6 +53,7 @@ impl RLSwapperGui {
     // ── Controller Deadzones & Bindings (`TAInput.ini`) ─────────────────────
     pub(crate) fn render_controls_ini_tab(&mut self, ui: &mut egui::Ui) {
         let ini_exists = self.inp_ini_exists;
+        let compact = ui.available_width() < 710.0;
 
         ui.horizontal(|ui| {
             ui.label(
@@ -67,7 +68,7 @@ impl RLSwapperGui {
             }
             if self.inp_has_backup {
                 ui.add_space(4.0);
-                status_badge(ui, "Backup Saved", MINT, true);
+                status_badge(ui, if compact { "Backup" } else { "Backup Saved" }, MINT, true);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
@@ -113,31 +114,7 @@ impl RLSwapperGui {
                         .on_hover_text("Restore original controls config from backup")
                         .clicked()
                 {
-                    match restore_input_ini_backup() {
-                        Ok(msg) => {
-                            if let Some((cfg, ro, bak)) = read_current_input_settings() {
-                                self.inp_cfg = cfg;
-                                self.inp_ini_readonly_now = ro;
-                                self.inp_has_backup = bak;
-                                self.inp_ini_exists = true;
-                            } else {
-                                self.inp_has_backup = false;
-                                self.inp_ini_readonly_now = false;
-                                self.inp_ini_exists = ta_input_ini_path().is_some_and(|p| p.is_file());
-                            }
-                            self.state.active_swaps.remove("tainput.ini");
-                            self.state.swap_history.retain(|x| x != "tainput.ini");
-                            self.bump_swaps_revision();
-                            self.save_state();
-                            self.refresh_health_report();
-                            self.status_is_error = false;
-                            self.status_text = msg;
-                        }
-                        Err(e) => {
-                            self.status_is_error = true;
-                            self.status_text = e;
-                        }
-                    }
+                    self.restore_target_pkg("TAInput.ini", "Controls");
                 }
                 if rui
                     .add_enabled(!self.is_busy, header_button("Import Config", TEXT_SECONDARY))
@@ -178,7 +155,8 @@ impl RLSwapperGui {
                     }
                 }
                 if let Some(ref p) = self.inp_config_dir_cache {
-                    if rui.add(header_button("Open Folder", TEXT_MUTED)).clicked() {
+                    if rui.add(header_button(if compact { "Folder" } else { "Open Folder" }, TEXT_MUTED))
+                        .on_hover_text(p.display().to_string()).clicked() {
                         let _ = std::process::Command::new("explorer").arg(p).spawn();
                     }
                 }
@@ -193,7 +171,11 @@ impl RLSwapperGui {
                     ui,
                     Vec2::new(ui.available_width(), 220.0),
                     "Controls Config Not Found",
-                    "Launch Rocket League once so your controls config file is created",
+                    if self.inp_has_backup {
+                        "Use Restore above to recover your saved controls."
+                    } else {
+                        "Launch Rocket League once to create your controls config."
+                    },
                     Some("Retry Scan"),
                 ) {
                     if let Some((cfg, ro, bak)) = read_current_input_settings() {
@@ -250,6 +232,7 @@ impl RLSwapperGui {
                                 Vec2::new(left_w, 30.0),
                                 Layout::top_down(Align::LEFT),
                                 |lui| {
+                                    lui.set_min_width(left_w);
                                     lui.spacing_mut().item_spacing.y = 1.0;
                                     lui.add(
                                         egui::Label::new(
@@ -262,7 +245,7 @@ impl RLSwapperGui {
                                         egui::Label::new(
                                             RichText::new(desc).font(font_xs()).color(TEXT_MUTED),
                                         )
-                                        .truncate()
+                                        .wrap()
                                         .selectable(false),
                                     )
                                     .on_hover_text(desc);
@@ -300,7 +283,7 @@ impl RLSwapperGui {
                     let tr_txt = format!("{:.2}", self.inp_cfg.trigger_deadzone);
                     slider_row(
                         "Trigger Deadzone (L2 / R2)",
-                        "Lower values engage throttle and brake sooner (0.01-0.03 = instant)",
+                        "Set 0.01–0.03 for instant throttle and brake input.",
                         &mut self.inp_cfg.trigger_deadzone,
                         0.00..=0.30,
                         0.01,
@@ -310,7 +293,7 @@ impl RLSwapperGui {
                     let ls_txt = format!("{:.1}", self.inp_cfg.look_scale);
                     slider_row(
                         "Camera Swivel Base Scale",
-                        "Base multiplier applied before in-game Swivel Speed (default 20.0)",
+                        "Multiplies in-game swivel speed. Default is 20.0.",
                         &mut self.inp_cfg.look_scale,
                         5.0..=40.0,
                         0.5,
@@ -320,7 +303,7 @@ impl RLSwapperGui {
                     let tap_txt = format!("{:.2}s", self.inp_cfg.tap_time);
                     slider_row(
                         "Tap vs. Hold Threshold",
-                        "Hold duration before tap/hold bindings trigger their Hold action",
+                        "How long a press takes to register as a hold.",
                         &mut self.inp_cfg.tap_time,
                         0.10..=0.80,
                         0.01,
@@ -330,7 +313,7 @@ impl RLSwapperGui {
                     let dt_txt = format!("{:.2}s", self.inp_cfg.double_tap_time);
                     slider_row(
                         "Double-Tap Window",
-                        "Maximum time between presses for double-tap bindings (default 0.25s)",
+                        "Maximum gap between taps. Default is 0.25 seconds.",
                         &mut self.inp_cfg.double_tap_time,
                         0.10..=0.50,
                         0.01,
@@ -357,7 +340,7 @@ impl RLSwapperGui {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "Set stick deadzone and steering sensitivity inside Rocket League -> Controls; custom keybindings are kept intact.",
+                        "Set stick deadzone and steering sensitivity in Rocket League > Controls. Your custom keybindings stay intact.",
                     )
                     .font(font_xs())
                     .color(TEXT_MUTED),
@@ -390,15 +373,24 @@ impl RLSwapperGui {
         }
         if self.coalesced_archive.is_none() && !self.coalesced_selected_file.is_empty() {
             self.coalesced_load_attempted = true;
-            if let Ok(arc) = load_coalesced_from_cooked(cdir, &self.coalesced_selected_file) {
-                self.coalesced_archive = Some(arc);
-                self.coalesced_dirty = false;
-                self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
+            self.coalesced_source = None;
+            match text_edits::load_for_editor(cdir, &self.coalesced_selected_file) {
+                Ok((arc, digest)) => {
+                    self.coalesced_source = Some(digest);
+                    self.coalesced_archive = Some(arc);
+                    self.coalesced_dirty = false;
+                    self.coalesced_rev = self.coalesced_rev.wrapping_add(1);
+                }
+                Err(e) => {
+                    self.status_text = e;
+                    self.status_is_error = true;
+                }
             }
         }
     }
 
     pub(crate) fn render_coalesced_text_tab(&mut self, ui: &mut egui::Ui) {
+        if self.is_busy { ui.disable(); }
         self.ensure_coalesced_loaded();
 
         let langs = self.coalesced_langs.clone();
@@ -442,8 +434,15 @@ impl RLSwapperGui {
                         self.is_busy = true;
                         let cdir = PathBuf::from(&self.cooked_dir);
                         let fname = cur_file.clone();
+                        let source = self.coalesced_source.clone();
                         self.spawn_op_with_repaint(move |tx| {
                             let target_p = cdir.join(&fname);
+                            if let Err(message) = text_edits::verify_editor_source(&target_p, source.as_deref()) {
+                                let _ = tx.send(WorkerEvent::OperationDone {
+                                    success: false, message, swapped_pkgs: vec![], cleared_pkgs: vec![], studio_delta: None,
+                                });
+                                return;
+                            }
                             let had_bak = package_needs_restore(&target_p);
                             let base_arc = match load_pristine_coalesced_from_cooked(&cdir, &fname) {
                                 Ok(arc) => arc,
@@ -508,7 +507,7 @@ impl RLSwapperGui {
                                     message: "No changes from default text".into(),
                                     swapped_pkgs: vec![],
                                     cleared_pkgs: vec![],
-                                    studio_delta: Some(sd),
+                                    studio_delta: Some(Box::new(sd)),
                                 });
                                 return;
                             }
@@ -534,7 +533,7 @@ impl RLSwapperGui {
                                         ),
                                         swapped_pkgs: vec![],
                                         cleared_pkgs: vec![fname],
-                                        studio_delta: Some(sd),
+                                        studio_delta: Some(Box::new(sd)),
                                     });
                                 } else {
                                     let _ = tx.send(WorkerEvent::OperationDone {
@@ -574,7 +573,7 @@ impl RLSwapperGui {
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: Some(sd),
+                                        studio_delta: Some(Box::new(sd)),
                                     });
                                 }
                                 Err(e) => {
@@ -684,11 +683,7 @@ impl RLSwapperGui {
             ui.add_space(6.0);
 
             if let Some(nl) = next_lang {
-                self.coalesced_selected_file = nl;
-                self.coalesced_archive = None;
-                self.coalesced_dirty = false;
-                self.coalesced_load_attempted = false;
-                self.ensure_coalesced_loaded();
+                self.change_language(nl);
             }
             if let Some(pack_id) = apply_pack {
                 if let Some(ref mut arc) = self.coalesced_archive {
@@ -783,7 +778,7 @@ impl RLSwapperGui {
                         .id_salt("coal_rows_scroll")
                         .auto_shrink([false, false])
                         .max_height((ah - 18.0).max(150.0))
-                        .show_rows(lui, 32.0, rows.len(), |sui, range| {
+                        .show_rows(lui, CTRL_H, rows.len(), |sui, range| {
                             for r_idx in range {
                                 let (fi, si, ei) = rows[r_idx];
                                 let label_txt = {

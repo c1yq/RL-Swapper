@@ -4,21 +4,39 @@ use crate::*;
 
 impl RLSwapperGui {
     pub(crate) fn ensure_replays_loaded(&mut self) {
-        if self.replays_dirty && !self.replays_loading {
+        if self.snap_state.is_none() && self.replays_dirty && !self.replays_loading {
             self.replays_loading = true;
-            self.spawn_op_with_repaint(|tx| {
+            self.spawn_background(BackgroundJob::ReplayScan, |tx| {
                 let _ = tx.send(WorkerEvent::ReplayListReady(list_all_replays()));
             });
             self.replays_dirty = false;
-            self.replays_confirm_delete = None;
         }
     }
 
+    pub(crate) fn accept_replay_list(&mut self, replays: Vec<ReplaySummary>) {
+        // Refresh can reorder matches. Keep the draft only for the same unchanged replay.
+        if let Some(path) = self.replays_rename_path.as_ref() {
+            if let Some(next) = replays.iter().find(|r| r.path == *path) {
+                let unchanged = self.replays_cache.iter().any(|old| {
+                    old.path == *path && old.header_digest == next.header_digest
+                        && old.modified_epoch == next.modified_epoch && old.size_bytes == next.size_bytes
+                });
+                if !unchanged {
+                    self.replays_rename_buf.clone_from(&next.replay_name);
+                }
+            } else {
+                self.replays_rename_path = None;
+                self.replays_rename_buf.clear();
+            }
+        }
+        self.replays_cache = replays;
+        self.replays_loading = false;
+        self.replays_rev = self.replays_rev.wrapping_add(1);
+    }
+
     pub(crate) fn sync_replay_selection(&mut self) -> &[usize] {
-        let was_dirty = std::mem::take(&mut self.replays_refreshed);
         let trimmed = self.replays_search.trim();
-        let need_rebuild = was_dirty
-            || self.replays_filter_key.0 != trimmed
+        let need_rebuild = self.replays_filter_key.0 != trimmed
             || self.replays_filter_key.1 != self.replays_cache.len()
             || self.replays_filter_key.2 != self.replays_rev;
         if need_rebuild {
@@ -52,9 +70,6 @@ impl RLSwapperGui {
                     .unwrap_or(0);
             }
         }
-        if was_dirty {
-            self.replays_rename_path = None;
-        }
         if self.replays_selected_idx >= self.replays_cached_idxs.len() {
             self.replays_selected_idx = self.replays_cached_idxs.len().saturating_sub(1);
         }
@@ -80,11 +95,9 @@ impl RLSwapperGui {
             if self.replays_rename_path.as_ref() != Some(&sel.path) {
                 self.replays_rename_path = Some(sel.path.clone());
                 self.replays_rename_buf = sel.replay_name.clone();
-                self.replays_confirm_delete = None;
             }
-        } else {
+        } else if !self.replays_loading {
             self.replays_rename_path = None;
-            self.replays_confirm_delete = None;
         }
 
         ui.horizontal(|ui| {
@@ -121,11 +134,18 @@ impl RLSwapperGui {
                     });
                 }
                 if rui
-                    .add_enabled(!self.replays_loading, header_button("Refresh", TEXT_SECONDARY))
+                    .add_enabled(!self.is_busy && !self.replays_loading, header_button("Refresh", TEXT_SECONDARY))
                     .clicked()
                 {
                     self.replays_dirty = true;
                     rui.ctx().request_repaint();
+                }
+                if rui.add(header_button("Backups", TEXT_SECONDARY)).on_hover_text("Open saved and removed replays").clicked() {
+                    let folder = get_swapper_hub_dir().join("Backups/Replays");
+                    if let Err(e) = fs::create_dir_all(&folder).and_then(|_| std::process::Command::new("explorer").arg(folder).spawn()) {
+                        self.status_text = format!("Could not open replay backups · {e}");
+                        self.status_is_error = true;
+                    }
                 }
                 if rui.add(header_button("Open Folder", TEXT_SECONDARY)).clicked() {
                     let target_dir = selected
@@ -141,6 +161,20 @@ impl RLSwapperGui {
                 }
             });
         });
+        if let Some(saved) = self.last_archived_replay.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Replay removed · recovery copy saved").font(font_sm()).color(LEMON))
+                    .on_hover_text(saved.copy.display().to_string());
+                if ui.add_enabled(!self.is_busy && !self.replays_loading, pill_button("Undo removal", MINT)).clicked() {
+                    self.is_busy = true;
+                    self.status_text = "Restoring replay...".into();
+                    self.spawn_op_with_repaint(move |tx| {
+                        let result = saved.restore().map(|_| ReplayChange::Restored(saved.original));
+                        let _ = tx.send(WorkerEvent::ReplayChangeDone(result));
+                    });
+                }
+            });
+        }
         ui.add_space(10.0);
 
         surface_frame().show(ui, |ui| {
@@ -148,15 +182,13 @@ impl RLSwapperGui {
             let mut pick_pos = None;
             let mut clear_search = false;
             let sel_pos = self.replays_selected_idx;
-            let list_h = (ui.available_height() - 56.0).max(180.0);
             let has_search = !self.replays_search.trim().is_empty();
 
             ui.columns(2, |cols| {
                 cols[0].vertical(|ui| {
-                    if search_line(ui, &mut self.replays_search, "Search name, arena, player, date...") {
-                        self.replays_confirm_delete = None;
-                    }
+                    search_line(ui, &mut self.replays_search, "Search name, arena, player, date...");
                     ui.add_space(6.0);
+                    let list_h = (ui.available_height() - list_frame().inner_margin.sum().y).max(130.0);
                     list_frame().show(ui, |lui| {
                         if self.replays_loading {
                             lui.set_min_size(Vec2::new(lui.available_width(), list_h));
@@ -175,7 +207,7 @@ impl RLSwapperGui {
                                 if has_search {
                                     "Try another search term"
                                 } else {
-                                    "Save a match replay in Rocket League to view it here"
+                                    "Save a replay in Rocket League to see it here."
                                 },
                                 if has_search { Some("Clear Search") } else { None },
                             ) {
@@ -186,7 +218,7 @@ impl RLSwapperGui {
                                 .id_salt("replays_list_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(list_h)
-                                .show_rows(lui, 54.0, self.replays_cached_idxs.len(), |sui, range| {
+                                .show_rows(lui, 48.0, self.replays_cached_idxs.len(), |sui, range| {
                                     for pos in range {
                                         let Some(&ri) = self.replays_cached_idxs.get(pos) else {
                                             continue;
@@ -268,7 +300,11 @@ impl RLSwapperGui {
                     });
                 });
 
-                cols[1].vertical(|ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("replay_details", self.replays_rename_path.as_ref()))
+                    .auto_shrink([false, false])
+                    .max_height(cols[1].available_height())
+                    .show(&mut cols[1], |ui| {
                     if let Some(ref r) = selected {
                         well_frame().show(ui, |wui| {
                             wui.set_min_width(wui.available_width());
@@ -278,6 +314,9 @@ impl RLSwapperGui {
                                 r.replay_name.as_str()
                             };
                             wui.horizontal(|hui| {
+                                if !r.crc_valid {
+                                    status_badge(hui, "Damaged", CORAL, false);
+                                }
                                 hui.add(
                                     egui::Label::new(
                                         RichText::new(disp_title)
@@ -286,12 +325,7 @@ impl RLSwapperGui {
                                             .strong(),
                                     )
                                     .truncate(),
-                                );
-                                if !r.crc_valid {
-                                    hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                        status_badge(rui, "Damaged", CORAL, false);
-                                    });
-                                }
+                                ).on_hover_text(disp_title);
                             });
                             wui.add_space(6.0);
                             let mode_lbl = match (r.team_size, r.match_type.as_str()) {
@@ -320,7 +354,7 @@ impl RLSwapperGui {
                                                         RichText::new(val).font(font_sm()).color(col),
                                                     )
                                                     .truncate(),
-                                                );
+                                                ).on_hover_text(val);
                                             },
                                         );
                                     };
@@ -371,9 +405,7 @@ impl RLSwapperGui {
                                     .color(TEXT_MUTED),
                             );
                             wui.add_space(4.0);
-                            let name_changed =
-                                self.replays_rename_buf.trim() != r.replay_name.trim();
-                            let can_rename = !self.is_busy && r.crc_valid && name_changed;
+                            let enter = submitted_text_box(wui, &self.replays_rename_buf);
                             let mut trigger_rename = false;
                             wui.horizontal(|hui| {
                                 let rw = (hui.available_width() - 96.0).max(110.0);
@@ -384,6 +416,9 @@ impl RLSwapperGui {
                                         "Enter replay name...",
                                     );
                                 });
+                                let name_changed = self.replays_rename_buf.trim() != r.replay_name.trim();
+                                let can_rename = !self.is_busy && r.crc_valid && name_changed;
+                                trigger_rename = can_rename && enter;
                                 let rename_tip = if !r.crc_valid {
                                     "Header checksum failed — you can still export a copy"
                                 } else if self.is_busy {
@@ -399,29 +434,19 @@ impl RLSwapperGui {
                                     trigger_rename = true;
                                 }
                             });
-                            if can_rename
-                                && wui.input(|i| i.key_pressed(egui::Key::Enter))
-                                && wui.memory(|m| m.focused().is_some())
-                            {
-                                trigger_rename = true;
-                            }
                             if trigger_rename {
-                                match rename_replay_in_place(&r.path, &self.replays_rename_buf) {
-                                    Ok(()) => {
-                                        self.status_is_error = false;
-                                        self.status_text = "Renamed replay".into();
-                                        self.replays_dirty = true;
-                                        wui.ctx().request_repaint();
-                                    }
-                                    Err(e) => {
-                                        self.status_is_error = true;
-                                        self.status_text = e;
-                                    }
-                                }
+                                self.is_busy = true;
+                                self.status_text = "Saving replay name...".into();
+                                let selected = r.clone();
+                                let name = self.replays_rename_buf.clone();
+                                self.spawn_op_with_repaint(move |tx| {
+                                    let result = rename_selected_replay(&selected, &name).map(|_| ReplayChange::Renamed);
+                                    let _ = tx.send(WorkerEvent::ReplayChangeDone(result));
+                                });
                             }
                             wui.add_space(8.0);
                             wui.horizontal_wrapped(|hui| {
-                                if hui.add(pill_button("Export Replay...", TEXT_PRIMARY)).clicked() {
+                                if hui.add_enabled(!self.is_busy, pill_button("Export Replay...", TEXT_PRIMARY)).clicked() {
                                     let default_nm = if r.replay_name.is_empty() {
                                         r.filename.clone()
                                     } else {
@@ -432,40 +457,33 @@ impl RLSwapperGui {
                                         .add_filter("Rocket League Replay", &["replay"])
                                         .save_file()
                                     {
-                                        match export_replay_copy(&r.path, &dest) {
-                                            Ok(()) => {
-                                                self.status_is_error = false;
-                                                self.status_text =
-                                                    format!("Exported replay to {}", dest.display());
-                                            }
-                                            Err(e) => {
-                                                self.status_is_error = true;
-                                                self.status_text = e;
-                                            }
-                                        }
+                                        self.is_busy = true;
+                                        self.status_is_error = false;
+                                        self.status_text = "Verifying replay export...".into();
+                                        let selected = r.clone();
+                                        self.spawn_op_with_repaint(move |tx| {
+                                            let result = export_selected_replay(&selected, &dest)
+                                                .map(|_| ReplayChange::Exported(dest));
+                                            let _ = tx.send(WorkerEvent::ReplayChangeDone(result));
+                                        });
                                     }
                                 }
                                 if confirm_danger_button(
                                     hui,
-                                    ("replay_del", &r.path),
+                                    ("replay_del", &r.path, &r.header_digest, self.replays_rev),
                                     !self.is_busy,
                                     "Delete Replay",
                                     "Confirm Delete",
                                     CTRL_H,
                                     Some("Waiting for the current task to finish"),
                                 ) {
-                                    match fs::remove_file(&r.path) {
-                                        Ok(()) => {
-                                            self.status_is_error = false;
-                                            self.status_text = format!("Deleted {}", r.filename);
-                                            self.replays_dirty = true;
-                                            hui.ctx().request_repaint();
-                                        }
-                                        Err(e) => {
-                                            self.status_is_error = true;
-                                            self.status_text = format!("Delete failed: {e}");
-                                        }
-                                    }
+                                    self.is_busy = true;
+                                    self.status_text = "Verifying replay recovery copy...".into();
+                                    let selected = r.clone();
+                                    self.spawn_op_with_repaint(move |tx| {
+                                        let result = archive_replay(&selected).map(ReplayChange::Archived);
+                                        let _ = tx.send(WorkerEvent::ReplayChangeDone(result));
+                                    });
                                 }
                             });
                         });
@@ -486,7 +504,7 @@ impl RLSwapperGui {
                                         .color(TEXT_MUTED),
                                 );
                             } else {
-                                let gh = (wui.available_height() - 18.0).clamp(80.0, 240.0);
+                                let gh = wui.available_height().clamp(80.0, 240.0);
                                 egui::ScrollArea::vertical()
                                     .id_salt("replay_goals_scroll")
                                     .auto_shrink([false, false])
@@ -508,7 +526,8 @@ impl RLSwapperGui {
                                                         .font(font_xs())
                                                         .color(t_col),
                                                 );
-                                                hui.add(
+                                                let name_width = (hui.available_width() - 60.0).max(40.0);
+                                                hui.add_sized([name_width, 18.0],
                                                     egui::Label::new(
                                                         RichText::new(format!(
                                                             "#{} {}",
@@ -519,7 +538,7 @@ impl RLSwapperGui {
                                                         .color(TEXT_PRIMARY),
                                                     )
                                                     .truncate(),
-                                                );
+                                                ).on_hover_text(&g.player_name);
                                                 hui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |rui| {
@@ -538,7 +557,7 @@ impl RLSwapperGui {
                     } else {
                         paint_empty_preview(
                             ui,
-                            Vec2::new(ui.available_width(), list_h),
+                            Vec2::new(ui.available_width(), ui.available_height().max(100.0)),
                             if self.replays_loading {
                                 "Loading..."
                             } else {
@@ -547,7 +566,7 @@ impl RLSwapperGui {
                             if self.replays_loading {
                                 ""
                             } else {
-                                "Choose a replay on the left to inspect, rename, or export"
+                                "Select a match to view details, rename it, or export a copy."
                             },
                         );
                     }
@@ -562,7 +581,6 @@ impl RLSwapperGui {
                     self.replays_selected_idx = pos;
                     self.replays_rename_path = None;
                 }
-                self.replays_confirm_delete = None;
             }
         });
     }

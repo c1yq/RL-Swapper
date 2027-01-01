@@ -1,6 +1,28 @@
 //! Cosmetics dual-picker swapper view.
 
 use crate::*;
+use std::borrow::Cow;
+
+// InstalledCatalog sorts each slot by product name. Use that order, even after
+// filtering or pinning, so a variant retains its label in both pickers.
+fn picker_label(list: &[CatalogItem], index: usize) -> Cow<'_, str> {
+    let item = &list[index];
+    let same_name = |other: &&CatalogItem| other.product.eq_ignore_ascii_case(&item.product);
+    let peers = list[..index].iter().rev().take_while(same_name)
+        .chain(list[index + 1..].iter().take_while(same_name));
+    let mut duplicate = false;
+    for peer in peers {
+        duplicate = true;
+        if item.quality.is_empty() || item.quality.eq_ignore_ascii_case(&peer.quality) {
+            return Cow::Owned(format!("{} · #{}", item.product, item.id));
+        }
+    }
+    if duplicate {
+        Cow::Owned(format!("{} · {}", item.product, item.quality))
+    } else {
+        Cow::Borrowed(&item.product)
+    }
+}
 
 impl RLSwapperGui {
     // ── 1. Cosmetics View (Clean Dual Pickers + Plain-English Labels) ────────
@@ -46,9 +68,6 @@ impl RLSwapperGui {
 
         // Clean Header Bar
         ui.horizontal(|ui| {
-            let donor_nm = want_item.as_ref().map(|w| w.product.as_str()).unwrap_or("Pick an item");
-            let target_nm = have_item.as_ref().map(|h| h.product.as_str()).unwrap_or("Pick an owned item");
-
             let preview_key = want_item.as_ref().map(|w| {
                 Self::queue_item_icon(
                     &self.icon_job_tx,
@@ -75,14 +94,16 @@ impl RLSwapperGui {
                 .and_then(|h| self.state.active_swaps.get(&h.asset_package.to_lowercase()));
             let target_swapped = have_item.as_ref().map_or(false, |h| self.is_pkg_swapped(&h.asset_package));
             let reserve = 255.0
-                + if is_body_slot { 136.0 } else { 0.0 }
+                + if is_body_slot && want_item.is_some() && have_item.is_some() { 136.0 } else { 0.0 }
                 + if target_swapped { 84.0 } else { 0.0 };
             let headline_w = (ui.available_width() - reserve).max(130.0);
             ui.allocate_ui_with_layout(Vec2::new(headline_w, 36.0), Layout::left_to_right(Align::Center), |hui| {
-                let h_txt = if donor_nm == target_nm {
-                    donor_nm.to_string()
-                } else {
-                    format!("{} -> {}", donor_nm, target_nm)
+                let h_txt = match (&want_item, &have_item) {
+                    (Some(w), Some(h)) if w.product == h.product => w.product.clone(),
+                    (Some(w), Some(h)) => format!("{} -> {}", w.product, h.product),
+                    (Some(_), None) => "Choose an owned item".to_string(),
+                    (None, Some(_)) => "Choose an item to use".to_string(),
+                    (None, None) => "Cosmetics".to_string(),
                 };
                 hui.add(
                     egui::Label::new(RichText::new(&h_txt).font(font_xl()).color(TEXT_PRIMARY))
@@ -149,6 +170,8 @@ impl RLSwapperGui {
                 }
             } else if target_swapped {
                 "Swapped".into()
+            } else if have_item.is_none() {
+                "No selection".into()
             } else {
                 "Original".into()
             };
@@ -622,6 +645,19 @@ impl RLSwapperGui {
             let sel_w = self.selected_want_idx;
             let sel_h = self.selected_have_idx;
             let cooked_ok = self.cooked_dir_exists;
+            let empty_picker = |ui: &mut egui::Ui, height: f32, filtered: bool| {
+                let (title, tip, action) = if !cooked_ok {
+                    ("Game Folder Not Set", "Choose your Rocket League folder first.", None)
+                } else if !self.catalog_report.ready {
+                    ("Catalog Unavailable", "Check access to the game folder.", None)
+                } else if list_ref.is_none_or(Vec::is_empty) || !filtered {
+                    ("No Items Found", "Check the game folder or try another category.", None)
+                } else {
+                    ("No Matching Items", "Try clearing your search or filters.", Some("Clear Filters"))
+                };
+                paint_empty_with_action(ui, Vec2::new(ui.available_width(), height), title, tip, action)
+            };
+            let hitbox_active = is_body_now && self.body_hitbox_filter.is_some();
 
             ui.push_id("cosmetics_dual_pickers", |ui| {
                 ui.columns(2, |cols| {
@@ -641,13 +677,7 @@ impl RLSwapperGui {
                     list_frame().show(&mut cols[0], |ui| {
                         if self.cached_want_idxs.is_empty() {
                             ui.set_min_size(Vec2::new(ui.available_width(), want_h));
-                            if paint_empty_with_action(
-                                ui,
-                                Vec2::new(ui.available_width(), want_h),
-                                if cooked_ok { "No Matching Items" } else { "Game Folder Not Set" },
-                                if cooked_ok { "Try clearing your search or hitbox filter" } else { "Choose your Rocket League folder first" },
-                                if cooked_ok && has_active_filters { Some("Clear Filters") } else { None },
-                            ) {
+                            if empty_picker(ui, want_h, hitbox_active || !self.want_search.is_empty()) {
                                 clear_all_filters = true;
                             }
                         } else {
@@ -655,7 +685,7 @@ impl RLSwapperGui {
                                 .id_salt("min_want_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(want_h)
-                                .show_rows(ui, ROW_H_ICON + 2.0, self.cached_want_idxs.len(), |ui, range| {
+                                .show_rows(ui, ROW_H_ICON, self.cached_want_idxs.len(), |ui, range| {
                                     let Some(list) = list_ref else { return };
                                     for row_i in range {
                                         let Some(&raw_idx) = self.cached_want_idxs.get(row_i) else { continue };
@@ -670,7 +700,8 @@ impl RLSwapperGui {
                                         } else {
                                             None
                                         };
-                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, ROW_H_ICON, tid, 26.0, &it.product, hb);
+                                        let label = picker_label(list, raw_idx);
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_w == row_i, ROW_H_ICON, tid, 26.0, &label, hb);
                                         if clicked {
                                             new_want = Some(row_i);
                                         }
@@ -698,13 +729,7 @@ impl RLSwapperGui {
                     list_frame().show(&mut cols[1], |ui| {
                         if self.cached_have_idxs.is_empty() {
                             ui.set_min_size(Vec2::new(ui.available_width(), have_h));
-                            if paint_empty_with_action(
-                                ui,
-                                Vec2::new(ui.available_width(), have_h),
-                                if cooked_ok { "No Matching Items" } else { "Game Folder Not Set" },
-                                if cooked_ok { "Try clearing your search or filters" } else { "Choose your Rocket League folder first" },
-                                if cooked_ok && has_active_filters { Some("Clear Filters") } else { None },
-                            ) {
+                            if empty_picker(ui, have_h, hitbox_active || self.cosmetic_swapped_only || !self.have_search.is_empty()) {
                                 clear_all_filters = true;
                             }
                         } else {
@@ -712,7 +737,7 @@ impl RLSwapperGui {
                                 .id_salt("min_have_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(have_h)
-                                .show_rows(ui, ROW_H_ICON + 2.0, self.cached_have_idxs.len(), |ui, range| {
+                                .show_rows(ui, ROW_H_ICON, self.cached_have_idxs.len(), |ui, range| {
                                     let Some(list) = list_ref else { return };
                                     for row_i in range {
                                         let Some(&raw_idx) = self.cached_have_idxs.get(row_i) else { continue };
@@ -730,7 +755,8 @@ impl RLSwapperGui {
                                         } else {
                                             None
                                         };
-                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, ROW_H_ICON, tid, 26.0, &it.product, tag);
+                                        let label = picker_label(list, raw_idx);
+                                        let (clicked, _, rclicked) = minimal_row_full(ui, sel_h == row_i, ROW_H_ICON, tid, 26.0, &label, tag);
                                         if clicked {
                                             new_have = Some(row_i);
                                         }

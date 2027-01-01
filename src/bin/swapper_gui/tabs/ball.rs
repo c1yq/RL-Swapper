@@ -95,7 +95,7 @@ impl RLSwapperGui {
                                 message: msg,
                                 swapped_pkgs: recs,
                                 cleared_pkgs: vec![],
-                                studio_delta: Some(sd),
+                                studio_delta: Some(Box::new(sd)),
                             });
                         }
                         Err(e) => {

@@ -79,7 +79,7 @@ impl RLSwapperGui {
                                     message: msg,
                                     swapped_pkgs: vec![rec],
                                     cleared_pkgs: vec![],
-                                    studio_delta: Some(sd),
+                                    studio_delta: Some(Box::new(sd)),
                                 });
                             }
                             Err(e) => {
@@ -252,9 +252,9 @@ impl RLSwapperGui {
                         if paint_empty_with_action(
                             ui,
                             Vec2::new(ui.available_width(), list_h),
-                            "No Matching Borders",
-                            "Try a different search term",
-                            if !self.pfp_search.is_empty() { Some("Clear Search") } else { None },
+                            if self.avatar_borders.is_empty() { "No Borders Found" } else { "No Matching Borders" },
+                            if self.avatar_borders.is_empty() { "Check the selected game folder." } else { "Try a different search term." },
+                            (!self.avatar_borders.is_empty() && !self.pfp_search.is_empty()).then_some("Clear Search"),
                         ) {
                             clear_pfp_search = true;
                         }
@@ -263,7 +263,7 @@ impl RLSwapperGui {
                             .id_salt("min_pfp_list")
                             .auto_shrink([false, false])
                             .max_height(list_h)
-                            .show_rows(ui, ROW_H_COMPACT + 2.0, cached.len(), |ui, range| {
+                            .show_rows(ui, ROW_H_COMPACT, cached.len(), |ui, range| {
                                 for i in range {
                                     let Some(&raw_i) = cached.get(i) else { continue };
                                     let Some((lbl, pkg)) = borders.get(raw_i) else { continue };
@@ -390,7 +390,7 @@ impl RLSwapperGui {
                                     message: msg,
                                     swapped_pkgs: vec![rec],
                                     cleared_pkgs: vec![],
-                                    studio_delta: Some(sd),
+                                    studio_delta: Some(Box::new(sd)),
                                 });
                             }
                             Err(e) => {
@@ -569,9 +569,9 @@ impl RLSwapperGui {
                         if paint_empty_with_action(
                             ui,
                             Vec2::new(ui.available_width(), list_h),
-                            "No Matching Banners",
-                            "Try a different search term",
-                            if !self.banner_search.is_empty() { Some("Clear Search") } else { None },
+                            if self.player_banners.is_empty() { "No Banners Found" } else { "No Matching Banners" },
+                            if self.player_banners.is_empty() { "Check the selected game folder." } else { "Try a different search term." },
+                            (!self.player_banners.is_empty() && !self.banner_search.is_empty()).then_some("Clear Search"),
                         ) {
                             clear_ban_search = true;
                         }
@@ -580,7 +580,7 @@ impl RLSwapperGui {
                             .id_salt("min_banner_list")
                             .auto_shrink([false, false])
                             .max_height(list_h)
-                            .show_rows(ui, ROW_H_COMPACT + 2.0, cached.len(), |ui, range| {
+                            .show_rows(ui, ROW_H_COMPACT, cached.len(), |ui, range| {
                                 for i in range {
                                     let Some(&raw_i) = cached.get(i) else { continue };
                                     let Some((lbl, pkg)) = banners.get(raw_i) else { continue };

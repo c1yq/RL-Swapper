@@ -3,7 +3,7 @@
 //! Community Workshop Catalog (`lethamyr.com` API).
 
 use crate::upk_engine::{
-    clear_rl_texture_cache, commit_swapped_copy, get_appdata_dir, parse_upk_prefix,
+    clear_rl_texture_cache, commit_checked_copy, get_appdata_dir, parse_upk_prefix,
     read_fstring_at, read_i32_le, read_u32_le, restore_single_package, unpack_upk_from_disk,
     PACKAGE_FILE_TAG,
 };
@@ -54,7 +54,10 @@ pub fn get_workshop_thumb_cache_dir() -> PathBuf {
     p
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+mod library;
+mod textures;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkshopMapEntry {
     pub id: String,
     pub name: String,
@@ -63,6 +66,9 @@ pub struct WorkshopMapEntry {
     pub thumb_file_rel: Option<String>,
     pub extra_files_rel: Vec<String>,
     pub source_url: Option<String>,
+    /// Old library entries have no original fingerprints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_digests: Option<std::collections::BTreeMap<String, String>>,
 }
 
 fn default_true() -> bool {
@@ -259,28 +265,12 @@ pub fn install_workshop_textures_folder_tracked(
     if !src_dir.is_dir() || !cooked_dir.is_dir() {
         return Err("Invalid source workshopTextures or CookedPCConsole folder".into());
     }
-    let mut copied = 0usize;
-    let mut skipped = 0usize;
-    let mut copied_names = Vec::new();
-    for entry in walkdir::WalkDir::new(src_dir).max_depth(3).into_iter().flatten() {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let p = entry.path();
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        if ext != "upk" && ext != "tfc" {
-            continue;
-        }
-        let Some(fname) = p.file_name() else { continue };
-        let dst = cooked_dir.join(fname);
-        if dst.exists() {
-            skipped += 1;
-        } else if crate::upk_engine::atomic_copy_file(p, &dst).is_ok() {
-            copied += 1;
-            copied_names.push(fname.to_string_lossy().to_string());
-        }
-    }
-    Ok((copied, skipped, copied_names))
+    crate::upk_engine::ensure_rl_closed_for_write(cooked_dir)?;
+    let mut batch = textures::Install::new(cooked_dir)?;
+    batch.add_folder(src_dir)?;
+    let skipped = batch.skipped();
+    let copied = batch.commit(|| Ok(()))?;
+    Ok((copied.len(), skipped, copied))
 }
 
 /// Copies shared custom `workshopTextures` (`.upk` / `.tfc`) packages from `src_dir` into `cooked_dir`
@@ -306,9 +296,7 @@ pub fn list_library_maps() -> Vec<WorkshopMapEntry> {
     if let Ok(entries) = fs::read_dir(get_workshop_library_dir()) {
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().starts_with('.') { continue; }
-            let Ok(bytes) = fs::read(entry.path().join("workshop.json")) else { continue };
-            let Ok(map) = serde_json::from_slice::<WorkshopMapEntry>(&bytes) else { continue };
-            if entry.file_name().to_string_lossy().eq_ignore_ascii_case(&map.id) {
+            if let Some(map) = library::read_entry(&entry.path()) {
                 maps.push(map);
             }
         }
@@ -352,24 +340,18 @@ pub fn validate_workshop_map(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn delete_library_map(entry: &WorkshopMapEntry) -> Result<(), String> {
-    if entry.id.is_empty()
-        || entry.id == "."
-        || entry.id.contains('/')
-        || entry.id.contains('\\')
-        || entry.id.contains("..")
-    {
-        return Err("Invalid workshop map ID".into());
-    }
-    let dir = get_workshop_library_dir().join(&entry.id);
-    if dir.exists() {
-        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+/// Check the library and texture collisions before a preset resets the active loadout.
+pub fn check_workshop_map_for_apply(cooked: &Path, entry: &WorkshopMapEntry, retiring: &[PathBuf]) -> Result<(), String> {
+    let dir = library::current_dir(entry)?;
+    let source = dir.join(&entry.map_file_rel);
+    library::verify_file(entry, &entry.map_file_rel, &source)?;
+    validate_workshop_map(&source)?;
+    library::check_bundled(entry, &dir, cooked, retiring)
 }
 
-/// Imports a `.udk`, `.upk`, or `.zip` Workshop map archive into `Downloads\RL Swapper\Workshop Maps\`,
-/// using a deterministic slug folder and deduplicating any legacy timestamped copies of the same map.
+pub fn delete_library_map(entry: &WorkshopMapEntry) -> Result<(), String> {
+    library::delete(entry)
+}
 pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Option<&str>, source_url: Option<&str>) -> Result<WorkshopMapEntry, String> {
     if !src_path.is_file() {
         return Err(format!("File not found: {}", src_path.display()));
@@ -405,22 +387,9 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
         }
     };
 
-    let mut id = base_slug.clone();
-    if let Ok(txt) = fs::read(lib_root.join(&id).join("workshop.json")) {
-        let same = serde_json::from_slice::<WorkshopMapEntry>(&txt).is_ok_and(|prior|
-            prior.name.eq_ignore_ascii_case(&raw_title) && prior.source_url.as_deref() == source_url);
-        if !same {
-            let hash = crate::upk_engine::sha256_bytes(format!("{raw_title}|{source_url:?}").as_bytes());
-            id = format!("{base_slug}_{}", &hash[..12]);
-        }
-    }
-    let dest_dir = lib_root.join(&id);
-    let stage_nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let stage_dir = lib_root.join(format!(".staging_{}_{}_{}", id, std::process::id(), stage_nonce));
-    fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
+    let stage = tempfile::Builder::new().prefix(".import-").tempdir_in(&lib_root)
+        .map_err(|e| format!("Cannot stage map import · {e}"))?;
+    let stage_dir = stage.path();
 
     let mut map_file_rel: Option<String> = None;
     let mut best_map_size = 0u64;
@@ -449,7 +418,7 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                if base_nm.is_empty() || base_nm.starts_with('.') {
+                if !is_single_normal_filename(&base_nm) || base_nm.starts_with('.') {
                     continue;
                 }
                 let f_ext = Path::new(&base_nm)
@@ -552,62 +521,30 @@ pub fn import_workshop_file_or_zip(src_path: &Path, display_name_override: Optio
         Ok(())
     })();
 
-    if let Err(e) = populate_res {
-        let _ = fs::remove_dir_all(&stage_dir);
-        return Err(e);
-    }
-
-    let Some(map_rel) = map_file_rel else {
-        let _ = fs::remove_dir_all(&stage_dir);
-        return Err("No .UDK or .UPK map package found inside archive.".into());
-    };
-
-    if let Err(e) = validate_workshop_map(&stage_dir.join(&map_rel)) {
-        let _ = fs::remove_dir_all(&stage_dir);
-        return Err(e);
-    }
-    let entry = WorkshopMapEntry {
-        id: id.clone(),
+    populate_res?;
+    let map_rel = map_file_rel.ok_or("No .UDK or .UPK map package found inside archive.")?;
+    validate_workshop_map(&stage_dir.join(&map_rel))?;
+    library::publish(stage, WorkshopMapEntry {
+        id: base_slug,
         name: raw_title,
         description,
         map_file_rel: map_rel,
         thumb_file_rel,
         extra_files_rel,
-        source_url: source_url.map(|s| s.to_string()),
-    };
-    if let Err(e) = fs::write(
-        stage_dir.join("workshop.json"),
-        serde_json::to_string_pretty(&entry).unwrap(),
-    ) {
-        let _ = fs::remove_dir_all(&stage_dir);
-        return Err(e.to_string());
-    }
-
-    // Swap staged folder into canonical `dest_dir` safely (with rollback if rename fails)
-    let old_backup_dir = lib_root.join(format!(".old_{}_{}_{}", id, std::process::id(), stage_nonce));
-    let had_existing = dest_dir.exists();
-    if had_existing {
-        if let Err(e) = fs::rename(&dest_dir, &old_backup_dir) {
-            let _ = fs::remove_dir_all(&stage_dir);
-            return Err(format!("Could not replace existing map folder: {e}"));
-        }
-    }
-    if let Err(e) = fs::rename(&stage_dir, &dest_dir) {
-        if had_existing {
-            let _ = fs::rename(&old_backup_dir, &dest_dir);
-        }
-        let _ = fs::remove_dir_all(&stage_dir);
-        return Err(format!("Could not finalize imported map folder: {e}"));
-    }
-    if had_existing {
-        let _ = fs::remove_dir_all(&old_backup_dir);
-    }
-
-    Ok(entry)
+        source_url: source_url.map(str::to_string),
+        file_digests: None,
+    })
 }
 
 fn is_single_normal_filename(name: &str) -> bool {
-    if name.is_empty() || name.contains(['/', '\\', ':']) {
+    if name.is_empty() || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.ends_with([' ', '.']) || name.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "NUL" | "PRN" | "AUX")
+        || ["COM","LPT"].iter().any(|prefix| stem.strip_prefix(prefix)
+            .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_digit())) {
         return false;
     }
     let mut comps = Path::new(name).components();
@@ -622,46 +559,32 @@ pub fn load_workshop_map_into_underpass_with_extras(
     entry: &WorkshopMapEntry,
 ) -> Result<(String, Vec<String>, Vec<String>), String> {
     crate::upk_engine::ensure_rl_closed_for_write(cooked_dir)?;
-    if !is_single_normal_filename(&entry.id) || !is_single_normal_filename(&entry.map_file_rel) {
-        return Err("Invalid Workshop map entry path".into());
-    }
-    for extra in &entry.extra_files_rel {
-        if !is_single_normal_filename(extra) {
-            return Err(format!("Invalid Workshop extra filename: {}", extra));
-        }
-    }
+    let map_dir = library::current_dir(entry)?;
     let target_path = cooked_dir.join(WORKSHOP_SAFE_SLOT);
     if !target_path.exists() {
         return Err(format!("Safe Workshop slot {} not found in {}", WORKSHOP_SAFE_SLOT, cooked_dir.display()));
     }
 
-    let map_dir = get_workshop_library_dir().join(&entry.id);
     let src_map_path = map_dir.join(&entry.map_file_rel);
-    if !src_map_path.is_file() {
+    if !src_map_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(format!("Workshop map file missing: {}", src_map_path.display()));
     }
 
     validate_workshop_map(&src_map_path)?;
-    // Commit the map before installing extras so a failed replacement leaves no orphan textures.
-    commit_swapped_copy(&src_map_path, &target_path)?;
-
-    // Copy any non-conflicting bundled extra texture/dependency UPKs shipped in the zip
-    let mut newly_copied_extras: Vec<String> = Vec::new();
+    library::check_bundled(entry, &map_dir, cooked_dir, &[])?;
+    let mut batch = textures::Install::new(cooked_dir)?;
     for extra in &entry.extra_files_rel {
-        let ep = map_dir.join(extra);
-        let dst = cooked_dir.join(extra);
-        if ep.is_file() && !dst.exists() {
-            if crate::upk_engine::atomic_copy_file(&ep, &dst).is_ok() {
-                newly_copied_extras.push(extra.clone());
-            }
-        }
+        batch.add(&map_dir.join(extra))?;
     }
-
-    // Also auto-install any cached shared Workshop Textures from `Downloads\RL Swapper\Workshop Textures`
-    let tex_dir = get_workshop_textures_dir();
-    if let Ok((_, _, tex_copied)) = install_workshop_textures_folder_tracked(&tex_dir, cooked_dir) {
-        newly_copied_extras.extend(tex_copied);
-    }
+    batch.add_folder(&get_workshop_textures_dir())?;
+    let newly_copied_extras = batch.commit(|| {
+        crate::upk_engine::ensure_rl_closed_for_write(cooked_dir)?;
+        library::current_dir(entry)?;
+        commit_checked_copy(&src_map_path, &target_path, |staged| {
+            library::verify_file(entry, &entry.map_file_rel, staged)?;
+            validate_workshop_map(staged)
+        }).map(|_| ())
+    })?;
     let copied_extras = newly_copied_extras.len();
 
     let missing_deps = scan_upk_external_dependencies(&src_map_path, cooked_dir);
@@ -799,8 +722,13 @@ fn strip_html_tags(s: &str) -> String {
     unescape_html_basic(&out)
 }
 
-/// Parses one HTML page of `https://bakkesplugins.com/maps?page=N`, returning `(max_page, items)`.
+mod catalog;
+
+/// Parse Modify cards and older BakkesPlugins listings.
 pub fn parse_bakkesplugins_maps_html(html: &str) -> (usize, Vec<OnlineWorkshopItem>) {
+    if html.contains("href=\"/rocket-league/maps/") {
+        return catalog::parse_modify(html);
+    }
     let mut max_page = 1usize;
     let mut scan = html;
     while let Some(pos) = scan.find("page=") {
@@ -904,6 +832,9 @@ pub fn parse_bakkesplugins_maps_html(html: &str) -> (usize, Vec<OnlineWorkshopIt
 /// Extracts a direct CDN archive link (`https://cdn.bakkesplugins.com/uploads/...zip/.udk/.upk`)
 /// or fallback Drive/map download URL from a BakkesPlugins map detail page.
 pub fn extract_bakkesplugins_download_url(html: &str) -> Option<String> {
+    if let Some(url) = catalog::download_link(html) {
+        return Some(url);
+    }
     let has_archive_ext = |url: &str| {
         let base = url.split(['?', '#']).next().unwrap_or(url).to_lowercase();
         base.ends_with(".zip") || base.ends_with(".udk") || base.ends_with(".upk")
@@ -1048,7 +979,7 @@ fn fetch_steam_workshop_catalog_items(
 /// Fetches ALL available pages from `lethamyr.com/api/v1/maps`, `bakkesplugins.com/maps` (+ utilities),
 /// and top Steam Workshop Rocket League maps (`appid=252950`), deduplicates & caches for 24h (1,000+ maps).
 pub fn fetch_all_online_workshop_maps(force_refresh: bool) -> Result<Vec<OnlineWorkshopItem>, String> {
-    let cache_path = get_workshop_library_dir().join("_online_catalog_cache_v2.json");
+    let cache_path = get_workshop_library_dir().join("_online_catalog_cache_v3.json");
     if !force_refresh && cache_path.is_file() {
         if let Ok(meta) = fs::metadata(&cache_path) {
             if let Ok(mod_t) = meta.modified() {
@@ -1090,9 +1021,9 @@ pub fn fetch_all_online_workshop_maps(force_refresh: bool) -> Result<Vec<OnlineW
         }
     }
 
-    // 2. Fetch BakkesPlugins Maps (all pages + utilities category) in parallel
+    // Legacy /maps URLs redirect to Modify, dropping the page parameter.
     let mut bp_items = Vec::new();
-    if let Ok(resp) = client.get("https://bakkesplugins.com/maps?page=1").send() {
+    if let Ok(resp) = client.get(catalog::MAPS).send().and_then(|r| r.error_for_status()) {
         if let Ok(html1) = resp.text() {
             let (max_p, items1) = parse_bakkesplugins_maps_html(&html1);
             bp_items.extend(items1);
@@ -1102,8 +1033,8 @@ pub fn fetch_all_online_workshop_maps(force_refresh: bool) -> Result<Vec<OnlineW
                 let extra: Vec<Vec<OnlineWorkshopItem>> = pages
                     .into_par_iter()
                     .filter_map(|p| {
-                        let url = format!("https://bakkesplugins.com/maps?page={}", p);
-                        let html = client.get(&url).send().ok()?.text().ok()?;
+                        let url = format!("{}?page={}", catalog::MAPS, p);
+                        let html = client.get(&url).send().ok()?.error_for_status().ok()?.text().ok()?;
                         Some(parse_bakkesplugins_maps_html(&html).1)
                     })
                     .collect();
@@ -1113,7 +1044,7 @@ pub fn fetch_all_online_workshop_maps(force_refresh: bool) -> Result<Vec<OnlineW
             }
         }
     }
-    if let Ok(resp_u) = client.get("https://bakkesplugins.com/maps?category=utilities").send() {
+    if let Ok(resp_u) = client.get(format!("{}?category=utilities", catalog::MAPS)).send() {
         if let Ok(hu) = resp_u.text() {
             bp_items.extend(parse_bakkesplugins_maps_html(&hu).1);
         }
@@ -1135,7 +1066,7 @@ pub fn fetch_all_online_workshop_maps(force_refresh: bool) -> Result<Vec<OnlineW
             .name
             .to_lowercase()
             .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
+            .filter(|c| c.is_alphanumeric())
             .collect();
         if slug.is_empty() || !seen_slugs.insert(slug) {
             continue;
@@ -1383,7 +1314,9 @@ where
     let mut downloaded = head_buf.len() as u64;
     on_progress(downloaded, total_bytes, "Downloading...");
 
-    let tmp_path = get_workshop_library_dir().join(format!("_dl_{}.{}", sanitize_slug(&item.name), tmp_ext));
+    let scratch = tempfile::Builder::new().prefix(".download-")
+        .tempdir_in(get_workshop_library_dir()).map_err(|e| e.to_string())?;
+    let tmp_path = scratch.path().join(format!("map.{tmp_ext}"));
     let dl_res: Result<(), String> = (|| {
         let mut out_f = File::create(&tmp_path).map_err(|e| e.to_string())?;
         io::Write::write_all(&mut out_f, &head_buf).map_err(|e| e.to_string())?;
@@ -1416,14 +1349,7 @@ where
     if let (Ok(mut entry), Some(ref turl)) = (res.as_ref().map(|e| e.clone()), item.thumb_url.as_ref()) {
         if entry.thumb_file_rel.is_none() {
             if let Some(th) = fetch_or_cache_thumb(turl) {
-                let tdest = get_workshop_library_dir().join(&entry.id).join("thumb.png");
-                if th.save(&tdest).is_ok() {
-                    entry.thumb_file_rel = Some("thumb.png".into());
-                    let _ = fs::write(
-                        get_workshop_library_dir().join(&entry.id).join("workshop.json"),
-                        serde_json::to_string_pretty(&entry).unwrap(),
-                    );
-                }
+                let _ = library::add_thumbnail(&mut entry, &th);
             }
         }
         return Ok(entry);
@@ -1491,20 +1417,20 @@ pub fn download_and_install_workshop_textures_with_progress<F>(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let direct_url = client
-        .get(WORKSHOP_TEXTURES_PAGE_URL)
-        .send()
-        .ok()
-        .and_then(|r| r.text().ok())
-        .and_then(|html| extract_bakkesplugins_download_url(&html))
-        .unwrap_or_else(|| WORKSHOP_TEXTURES_CDN_FALLBACK_URL.to_string());
-
-    let mut resp = client
-        .get(&direct_url)
-        .send()
-        .map_err(|e| format!("Workshop Textures download failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Workshop Textures HTTP error: {e}"))?;
+    // The migrated listing can point to an unrelated small mods.zip.
+    // Prefer the known textures archive and validate every extracted package.
+    let mut resp = match client.get(WORKSHOP_TEXTURES_CDN_FALLBACK_URL)
+        .send().and_then(|r| r.error_for_status()) {
+        Ok(resp) => resp,
+        Err(first) => {
+            let url = client.get(WORKSHOP_TEXTURES_PAGE_URL).send().ok()
+                .and_then(|r| r.error_for_status().ok()?.text().ok())
+                .and_then(|html| extract_bakkesplugins_download_url(&html))
+                .ok_or_else(|| format!("Workshop Textures download failed: {first}"))?;
+            client.get(url).send().and_then(|r| r.error_for_status())
+                .map_err(|e| format!("Workshop Textures download failed: {e}"))?
+        }
+    };
 
     let total_bytes = resp
         .headers()
@@ -1514,7 +1440,9 @@ pub fn download_and_install_workshop_textures_with_progress<F>(
         .or_else(|| resp.content_length())
         .filter(|&n| n > 0);
 
-    let tmp_zip = tex_dir.join("_workshop_textures_dl.zip");
+    let scratch = tempfile::Builder::new().prefix(".download-")
+        .tempdir_in(&tex_dir).map_err(|e| e.to_string())?;
+    let tmp_zip = scratch.path().join("textures.zip");
     let mut downloaded = 0u64;
     on_progress(0, total_bytes, "Downloading Workshop Textures...");
     let dl_res: Result<(), String> = (|| {
@@ -1544,35 +1472,7 @@ pub fn download_and_install_workshop_textures_with_progress<F>(
     on_progress(downloaded, total_bytes, "Extracting Workshop Textures...");
     let extracted_res: Result<usize, String> = (|| {
         let f = File::open(&tmp_zip).map_err(|e| e.to_string())?;
-        let mut archive = ZipArchive::new(f).map_err(|e| format!("Invalid textures ZIP: {e}"))?;
-        let mut extracted = 0usize;
-        for i in 0..archive.len() {
-            let mut zf = archive.by_index(i).map_err(|e| e.to_string())?;
-            if !zf.is_file() {
-                continue;
-            }
-            let base_nm = Path::new(zf.name())
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            if base_nm.is_empty() || base_nm.starts_with('.') {
-                continue;
-            }
-            let ext = Path::new(&base_nm)
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if ext == "upk" || ext == "tfc" {
-                let dst = tex_dir.join(&base_nm);
-                let mut out = File::create(&dst).map_err(|e| e.to_string())?;
-                let mut limited = (&mut zf).take(512 * 1024 * 1024);
-                io::copy(&mut limited, &mut out).map_err(|e| e.to_string())?;
-                extracted += 1;
-            }
-        }
-        Ok(extracted)
+        textures::extract_cache(f, &tex_dir)
     })();
     let _ = fs::remove_file(&tmp_zip);
     let extracted_count = extracted_res?;
@@ -1584,6 +1484,9 @@ pub fn download_and_install_workshop_textures_with_progress<F>(
     let (copied, skipped, copied_files) = install_workshop_textures_folder_tracked(&tex_dir, cooked_dir)?;
     Ok((copied, skipped, count_cached_workshop_textures(), copied_files))
 }
+
+#[cfg(test)]
+mod library_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1620,6 +1523,7 @@ mod tests {
             thumb_file_rel: None,
             extra_files_rel: vec![],
             source_url: None,
+            file_digests: None,
         };
         assert!(delete_library_map(&bad).is_err());
     }

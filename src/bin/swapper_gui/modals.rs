@@ -42,11 +42,10 @@ impl RLSwapperGui {
                 ui.separator();
                 ui.add_space(4.0);
                 let disk_baks = self.health_report.as_ref().map(|r| r.bak_filenames.as_slice()).unwrap_or(&[]);
-                let extra_ini_bak = (self.inp_has_backup && !self.state.active_swaps.contains_key("tainput.ini"))
-                    || (self.gfx_has_backup && !self.state.active_swaps.contains_key("tasystemsettings.ini"));
                 let list_h = (max_h - 122.0).max(110.0);
-                if self.state.active_swaps.is_empty() && disk_baks.is_empty() && !extra_ini_bak {
-                    paint_empty_preview(ui, Vec2::new(ui.available_width(), list_h), "No Active Changes", "All game files are original");
+                if self.active_change_count() == 0 {
+                    let (title, message) = self.empty_changes_message();
+                    paint_empty_preview(ui, Vec2::new(ui.available_width(), list_h), title, message);
                 } else {
                     let mut sorted_swaps: Vec<&ActiveSwapRecord> = self.state.active_swaps.values().collect();
                     sorted_swaps.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.target_desc.cmp(&b.target_desc)));
@@ -56,6 +55,7 @@ impl RLSwapperGui {
                             .auto_shrink([false, false])
                             .max_height(list_h)
                             .show(ui, |ui| {
+                                self.workshop_backup_row(ui);
                                 for rec in &sorted_swaps {
                                     let desc = format!("{} -> {}", rec.donor_desc, rec.target_desc);
                                     let kind_lbl = match rec.kind.as_str() {
@@ -90,7 +90,7 @@ impl RLSwapperGui {
                                         ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                             let can_restore = !self.is_busy
                                                 && !self.rl_restarting
-                                                && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS" | "WORKSHOP"));
+                                                && (!self.rl_running || matches!(rec.kind.as_str(), "CONTROLS" | "GRAPHICS"));
                                             let resp = rui.add_enabled(can_restore, pill_button("Restore", CORAL));
                                             if !can_restore && self.rl_running {
                                                 resp.clone().on_disabled_hover_text("Close Rocket League first");

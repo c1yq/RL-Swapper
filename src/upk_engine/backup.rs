@@ -473,6 +473,8 @@ pub struct BackupFileRecord {
 struct BackupManifestFile {
     #[serde(skip)]
     load_error: Option<String>,
+    #[serde(skip)]
+    disk_digest: Option<String>,
     #[serde(default)]
     version: u32,
     #[serde(default)]
@@ -499,6 +501,7 @@ fn load_or_init_manifest_locked<'a>(
         let load_error = match fs::read_to_string(&mp) {
             Ok(raw) => match serde_json::from_str::<BackupManifestFile>(&raw) {
                 Ok(mut parsed) => {
+                    parsed.disk_digest = Some(sha256_bytes(raw.as_bytes()));
                     parsed.version = 1;
                     return parsed;
                 }
@@ -509,6 +512,7 @@ fn load_or_init_manifest_locked<'a>(
         };
         BackupManifestFile {
             load_error,
+            disk_digest: None,
             version: 1,
             primary_install_root: None,
             installs: HashMap::new(),
@@ -516,13 +520,29 @@ fn load_or_init_manifest_locked<'a>(
     })
 }
 
-fn save_manifest_atomic(hub: &Path, manifest: &BackupManifestFile) -> Result<(), String> {
+fn verify_manifest(hub: &Path, manifest: &BackupManifestFile) -> Result<(), String> {
     if let Some(error) = &manifest.load_error {
         return Err(error.clone());
     }
+    let path = manifest_file_path(hub);
+    let actual = match fs::read(&path) {
+        Ok(bytes) => Some(sha256_bytes(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Cannot verify {} · {e}", path.display())),
+    };
+    if actual != manifest.disk_digest {
+        return Err("The backup manifest changed outside RL Swapper. Restart and check Backups before continuing.".into());
+    }
+    Ok(())
+}
+
+fn save_manifest_atomic(hub: &Path, manifest: &mut BackupManifestFile) -> Result<(), String> {
+    verify_manifest(hub, manifest)?;
     let js = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
     atomic_write_bytes(&manifest_file_path(hub), &js)
-        .map_err(|e| format!("Failed saving backup manifest: {e}"))
+        .map_err(|e| format!("Failed saving backup manifest: {e}"))?;
+    manifest.disk_digest = Some(sha256_bytes(&js));
+    Ok(())
 }
 
 fn with_manifest<R, F: FnOnce(&mut BackupManifestFile, &Path) -> R>(f: F) -> R {
@@ -554,6 +574,30 @@ pub fn get_manifest_record(target_path: &Path) -> Option<BackupFileRecord> {
     })
 }
 
+/// Recover active targets after a state-file loss, even without a sibling .bak.
+/// The permanent vault alone is not evidence that a package is active.
+pub fn tracked_modifications(cooked: &Path) -> Result<Vec<String>, String> {
+    let key = install_root_key_for_cooked_dir(cooked);
+    with_manifest(|mf, hub| {
+        verify_manifest(hub, mf)?;
+        let mut tracked = Vec::new();
+        if let Some(files) = mf.installs.get(&key) {
+            for (file, rec) in files {
+                if rec.modded_sha256.is_none() { continue; }
+                let name = &rec.orig_filename;
+                if !name.eq_ignore_ascii_case(file) || name.contains(['/', '\\', ':', '\0'])
+                    || !Path::new(name).file_name().is_some_and(|s| s == name.as_str())
+                {
+                    return Err(format!("Invalid filename in backup records · {name}"));
+                }
+                tracked.push(name.clone());
+            }
+        }
+        tracked.sort();
+        Ok(tracked)
+    })
+}
+
 pub fn record_manifest_pristine(target_path: &Path, sha256: String, size: u64, mtime_secs: u64) {
     let _ = try_record_pristine(target_path, sha256, size, mtime_secs);
 }
@@ -575,7 +619,7 @@ fn try_record_pristine(target_path: &Path, sha256: String, size: u64, mtime_secs
         entry.pristine_sha256 = Some(sha256);
         entry.pristine_size = Some(size);
         entry.pristine_mtime_secs = Some(mtime_secs);
-        save_manifest_atomic(hub, &next)?;
+        save_manifest_atomic(hub, &mut next)?;
         *mf = next;
         Ok(())
     })
@@ -602,7 +646,7 @@ fn try_record_modded(target_path: &Path, sha256: String, size: u64, mtime_secs: 
         entry.modded_sha256 = Some(sha256);
         entry.modded_size = Some(size);
         entry.modded_mtime_secs = Some(mtime_secs);
-        save_manifest_atomic(hub, &next)?;
+        save_manifest_atomic(hub, &mut next)?;
         *mf = next;
         Ok(())
     })
@@ -622,7 +666,7 @@ pub fn try_clear_manifest_modded(target_path: &Path) -> Result<(), String> {
         if rec.modded_sha256.take().is_none() { return Ok(()); }
         rec.modded_size = None;
         rec.modded_mtime_secs = None;
-        save_manifest_atomic(hub, &next)?;
+        save_manifest_atomic(hub, &mut next)?;
         *mf = next;
         Ok(())
     })
@@ -631,10 +675,11 @@ pub fn try_clear_manifest_modded(target_path: &Path) -> Result<(), String> {
 pub fn remove_manifest_record(target_path: &Path) {
     let (inst_key, file_key, _) = manifest_lookup_keys(target_path);
     with_manifest(|mf, hub| {
-        if let Some(inst) = mf.installs.get_mut(&inst_key) {
-            if inst.remove(&file_key).is_some() {
-                let _ = save_manifest_atomic(hub, mf);
-            }
+        let mut next = mf.clone();
+        if next.installs.get_mut(&inst_key).and_then(|i| i.remove(&file_key)).is_some()
+            && save_manifest_atomic(hub, &mut next).is_ok()
+        {
+            *mf = next;
         }
     });
 }
@@ -749,13 +794,20 @@ fn acquire_path_lock(target_path: &Path) -> Arc<Mutex<()>> {
 // ── Read-Only & Atomic File Helpers ──────────────────────────────────────────
 
 pub fn clear_file_readonly(path: &Path) {
-    if let Ok(meta) = fs::metadata(path) {
-        let mut perm = meta.permissions();
-        if perm.readonly() {
-            perm.set_readonly(false);
-            let _ = fs::set_permissions(path, perm);
-        }
+    let _ = set_file_readonly(path, false);
+}
+
+pub(crate) fn set_file_readonly(path: &Path, readonly: bool) -> Result<(), String> {
+    let mut perm = fs::metadata(path).map_err(|e| e.to_string())?.permissions();
+    if perm.readonly() == readonly { return Ok(()); }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perm.set_mode(if readonly { perm.mode() & !0o222 } else { perm.mode() | 0o200 });
     }
+    #[cfg(not(unix))]
+    perm.set_readonly(readonly);
+    fs::set_permissions(path, perm).map_err(|e| format!("Cannot set permissions for {} · {e}", path.display()))
 }
 
 fn clear_readonly(path: &Path) {
@@ -818,6 +870,12 @@ pub fn publish_new_file(temp: &Path, dst: &Path) -> std::io::Result<()> {
 /// Atomically writes `data` to `dst` via a same-directory temp file + rename,
 /// clearing any Windows Read-Only attribute on `dst` before and after replacement.
 pub fn atomic_write_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
+    atomic_write_with_mode(dst, data, false)
+}
+
+/// Set the requested attribute on the staged bytes. An attribute error must
+/// never leave the live INI updated while the GUI reports a failed operation.
+pub(crate) fn atomic_write_with_mode(dst: &Path, data: &[u8], readonly: bool) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -833,6 +891,7 @@ pub fn atomic_write_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
         f.sync_all()
             .map_err(|e| format!("Failed flushing temp file {}: {e}", tmp.display()))?;
         drop(f);
+        if readonly { set_file_readonly(&tmp, true)?; }
         replace_staged_file(&tmp, dst)
     })();
     if write_res.is_err() {
@@ -845,6 +904,13 @@ pub fn atomic_write_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
 /// Atomically copies `src` to `dst` via a same-directory temp file + rename,
 /// ensuring `dst` is never truncated on crash and never inherits a Read-Only flag.
 pub fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
+    atomic_copy_checked(src, dst, |_| Ok(()))
+}
+
+/// Check the exact file about to be published while the old destination is still intact.
+pub(crate) fn atomic_copy_checked(
+    src: &Path, dst: &Path, check: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -858,6 +924,7 @@ pub fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
         clear_readonly(&tmp);
         fs::OpenOptions::new().write(true).open(&tmp).and_then(|f| f.sync_all())
             .map_err(|e| format!("Failed syncing {}: {e}", tmp.display()))?;
+        check(&tmp)?;
         replace_staged_file(&tmp, dst)
     })();
     if copy_res.is_err() {
@@ -869,12 +936,22 @@ pub fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Clears Read-Only and removes `path`, returning `Err` if the file still exists afterwards.
 pub fn remove_file_checked(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
+    let original = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_file() => meta.permissions(),
+        Ok(_) => return Err(format!("Expected a regular file at {}", path.display())),
+        Err(e) => return Err(format!("Failed checking {}: {e}", path.display())),
+    };
+    if original.readonly() { clear_readonly(path); }
+    if let Err(e) = fs::remove_file(path) {
+        if e.kind() == std::io::ErrorKind::NotFound { return Ok(()); }
+        if original.readonly() {
+            fs::set_permissions(path, original)
+                .map_err(|err| format!("Failed removing {}: {e}. Could not restore read-only flag: {err}", path.display()))?;
+        }
+        return Err(format!("Failed removing {}: {e}", path.display()));
     }
-    clear_readonly(path);
-    fs::remove_file(path)
-        .map_err(|e| format!("Failed removing {}: {e}", path.display()))
+    Ok(())
 }
 
 /// Removes any leftover `*.rlswapper_tmp.*` staging files from `dir` (e.g., after an abrupt crash).
@@ -885,10 +962,16 @@ pub fn cleanup_orphan_temp_files(dir: &Path) -> usize {
     };
     for entry in entries.flatten() {
         let nm = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if nm.contains(".rlswapper_tmp.") && entry.path().is_file() {
-            if remove_file_checked(&entry.path()).is_ok() {
-                removed += 1;
-            }
+        let Some((base, suffix)) = nm.rsplit_once(".rlswapper_tmp.") else { continue };
+        let Some((pid, seq)) = suffix.split_once('.') else { continue };
+        let (Ok(pid), Ok(seq)) = (pid.parse::<u32>(), seq.parse::<u64>()) else { continue };
+        if base.is_empty() || pid == 0 || seq == 0 || pid == std::process::id() { continue; }
+        let Ok(meta) = entry.metadata() else { continue };
+        // Never race current writes or treat a similarly named document as scratch space.
+        let stale = meta.modified().ok().and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() >= 24 * 60 * 60);
+        if meta.is_file() && stale && remove_file_checked(&entry.path()).is_ok() {
+            removed += 1;
         }
     }
     removed
@@ -1415,9 +1498,7 @@ struct BackupEnsureOutcome {
 /// overwriting an existing clean `Pristine Vault` copy or backing up an already-modified file,
 /// and WITHOUT destructively overwriting `target_path` with `.bak`.
 fn ensure_pristine_backup_locked(target_path: &Path) -> Result<BackupEnsureOutcome, String> {
-    if let Some(error) = with_manifest(|mf, _| mf.load_error.clone()) {
-        return Err(error);
-    }
+    with_manifest(|mf, hub| verify_manifest(hub, mf))?;
     check_live_identity(target_path)?;
     let outcome = prepare_pristine_backups(target_path)?;
     let expected = get_manifest_record(target_path).and_then(|r| r.pristine_sha256)
@@ -1685,14 +1766,19 @@ pub fn commit_swapped_bytes(target_path: &Path, data: &[u8]) -> Result<PathBuf, 
 }
 
 pub fn commit_swapped_copy(src_path: &Path, target_path: &Path) -> Result<PathBuf, String> {
-    let lock = acquire_path_lock(target_path);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    commit_locked(target_path, || atomic_copy_file(src_path, target_path))
+    commit_checked_copy(src_path, target_path, |_| Ok(()))
 }
 
-pub fn restore_swap_revision(path: &Path, expected: &str, previous: &str) -> Result<(), String> {
-    let lock = acquire_path_lock(path);
+pub(crate) fn commit_checked_copy(
+    src_path: &Path, target_path: &Path, check: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let lock = acquire_path_lock(target_path);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    commit_locked(target_path, || atomic_copy_checked(src_path, target_path, check))
+}
+
+/// Read-only check for a linked undo. The writer repeats this under its own lock.
+pub fn check_swap_revision(path: &Path, expected: &str, previous: &str) -> Result<(), String> {
     if previous.len() != 64 || !previous.bytes().all(|c| c.is_ascii_hexdigit())
         || sha256_file_meta(path)?.0 != expected
         || get_manifest_record(path).and_then(|r| r.modded_sha256).as_deref() != Some(expected)
@@ -1703,6 +1789,14 @@ pub fn restore_swap_revision(path: &Path, expected: &str, previous: &str) -> Res
     if sha256_file_meta(&snapshot)?.0 != previous {
         return Err("Previous swap failed verification".into());
     }
+    Ok(())
+}
+
+pub fn restore_swap_revision(path: &Path, expected: &str, previous: &str) -> Result<(), String> {
+    let lock = acquire_path_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    check_swap_revision(path, expected, previous)?;
+    let snapshot = undo_folder(path).join(previous);
     commit_locked(path, || atomic_copy_file(&snapshot, path)).map(|_| ())
 }
 
@@ -1777,9 +1871,23 @@ pub fn adopt_externally_updated_vanilla(path: &Path) -> Result<(), String> {
 
 /// Successful no-op only when the file is proven to match the recorded original.
 pub fn restore_or_verify(path: &Path) -> bool {
-    restore_single_package(path) || (!bak_path_for(path).exists()
-        && get_manifest_record(path).and_then(|r| r.pristine_sha256)
-            .is_some_and(|expected| sha256_file_meta(path).is_ok_and(|(hash, _, _)| hash == expected)))
+    if restore_single_package(path) { return true; }
+    let lock = acquire_path_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if bak_path_for(path).try_exists().unwrap_or(true)
+        || with_manifest(|mf, hub| verify_manifest(hub, mf)).is_err()
+    {
+        return false;
+    }
+    let Some(expected) = get_manifest_record(path).and_then(|r| r.pristine_sha256) else { return false };
+    if !sha256_file_meta(path).is_ok_and(|(hash, _, _)| hash == expected)
+        || try_clear_manifest_modded(path).is_err()
+    {
+        return false;
+    }
+    prune_revisions_locked(path, &[]);
+    invalidate_avatar_border_cache(path);
+    true
 }
 
 /// Returns `true` iff `upk_path` actually requires restoration (has a live `.bak` file, or has
@@ -1803,6 +1911,7 @@ pub fn package_needs_restore(upk_path: &Path) -> bool {
 pub fn restore_single_package(upk_path: &Path) -> bool {
     let lock = acquire_path_lock(upk_path);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if with_manifest(|mf, hub| verify_manifest(hub, mf)).is_err() { return false; }
 
     let bak = bak_path_for(upk_path);
     let vpath = vault_backup_path(upk_path);
@@ -1830,6 +1939,15 @@ pub fn restore_single_package(upk_path: &Path) -> bool {
     };
 
     if let Some(src) = use_src {
+        // A successful restore removes the sibling .bak. Keep a verified
+        // second copy when this is the only surviving original.
+        if src == &bak && !vpath_clean {
+            if atomic_copy_file(&bak, &vpath).is_err()
+                || detect_file_contamination(&vpath, Some(upk_path)).is_some()
+            {
+                return false;
+            }
+        }
         if atomic_copy_file(src, upk_path).is_ok() {
             clear_readonly(upk_path);
             if let Some(original) = get_manifest_record(upk_path).and_then(|r| r.pristine_sha256) {
@@ -1882,6 +2000,24 @@ mod backup_system_tests {
     }
 
     #[test]
+    fn cleanup_preserves_active_writes_and_lookalike_filenames() {
+        let temp = tempfile::tempdir().unwrap();
+        let active = make_temp_sibling(&temp.path().join("Map.upk"));
+        let note = temp.path().join("notes.rlswapper_tmp.archive.txt");
+        let fresh = temp.path().join("Map.upk.rlswapper_tmp.123.12");
+        let old = temp.path().join("Map.upk.rlswapper_tmp.123.13");
+        for path in [&active, &note, &fresh, &old] {
+            fs::write(path, b"still needed").unwrap();
+        }
+        for path in [&active, &note, &old] {
+            fs::File::options().write(true).open(path).unwrap()
+                .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+        }
+        assert_eq!(cleanup_orphan_temp_files(temp.path()), 1);
+        assert!(active.is_file() && note.is_file() && fresh.is_file() && !old.exists());
+    }
+
+    #[test]
     fn restore_checks_pristine_hash_and_preserves_unverified_files() {
         let (_root, cooked, _guard) = make_isolated_root("verify_restore");
         let p = cooked.join("Coalesced_INT.bin");
@@ -1911,6 +2047,57 @@ mod backup_system_tests {
         assert!(replace_staged_file(&cooked.join("missing.tmp"), &p).is_err());
         assert!(fs::metadata(&p).unwrap().permissions().readonly());
         clear_readonly(&p);
+    }
+
+    #[test]
+    fn external_manifest_edits_are_never_overwritten_by_cached_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = manifest_file_path(dir.path());
+        let mut store = HashMap::new();
+        let manifest = load_or_init_manifest_locked(&mut store, dir.path());
+        save_manifest_atomic(dir.path(), manifest).unwrap();
+        fs::write(&path, b"external edit").unwrap();
+        assert!(save_manifest_atomic(dir.path(), manifest).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"external edit");
+    }
+
+    #[test]
+    fn health_detects_damaged_vault_and_recovers_a_missing_sibling_backup() {
+        let (_root, cooked, _guard) = make_isolated_root("recover_missing_sibling");
+        let path = cooked.join("Coalesced_ESP.bin");
+        let original = b"original language fixture";
+        fs::write(&path, original).unwrap();
+        let bak = commit_swapped_bytes(&path, b"edited").unwrap();
+        let vault = vault_backup_path(&path);
+        fs::write(&vault, b"damaged").unwrap();
+        let report = crate::upk_engine::inspect_cooked_health(&cooked);
+        assert_eq!(report.missing_vault_backups, ["Coalesced_ESP.bin"]);
+        let outcome = crate::upk_engine::repair_cooked_health_detailed(&cooked).unwrap();
+        assert_eq!(outcome.synced_vault, 1);
+        assert!(outcome.unresolved.is_empty());
+        assert_eq!(fs::read(&vault).unwrap(), original);
+        fs::remove_file(bak).unwrap();
+        assert_eq!(tracked_modifications(&cooked).unwrap(), ["Coalesced_ESP.bin"]);
+        let report = crate::upk_engine::inspect_cooked_health(&cooked);
+        assert_eq!(report.bak_filenames, ["Coalesced_ESP.bin"]);
+        assert!(restore_or_verify(&path));
+        assert_eq!(fs::read(path).unwrap(), original);
+        assert!(tracked_modifications(&cooked).unwrap().is_empty());
+    }
+
+    #[test]
+    fn restore_keeps_a_verified_vault_before_releasing_the_last_good_copy() {
+        let (_root, cooked, _guard) = make_isolated_root("restore_last_copy");
+        let path = cooked.join("Coalesced_FRA.bin");
+        let original = b"original language fixture";
+        fs::write(&path, original).unwrap();
+        let bak = commit_swapped_bytes(&path, b"custom").unwrap();
+        let vault = vault_backup_path(&path);
+        fs::write(&vault, b"broken").unwrap();
+        assert!(restore_single_package(&path));
+        assert_eq!(fs::read(vault).unwrap(), original);
+        assert_eq!(fs::read(path).unwrap(), original);
+        assert!(!bak.exists());
     }
 
     #[test]

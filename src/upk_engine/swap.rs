@@ -510,7 +510,16 @@ pub(super) fn rewire_header_surgical(
                     let donor_pa_idx1 = exps[donor_pa_pos].idx1;
                     let has_other_exp = exps.iter().any(|e| e.idx1 != donor_pa_idx1 && e.out_i == ridx1);
                     let has_any_imp = (0..new_imp_count).any(|k| read_i32_le(&imp_blob, k * 28 + 16) == ridx1);
-                    if !has_other_exp && !has_any_imp {
+                    // A standalone decal owns its material and texture exports.
+                    // Moving only its product leaves the original donor skin
+                    // registered twice when both packages are loaded.
+                    let standalone_skin = d_root_nm.starts_with("skin_")
+                        && target_chain.first().is_some_and(|(root, _)| root.to_ascii_lowercase().starts_with("skin_"))
+                        && cls_name_of(&exps, &names_list, exps[donor_pa_pos].cls_i)
+                            .eq_ignore_ascii_case("ProductAsset_Skin_TA")
+                        && !exps.iter().any(|e| e.idx1 != donor_pa_idx1
+                            && cls_name_of(&exps, &names_list, e.cls_i).starts_with("ProductAsset_"));
+                    if standalone_skin || (!has_other_exp && !has_any_imp) {
                         donor_root_pos = Some(pos);
                     }
                 }
@@ -2025,9 +2034,10 @@ pub fn body_hitbox_for_item(product: &str, asset_package: &str) -> CarHitbox {
 
 // ── Active Swaps Scanner & Game Integrity Health Checker ─────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CookedHealthReport {
     pub cooked_exists: bool,
+    pub scan_error: Option<String>,
     pub total_bak_files: usize,
     pub missing_vault_backups: Vec<String>,
     pub damaged_avatar_borders: Vec<String>,
@@ -2042,6 +2052,7 @@ pub struct CookedHealthReport {
 
 #[derive(Debug, Clone, Default)]
 pub struct HealthRepairSummary {
+    pub unresolved: Vec<String>,
     pub synced_vault: usize,
     pub repaired_borders: usize,
     pub healed_contaminated_baks: usize,
@@ -2058,6 +2069,7 @@ pub struct HealthRepairSummary {
 pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
     let mut rep = CookedHealthReport {
         cooked_exists: cooked_dir.is_dir(),
+        scan_error: None,
         total_bak_files: 0,
         missing_vault_backups: Vec::new(),
         damaged_avatar_borders: Vec::new(),
@@ -2074,8 +2086,22 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
     let mut bak_low_set: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut bak_check_items: Vec<(String, PathBuf, PathBuf)> = Vec::new();
 
-    if let Ok(entries) = fs::read_dir(cooked_dir) {
-        for entry in entries.flatten() {
+    let entries = match fs::read_dir(cooked_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            rep.scan_error = Some(format!("Cannot read {} · {e}", cooked_dir.display()));
+            return rep;
+        }
+    };
+    {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    rep.scan_error = Some(format!("Incomplete folder scan · {e}"));
+                    continue;
+                }
+            };
             let nm = entry.file_name().to_string_lossy().to_string();
             let low = nm.to_lowercase();
             if low.ends_with(".upk.bak")
@@ -2093,7 +2119,7 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
                 rep.bak_filenames.push(base_pkg.clone());
                 let live_p = cooked_dir.join(&base_pkg);
                 let vpath = vault_backup_path(&live_p);
-                if !vpath.exists() {
+                if !vpath.is_file() || detect_file_contamination(&vpath, Some(&live_p)).is_some() {
                     rep.missing_vault_backups.push(base_pkg.clone());
                 }
                 bak_check_items.push((base_pkg, entry.path(), live_p));
@@ -2189,6 +2215,26 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
             }
         }
     }
+    // The per-install manifest is also evidence of an active swap if a .bak
+    // was removed independently. Do not count unmodified vault copies.
+    match tracked_modifications(cooked_dir) {
+        Err(error) => rep.scan_error = Some(error),
+        Ok(files) => for name in files {
+            if bak_low_set.insert(name.to_lowercase()) {
+                if name.eq_ignore_ascii_case("Labs_Underpass_P.upk") { rep.underpass_swapped = true; }
+                let path = cooked_dir.join(&name);
+                if check_restore_sources(&path).is_err() {
+                    if check_live_identity(&path).is_err() && validate_backup_file_integrity(&path)
+                        && detect_file_contamination(&path, Some(&path)).is_none() {
+                        rep.externally_updated_files.push(name.clone());
+                    } else {
+                        rep.contaminated_backups.push((name.clone(), "No verified restore source".into()));
+                    }
+                }
+                rep.bak_filenames.push(name);
+            }
+        }
+    }
     rep.bak_filenames.sort();
     rep
 }
@@ -2199,12 +2245,12 @@ pub fn inspect_cooked_health(cooked_dir: &Path) -> CookedHealthReport {
 /// (preferring clean `Pristine Vault` originals before lossy cutout repair).
 pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSummary, String> {
     ensure_rl_closed_for_write(cooked_dir)?;
+    let rep = inspect_cooked_health(cooked_dir);
+    if let Some(error) = rep.scan_error { return Err(error); }
     let mut sum = HealthRepairSummary::default();
 
     sum.cleaned_temp_files += cleanup_orphan_temp_files(cooked_dir);
     sum.cleaned_temp_files += cleanup_orphan_temp_files(&vault_dir_for_cooked(cooked_dir));
-
-    let rep = inspect_cooked_health(cooked_dir);
 
     let resolve_live_path = |pkg: &str| -> PathBuf { cooked_dir.join(pkg) };
 
@@ -2243,10 +2289,11 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
         let bak = bak_path_for(&live_p);
         let vpath = vault_backup_path(&live_p);
         if bak.is_file()
-            && validate_backup_file_integrity(&bak)
+            && (get_manifest_record(&live_p).and_then(|r| r.pristine_sha256).is_some()
+                || validate_backup_file_integrity(&bak))
             && detect_file_contamination(&bak, Some(&live_p)).is_none()
         {
-            if atomic_copy_file(&bak, &vpath).is_ok() {
+            if atomic_copy_file(&bak, &vpath).is_ok() && detect_file_contamination(&vpath, Some(&live_p)).is_none() {
                 if let Ok((sha, sz, mt)) = sha256_file_meta(&bak) {
                     record_manifest_pristine(&live_p, sha, sz, mt);
                 }
@@ -2315,7 +2362,20 @@ pub fn repair_cooked_health_detailed(cooked_dir: &Path) -> Result<HealthRepairSu
         }
     }
 
-    clear_rl_texture_cache();
+    // A copy, permission change, or manifest write may have failed. Never
+    // claim a clean result merely because no successful step was counted.
+    let remaining = inspect_cooked_health(cooked_dir);
+    if let Some(error) = remaining.scan_error {
+        return Err(format!("Repair could not be verified · {error}"));
+    }
+    sum.unrecoverable_contaminated = remaining.contaminated_backups.into_iter().map(|(name, _)| name).collect();
+    sum.unresolved.extend(remaining.missing_vault_backups);
+    sum.unresolved.extend(remaining.damaged_avatar_borders);
+    sum.unresolved.extend(remaining.stale_vanilla_baks);
+    sum.unresolved.extend(remaining.externally_updated_files);
+    sum.unresolved.sort();
+    sum.unresolved.dedup();
+    if sum.repaired_borders > 0 { clear_rl_texture_cache(); }
     Ok(sum)
 }
 
@@ -2340,21 +2400,36 @@ fn rl_tagame_cache_dir() -> Option<PathBuf> {
 
 /// Clears Rocket League's local cooked cache so swapped items & maps appear immediately.
 pub fn clear_rl_texture_cache() {
+    // A locked cache file must not invalidate an otherwise successful swap.
+    let _ = clear_rl_texture_cache_checked();
+}
+
+pub fn clear_rl_texture_cache_checked() -> Result<usize, String> {
     if cfg!(test) || std::env::var_os("RL_SWAPPER_HUB_OVERRIDE").is_some() {
-        return;
+        return Ok(0);
     }
-    if let Some(cache_dir) = rl_tagame_cache_dir() {
-        if cache_dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(&cache_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() {
-                        let _ = fs::remove_file(p);
-                    }
-                }
+    let dir = rl_tagame_cache_dir().ok_or("Could not locate the Rocket League cache")?;
+    clear_cache_files(&dir)
+}
+
+fn clear_cache_files(dir: &Path) -> Result<usize, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("Cannot open the game cache · {e}")),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot list cache files · {e}"))?;
+        if entry.file_type().map_err(|e| format!("Cannot check cache file · {e}"))?.is_file() {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("Cleared {removed} files. Could not remove {} · {e}", entry.path().display())),
             }
         }
     }
+    Ok(removed)
 }
 
 /// Checks if `RocketLeague.exe` is currently running on Windows.
@@ -2840,6 +2915,31 @@ pub fn restart_rocket_league(
 #[cfg(test)]
 mod health_tests {
     use super::*;
+
+    #[test]
+    fn manual_cache_cleanup_counts_only_removed_files_and_reports_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("child");
+        fs::create_dir(&nested).unwrap();
+        let fixture = nested.join("keep.dat");
+        fs::write(&fixture, b"keep").unwrap();
+        assert!(clear_cache_files(&fixture).is_err());
+        fs::write(dir.path().join("one.cache"), b"cache").unwrap();
+        assert_eq!(clear_cache_files(dir.path()).unwrap(), 1);
+        assert_eq!(clear_cache_files(dir.path()).unwrap(), 0);
+        assert_eq!(fs::read(fixture).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn inaccessible_game_directory_is_never_reported_as_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("NoSuchGame");
+        let report = inspect_cooked_health(&path);
+        assert!(!report.cooked_exists);
+        assert!(report.scan_error.as_deref().unwrap().contains("NoSuchGame"));
+        assert!(repair_cooked_health_detailed(&path).is_err());
+        assert!(!path.exists());
+    }
 
     #[test]
     fn inspect_cooked_health_detects_upk_bnk_and_bin_backups() {

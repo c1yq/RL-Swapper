@@ -47,7 +47,7 @@ impl RLSwapperGui {
     }
 
     pub(crate) fn render_epic_accounts_tab(&mut self, ui: &mut egui::Ui) {
-        if self.epic_accounts_dirty {
+        if self.snap_state.is_none() && self.epic_accounts_dirty {
             self.refresh_epic_accounts();
         }
 

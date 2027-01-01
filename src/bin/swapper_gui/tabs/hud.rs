@@ -65,7 +65,7 @@ impl RLSwapperGui {
                                 message: msg,
                                 swapped_pkgs: recs,
                                 cleared_pkgs: legacy_cleared,
-                                studio_delta: Some(sd),
+                                studio_delta: Some(Box::new(sd)),
                             });
                         }
                         Err(e) => {
@@ -111,10 +111,10 @@ impl RLSwapperGui {
                                         message: msg,
                                         swapped_pkgs: vec![],
                                         cleared_pkgs: cleared,
-                                        studio_delta: Some(StudioStateDelta {
+                                        studio_delta: Some(Box::new(StudioStateDelta {
                                             force_refresh_swaps: true,
                                             ..Default::default()
-                                        }),
+                                        })),
                                     });
                                 }
                                 Err(e) => {

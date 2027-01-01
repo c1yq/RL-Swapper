@@ -25,6 +25,14 @@ fn friendly_audio_group(code: &str) -> &str {
     }
 }
 
+fn audio_clip_title(ui: &mut egui::Ui, title: &str, actions_width: f32) {
+    let width = (ui.available_width() - actions_width).max(40.0);
+    ui.allocate_ui_with_layout(Vec2::new(width, CTRL_H), Layout::left_to_right(Align::Center), |ui| {
+        ui.add(egui::Label::new(RichText::new(title).font(font_md()).color(TEXT_PRIMARY).strong())
+            .truncate()).on_hover_text(title);
+    });
+}
+
 fn audio_picker_row(
     ui: &mut egui::Ui,
     selected: bool,
@@ -196,7 +204,7 @@ impl RLSwapperGui {
         let gen = self.audio_bnk_scan_gen;
         let rev = self.swaps_revision;
         let dir_str = self.cooked_dir.clone();
-        self.spawn_op_with_repaint(move |tx| {
+        self.spawn_background(BackgroundJob::AudioIndex(gen), move |tx| {
             let banks = scan_all_bnk_summaries(&cdir);
             let _ = tx.send(WorkerEvent::AudioBnkIndexReady {
                 gen,
@@ -221,7 +229,7 @@ impl RLSwapperGui {
         let gen = self.gameplay_sfx_scan_gen;
         let rev = self.swaps_revision;
         let dir_str = self.cooked_dir.clone();
-        self.spawn_op_with_repaint(move |tx| {
+        self.spawn_background(BackgroundJob::GameSounds(gen), move |tx| {
             let entries = scan_gameplay_sfx_catalog(&cdir);
             let _ = tx.send(WorkerEvent::GameplaySfxCatalogReady {
                 gen,
@@ -301,7 +309,7 @@ impl RLSwapperGui {
         let cdir = PathBuf::from(&self.cooked_dir);
         let pkg = pkg_name.to_string();
         let gen = self.cooked_dir_gen;
-        self.spawn_op_with_repaint(move |tx| {
+        self.spawn_background(BackgroundJob::AudioBank(gen, key.clone()), move |tx| {
             let bnk_name = resolve_upk_primary_bnk_filename(&cdir, &pkg);
             let _ = tx.send(WorkerEvent::AudioPkgBnkResolved {
                 gen,
@@ -355,7 +363,7 @@ impl RLSwapperGui {
         let cdir = PathBuf::from(&self.cooked_dir);
         let bnk_owned = bnk_filename.map(|s| s.to_string());
         let upk_owned = upk_pkg.map(|s| s.to_string());
-        self.spawn_op_with_repaint(move |tx| {
+        self.spawn_background(BackgroundJob::AudioPreview(req_gen), move |tx| {
             let res = extract_and_decode_item_or_bnk_preview(
                 &cdir,
                 bnk_owned.as_deref(),
@@ -394,7 +402,7 @@ impl RLSwapperGui {
     fn load_custom_audio_async(&mut self, src_path: PathBuf) {
         self.custom_audio_load_gen = self.custom_audio_load_gen.wrapping_add(1);
         let gen = self.custom_audio_load_gen;
-        self.spawn_op_with_repaint(move |tx| {
+        self.spawn_background(BackgroundJob::CustomSound(gen), move |tx| {
             let mut saved_path = src_path;
             let res = decode_user_audio_file(&saved_path).and_then(|(pcm, _)| {
                 saved_path = save_custom_audio_to_library(&saved_path)?;
@@ -594,7 +602,7 @@ impl RLSwapperGui {
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: Some(sd),
+                                        studio_delta: Some(Box::new(sd)),
                                     });
                                 }
                                 Err(e) => {
@@ -642,8 +650,6 @@ impl RLSwapperGui {
             let playing_key = self.audio_player.playing_key.clone();
             let loading_key = self.audio_loading_preview_key.clone();
             let has_target_search = !self.audio_target_search.trim().is_empty() || self.audio_custom_filter_cat != 0;
-            let ah = ui.available_height().max(260.0);
-
             ui.columns(2, |cols| {
                 // LEFT: Target Game Sound Picker (natural left-to-right flow matching Gameplay SFX)
                 cols[0].vertical(|ui| {
@@ -673,7 +679,8 @@ impl RLSwapperGui {
                     ui.add_space(4.0);
                     search_line(ui, &mut self.audio_target_search, "Search target sound...");
                     ui.add_space(6.0);
-                    let list_h = (ah - 106.0).max(160.0);
+                    // The category buttons can wrap to two rows on compact windows.
+                    let list_h = (ui.available_height() - list_frame().inner_margin.sum().y).max(90.0);
                     list_frame().show(ui, |lui| {
                         if targets_snap.is_empty() {
                             lui.set_min_size(Vec2::new(lui.available_width(), list_h));
@@ -687,8 +694,8 @@ impl RLSwapperGui {
                             } else if paint_empty_with_action(
                                 lui,
                                 Vec2::new(lui.available_width(), list_h),
-                                "No Matching Sounds",
-                                "Try another filter or search term",
+                                if has_target_search { "No Matching Sounds" } else { "No Sounds Found" },
+                                if has_target_search { "Try another filter or search term" } else { "Check the selected game folder" },
                                 if has_target_search { Some("Clear Filters") } else { None },
                             ) {
                                 clear_target_search = true;
@@ -698,7 +705,7 @@ impl RLSwapperGui {
                                 .id_salt("custom_bnk_target_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(list_h)
-                                .show_rows(lui, 32.0, targets_snap.len(), |sui, range| {
+                                .show_rows(lui, 30.0, targets_snap.len(), |sui, range| {
                                     for i in range {
                                         let ri = targets_snap[i];
                                         let Some(b) = self.audio_bnk_cache.get(ri) else {
@@ -859,15 +866,7 @@ impl RLSwapperGui {
                         well_frame().show(ui, |wui| {
                             wui.set_min_width(wui.available_width());
                             wui.horizontal(|hui| {
-                                hui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("Clips in {}", bnk.label))
-                                            .font(font_md())
-                                            .color(TEXT_PRIMARY)
-                                            .strong(),
-                                    )
-                                    .truncate(),
-                                );
+                                audio_clip_title(hui, &format!("Clips in {}", bnk.label), 100.0);
                                 hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                     if segmented_btn(
                                         rui,
@@ -879,7 +878,7 @@ impl RLSwapperGui {
                                 });
                             });
                             wui.add_space(6.0);
-                            let clips_h = (ah - 210.0).max(100.0);
+                            let clips_h = wui.available_height().max(60.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("custom_target_clips_scroll")
                                 .max_height(clips_h)
@@ -1079,7 +1078,7 @@ impl RLSwapperGui {
                                             message: msg,
                                             swapped_pkgs: vec![rec],
                                             cleared_pkgs: vec![],
-                                            studio_delta: Some(sd),
+                                            studio_delta: Some(Box::new(sd)),
                                         });
                                     }
                                     Err(e) => {
@@ -1147,7 +1146,7 @@ impl RLSwapperGui {
                                             message: msg,
                                             swapped_pkgs: vec![rec],
                                             cleared_pkgs: vec![],
-                                            studio_delta: Some(sd),
+                                            studio_delta: Some(Box::new(sd)),
                                         });
                                     }
                                     Err(e) => {
@@ -1204,7 +1203,7 @@ impl RLSwapperGui {
                                             message: msg,
                                             swapped_pkgs: vec![],
                                             cleared_pkgs: cleared,
-                                            studio_delta: Some(sd),
+                                            studio_delta: Some(Box::new(sd)),
                                         });
                                     }
                                     Err(e) => {
@@ -1242,7 +1241,6 @@ impl RLSwapperGui {
             let loading_key = self.audio_loading_preview_key.clone();
             let has_gameplay_filter = !self.gameplay_sfx_search.trim().is_empty()
                 || self.gameplay_sfx_group_filter != 0;
-            let ah = ui.available_height().max(260.0);
 
             ui.columns(2, |cols| {
                 // LEFT COLUMN: Gameplay SFX Event List
@@ -1265,13 +1263,16 @@ impl RLSwapperGui {
                         }
                     });
                     ui.add_space(4.0);
-                    search_line(
+                    if search_line(
                         ui,
                         &mut self.gameplay_sfx_search,
                         "Search Flip Reset, Crossbar, Jump, Demo...",
-                    );
+                    ) {
+                        self.gameplay_sfx_selected_idx = 0;
+                        self.gameplay_sfx_selected_var_idx = None;
+                    }
                     ui.add_space(6.0);
-                    let list_h = (ah - 66.0).max(170.0);
+                    let list_h = (ui.available_height() - list_frame().inner_margin.sum().y).max(90.0);
                     list_frame().show(ui, |lui| {
                         if filtered.is_empty() {
                             lui.set_min_size(Vec2::new(lui.available_width(), list_h));
@@ -1285,8 +1286,8 @@ impl RLSwapperGui {
                             } else if paint_empty_with_action(
                                 lui,
                                 Vec2::new(lui.available_width(), list_h),
-                                "No Matching Events",
-                                "Try another filter or search term",
+                                if has_gameplay_filter { "No Matching Events" } else { "No Events Found" },
+                                if has_gameplay_filter { "Try another filter or search term" } else { "Check the selected game folder" },
                                 if has_gameplay_filter { Some("Clear Filters") } else { None },
                             ) {
                                 clear_gameplay_filters = true;
@@ -1296,7 +1297,7 @@ impl RLSwapperGui {
                                 .id_salt("gameplay_sfx_list_scroll")
                                 .auto_shrink([false, false])
                                 .max_height(list_h)
-                                .show_rows(lui, 32.0, filtered.len(), |sui, range| {
+                                .show_rows(lui, 30.0, filtered.len(), |sui, range| {
                                     for pos in range {
                                         let ri = filtered[pos];
                                         let Some(entry) = self.gameplay_sfx_cache.get(ri) else {
@@ -1449,17 +1450,10 @@ impl RLSwapperGui {
                         wui.set_min_width(wui.available_width());
                         if let Some(ref entry) = sel_entry {
                             wui.horizontal(|hui| {
-                                hui.add(
-                                    egui::Label::new(
-                                        RichText::new(&entry.label)
-                                            .font(font_md())
-                                            .color(TEXT_PRIMARY)
-                                            .strong(),
-                                    )
-                                    .truncate(),
-                                );
+                                let modified = self.is_pkg_swapped(&entry.bnk_filename);
+                                audio_clip_title(hui, &entry.label, if modified { 200.0 } else { 100.0 });
                                 hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                                    if self.is_pkg_swapped(&entry.bnk_filename)
+                                    if modified
                                         && rui
                                             .add_enabled(
                                                 !self.is_busy && !self.rl_running,
@@ -1483,7 +1477,7 @@ impl RLSwapperGui {
                                 .audio_bnk_cache
                                 .iter()
                                 .find(|b| b.filename.eq_ignore_ascii_case(&entry.bnk_filename));
-                            let var_h = (ah - 196.0).max(110.0);
+                            let var_h = wui.available_height().max(60.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("gameplay_sfx_vars_scroll")
                                 .auto_shrink([false, false])
@@ -1783,7 +1777,7 @@ impl RLSwapperGui {
                         Some("Close Rocket League before swapping audio")
                     } else if self.is_busy {
                         Some("Waiting for the current task to finish")
-                    } else if same_pkg {
+                    } else if same_pkg && sel_upk_target.is_some() {
                         Some("Pick a different sound to replace")
                     } else {
                         Some("Select both a donor and target sound")
@@ -1878,7 +1872,7 @@ impl RLSwapperGui {
                         Some("Close Rocket League before swapping audio")
                     } else if self.is_busy {
                         Some("Waiting for the current task to finish")
-                    } else if same_bnk {
+                    } else if same_bnk && sel_bnk_target.is_some() {
                         Some("Pick a different sound to replace")
                     } else {
                         Some("Select both a donor and target sound")
@@ -1968,7 +1962,7 @@ impl RLSwapperGui {
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: Some(sd),
+                                        studio_delta: Some(Box::new(sd)),
                                     });
                                 }
                                 Err(e) => {
@@ -2003,8 +1997,10 @@ impl RLSwapperGui {
             self.render_audio_category_bar(ui, &cat_slots, mode);
             ui.add_space(8.0);
 
-            let inspector_h = if sel_bnk_target.is_some() { 158.0 } else { 64.0 };
-            let list_h = (ui.available_height() - inspector_h - 46.0).max(150.0);
+            let inspector_h = if sel_bnk_target.is_some() { 148.0 } else {
+                CTRL_H + well_frame().inner_margin.sum().y
+            };
+            let reserved_h = inspector_h + 8.0 + ui.spacing().item_spacing.y + list_frame().inner_margin.sum().y;
 
             let mut next_donor: Option<usize> = None;
             let mut next_target: Option<usize> = None;
@@ -2038,6 +2034,7 @@ impl RLSwapperGui {
                             ui.add_space(4.0);
                             search_line(ui, &mut self.audio_donor_search, "Search sound to use...");
                             ui.add_space(6.0);
+                            let list_h = (ui.available_height() - reserved_h).max(90.0);
                             list_frame().show(ui, |lui| {
                                 if donors_snap.is_empty() {
                                     lui.set_min_size(Vec2::new(lui.available_width(), list_h));
@@ -2051,8 +2048,8 @@ impl RLSwapperGui {
                                     } else if paint_empty_with_action(
                                         lui,
                                         Vec2::new(lui.available_width(), list_h),
-                                        "No Matching Sounds",
-                                        "Try another search term",
+                                        if has_donor_q { "No Matching Sounds" } else { "No Sounds Found" },
+                                        if has_donor_q { "Try another search term" } else { "Check the game folder or try another category." },
                                         if has_donor_q { Some("Clear Search") } else { None },
                                     ) {
                                         clear_donor_search = true;
@@ -2066,7 +2063,7 @@ impl RLSwapperGui {
                                         })
                                         .auto_shrink([false, false])
                                         .max_height(list_h)
-                                        .show_rows(lui, 32.0, donors_snap.len(), |sui, range| {
+                                        .show_rows(lui, 30.0, donors_snap.len(), |sui, range| {
                                             for i in range {
                                                 let ri = donors_snap[i];
                                                 if !is_bnk {
@@ -2168,6 +2165,7 @@ impl RLSwapperGui {
                             ui.add_space(4.0);
                             search_line(ui, &mut self.audio_target_search, "Search sound to replace...");
                             ui.add_space(6.0);
+                            let list_h = (ui.available_height() - reserved_h).max(90.0);
                             list_frame().show(ui, |lui| {
                                 if targets_snap.is_empty() {
                                     lui.set_min_size(Vec2::new(lui.available_width(), list_h));
@@ -2181,8 +2179,8 @@ impl RLSwapperGui {
                                     } else if paint_empty_with_action(
                                         lui,
                                         Vec2::new(lui.available_width(), list_h),
-                                        "No Matching Sounds",
-                                        "Try another search term",
+                                        if has_target_q { "No Matching Sounds" } else { "No Sounds Found" },
+                                        if has_target_q { "Try another search term" } else { "Check the game folder or try another category." },
                                         if has_target_q { Some("Clear Search") } else { None },
                                     ) {
                                         clear_target_search = true;
@@ -2196,7 +2194,7 @@ impl RLSwapperGui {
                                         })
                                         .auto_shrink([false, false])
                                         .max_height(list_h)
-                                        .show_rows(lui, 32.0, targets_snap.len(), |sui, range| {
+                                        .show_rows(lui, 30.0, targets_snap.len(), |sui, range| {
                                             for i in range {
                                                 let ri = targets_snap[i];
                                                 if !is_bnk {
@@ -2327,15 +2325,8 @@ impl RLSwapperGui {
                     wui.columns(2, |cols| {
                         cols[0].vertical(|ui| {
                             ui.horizontal(|hui| {
-                                hui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("Target Clips ({})", bnk.label))
-                                            .font(font_sm())
-                                            .color(TEXT_PRIMARY)
-                                            .strong(),
-                                    )
-                                    .truncate(),
-                                );
+                                let controls = if bnk.streams.is_empty() { 0.0 } else { 100.0 };
+                                audio_clip_title(hui, &format!("Target Clips ({})", bnk.label), controls);
                                 if !bnk.streams.is_empty() {
                                     hui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                                         if segmented_btn(
@@ -2563,7 +2554,7 @@ impl RLSwapperGui {
                                             message: msg,
                                             swapped_pkgs: vec![rec],
                                             cleared_pkgs: vec![],
-                                            studio_delta: Some(sd),
+                                            studio_delta: Some(Box::new(sd)),
                                         });
                                     }
                                     Err(e) => {
@@ -2582,7 +2573,11 @@ impl RLSwapperGui {
                 } else {
                     wui.horizontal_wrapped(|hui| {
                         hui.label(
-                            RichText::new("Looking up sound clips — or use Custom above to replace any game sound directly.")
+                            RichText::new(if self.audio_bnk_scanning {
+                                "Looking up sound clips…"
+                            } else {
+                                "Use Custom to replace a sound with your own audio."
+                            })
                                 .font(font_xs())
                                 .color(TEXT_MUTED),
                         );

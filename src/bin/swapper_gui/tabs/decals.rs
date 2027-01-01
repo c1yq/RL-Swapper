@@ -115,7 +115,7 @@ impl RLSwapperGui {
                                         message: msg,
                                         swapped_pkgs: vec![rec],
                                         cleared_pkgs: vec![],
-                                        studio_delta: Some(sd),
+                                        studio_delta: Some(Box::new(sd)),
                                     });
                                 }
                                 Err(e) => {
@@ -526,12 +526,14 @@ impl RLSwapperGui {
                 list_frame().show(&mut cols[1], |ui| {
                     if self.cached_decal_idxs.is_empty() {
                         ui.set_min_size(Vec2::new(ui.available_width(), list_h));
+                        let filtered = list_ref.is_some_and(|items| !items.is_empty())
+                            && (self.decal_filter_car_only || !self.decal_target_search.is_empty());
                         if paint_empty_with_action(
                             ui,
                             Vec2::new(ui.available_width(), list_h),
-                            "No Matching Decals",
-                            "Try clearing your search or showing all cars",
-                            Some("Clear Filters"),
+                            if filtered { "No Matching Decals" } else { "No Decals Found" },
+                            if filtered { "Try clearing your search or showing all cars." } else { "Check the selected game folder." },
+                            filtered.then_some("Clear Filters"),
                         ) {
                             clear_decal_filters = true;
                         }
@@ -540,7 +542,7 @@ impl RLSwapperGui {
                             .id_salt("min_decal_list")
                             .auto_shrink([false, false])
                             .max_height(list_h)
-                            .show_rows(ui, ROW_H_COMPACT + 2.0, self.cached_decal_idxs.len(), |ui, range| {
+                            .show_rows(ui, ROW_H_COMPACT, self.cached_decal_idxs.len(), |ui, range| {
                                 let Some(list) = list_ref else { return };
                                 for i in range {
                                     let Some(&raw_i) = self.cached_decal_idxs.get(i) else { continue };

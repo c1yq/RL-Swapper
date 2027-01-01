@@ -217,6 +217,28 @@ fn missing_triggers(text: &str) -> [bool; STANDARD_TRIGGER_PAIRS.len()] {
     missing
 }
 
+pub fn input_preset_snapshot() -> Result<InputIniSettings, String> {
+    let path = ta_input_ini_path().ok_or("Cannot locate TAInput.ini.")?;
+    let (text, _) = crate::graphics_ini::read_ini_for_edit(&path)?;
+    if !crate::graphics_ini::has_ini_settings(&text, &["[TAGame.PlayerInput_TA]", "[Engine.PlayerInput]"]) {
+        return Err("TAInput.ini has no input settings. Check the file before saving or reapplying.".into());
+    }
+    let mut in_player_input = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(header) = ini_section(line) {
+            in_player_input = header.eq_ignore_ascii_case("[TAGame.PlayerInput_TA]");
+        } else if in_player_input {
+            let Some((key, raw)) = line.split_once('=') else { continue };
+            if matches!(key.trim().to_ascii_lowercase().as_str(), "gamepadlookscale" | "taptime" | "doubletaptime")
+                && !crate::graphics_ini::scalar_value(raw).parse::<f32>().is_ok_and(f32::is_finite)
+            {
+                return Err(format!("Invalid {} in TAInput.ini. Check the value before saving or reapplying.", key.trim()));
+            }
+        }
+    }
+    Ok(parse_input_ini_text(&text))
+}
+
 pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
     let clean = txt.strip_prefix('\u{feff}').unwrap_or(txt);
     let mut out = InputIniSettings::default();
@@ -247,7 +269,8 @@ pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
         if sec == Sec::EngineInput {
             if let Some((k, v)) = t.split_once('=') {
                 if k.trim().eq_ignore_ascii_case("bEnableMouseSmoothing") {
-                    let smoothing_on = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+                    let value = crate::graphics_ini::scalar_value(v);
+                    let smoothing_on = value.eq_ignore_ascii_case("true") || value == "1";
                     out.raw_mouse_input = !smoothing_on;
                 }
             }
@@ -262,7 +285,7 @@ pub fn parse_input_ini_text(txt: &str) -> InputIniSettings {
         }
         if let Some((k, v)) = t.split_once('=') {
             let kl = k.trim().to_ascii_lowercase();
-            let vf = v.trim().parse::<f32>().ok();
+            let vf = crate::graphics_ini::scalar_value(v).parse::<f32>().ok().filter(|f| f.is_finite());
             match (kl.as_str(), vf) {
                 ("gamepadlookscale", Some(x)) => out.look_scale = x,
                 ("taptime", Some(x)) => out.tap_time = x,
@@ -448,30 +471,11 @@ pub fn read_current_input_settings() -> Option<(InputIniSettings, bool, bool)> {
     Some((parse_input_ini_text(&txt), ro, has_bak))
 }
 
-fn set_readonly_flag(p: &Path, readonly: bool) -> Result<(), String> {
-    let mut perm = fs::metadata(p).map_err(|e| e.to_string())?.permissions();
-    if perm.readonly() != readonly {
-        perm.set_readonly(readonly);
-        fs::set_permissions(p, perm).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
+#[cfg(test)]
+use crate::upk_engine::set_file_readonly as set_readonly_flag;
 
-const INPUT_INI_ABSENT_MARKER: &[u8] = b"; RLSWAPPER_ABSENT_ORIGINAL\r\n";
+pub const INPUT_INI_ABSENT_MARKER: &[u8] = b"; RLSWAPPER_ABSENT_ORIGINAL\r\n";
 
-fn backup_input_ini_if_needed(ini: &Path, bak: &Path) -> Result<(), String> {
-    if bak.is_file() {
-        return Ok(());
-    }
-    if ini.is_file() {
-        crate::upk_engine::atomic_copy_file(ini, bak)
-            .map_err(|e| format!("Failed creating TAInput backup: {e}"))?;
-    } else {
-        crate::upk_engine::atomic_write_bytes(bak, INPUT_INI_ABSENT_MARKER)
-            .map_err(|e| format!("Failed creating TAInput backup marker: {e}"))?;
-    }
-    Ok(())
-}
 
 pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> Result<String, String> {
     let ini = ta_input_ini_path().ok_or("Could not locate Rocket League Config folder.")?;
@@ -481,19 +485,9 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
     let (orig, encoding) = crate::graphics_ini::read_ini_for_edit(&ini)?;
     let patched = patch_input_ini_text(&orig, cfg);
     let bak = ta_input_bak_path(&ini);
-    let created_bak = !bak.is_file();
-    backup_input_ini_if_needed(&ini, &bak)?;
-    let write_res = encoding.write(&ini, &patched)
-        .map_err(|e| format!("Failed writing TAInput.ini: {e}"));
-    if let Err(e) = write_res {
-        if created_bak {
-            let _ = fs::remove_file(&bak);
-        }
-        return Err(e);
-    }
-    if lock_readonly {
-        set_readonly_flag(&ini, true)?;
-    }
+    let baseline = encoding.encode(&orig);
+    crate::ini_backup::apply(&ini, &bak, &encoding.encode(&patched), lock_readonly,
+        crate::ini_backup::Baseline::Patch(Some(&baseline)))?;
     Ok(format!(
         "Applied TAInput.ini engine controls (Trigger {:.2}, Swivel {:.1}, Tap {:.2}s{}{})",
         cfg.trigger_deadzone,
@@ -507,23 +501,7 @@ pub fn apply_input_ini_settings(cfg: &InputIniSettings, lock_readonly: bool) -> 
 pub fn restore_input_ini_backup() -> Result<String, String> {
     let ini = ta_input_ini_path().ok_or("Could not locate Rocket League Config folder.")?;
     let bak = ta_input_bak_path(&ini);
-    if !bak.is_file() {
-        return Err("No TAInput.ini.swapper-bak backup found.".into());
-    }
-    let was_absent = fs::read(&bak)
-        .map_err(|e| format!("Failed reading TAInput.ini backup: {e}"))? == INPUT_INI_ABSENT_MARKER;
-    if was_absent {
-        if ini.is_file() {
-            crate::upk_engine::remove_file_checked(&ini)
-                .map_err(|e| format!("Failed removing created TAInput.ini: {e}"))?;
-        }
-    } else {
-        crate::upk_engine::atomic_copy_file(&bak, &ini)
-            .map_err(|e| format!("Failed restoring TAInput.ini: {e}"))?;
-        set_readonly_flag(&ini, false)?;
-    }
-    crate::upk_engine::remove_file_checked(&bak)
-        .map_err(|e| format!("Restored TAInput.ini, but failed removing backup file: {e}"))?;
+    crate::ini_backup::restore(&ini, &bak)?;
     Ok("Restored original TAInput.ini from backup".into())
 }
 
@@ -537,19 +515,7 @@ pub fn import_custom_input_ini(src: &Path, lock_readonly: bool) -> Result<String
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let bak = ta_input_bak_path(&ini);
-    let created_bak = !bak.is_file();
-    backup_input_ini_if_needed(&ini, &bak)?;
-    let write_res = encoding.write(&ini, &txt)
-        .map_err(|e| format!("Failed writing TAInput.ini: {e}"));
-    if let Err(e) = write_res {
-        if created_bak {
-            let _ = fs::remove_file(&bak);
-        }
-        return Err(e);
-    }
-    if lock_readonly {
-        set_readonly_flag(&ini, true)?;
-    }
+    crate::ini_backup::apply(&ini, &bak, &encoding.encode(&txt), lock_readonly, crate::ini_backup::Baseline::Import)?;
     Ok(format!(
         "Imported {} -> TAInput.ini",
         src.file_name().unwrap_or_default().to_string_lossy()

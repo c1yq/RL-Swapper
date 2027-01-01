@@ -391,13 +391,28 @@ pub(crate) struct AppPersistentState {
     pub ui_sounds_enabled: bool,
 }
 
+/// Only refresh editors affected by an undo. Other panels may contain unsaved drafts.
+#[derive(Default)]
+pub(crate) struct StudioRefresh {
+    pub decal: bool,
+    pub pfp: bool,
+    pub banner: bool,
+    pub flag: bool,
+    pub loading: bool,
+    pub ball: bool,
+    pub hud: bool,
+    pub sky: bool,
+}
+
 impl ActiveStudioState {
-    pub(crate) fn restore_target(&mut self, pkg: &str, kind: &str, mut before: Self) {
+    pub(crate) fn restore_target(&mut self, pkg: &str, kind: &str, mut before: Self) -> StudioRefresh {
+        let mut refresh = StudioRefresh::default();
         macro_rules! restore_field {
             ($field:ident, $name:ident) => {
                 if self.$field.as_ref().is_some_and(|x| x.$name.eq_ignore_ascii_case(pkg))
                     || before.$field.as_ref().is_some_and(|x| x.$name.eq_ignore_ascii_case(pkg)) {
                     self.$field = before.$field.take().filter(|x| x.$name.eq_ignore_ascii_case(pkg));
+                    refresh.$field = true;
                 }
             };
         }
@@ -410,16 +425,22 @@ impl ActiveStudioState {
                 || before.loading.as_ref().is_some_and(|x| x.target_pkg == "__ALL_MAP_IMAGES__"))
         {
             self.loading = before.loading;
+            refresh.loading = true;
         } else {
             restore_field!(loading, target_pkg);
         }
-        restore_field!(text_edits, target_bin);
-        if kind == "BALL" { self.ball = before.ball; }
-        if kind == "HUD" { self.hud = before.hud; }
-        if kind == "SKY" { self.sky = before.sky; }
+        if self.text_edits.as_ref().is_some_and(|x| x.target_bin.eq_ignore_ascii_case(pkg))
+            || before.text_edits.as_ref().is_some_and(|x| x.target_bin.eq_ignore_ascii_case(pkg))
+        {
+            self.text_edits = before.text_edits.filter(|x| x.target_bin.eq_ignore_ascii_case(pkg));
+        }
+        if kind == "BALL" { self.ball = before.ball; refresh.ball = true; }
+        if kind == "HUD" { self.hud = before.hud; refresh.hud = true; }
+        if kind == "SKY" { self.sky = before.sky; refresh.sky = true; }
         if pkg.eq_ignore_ascii_case(WORKSHOP_SAFE_SLOT) { self.workshop_map_id = before.workshop_map_id; }
         self.custom_audio.retain(|c| !c.target_bnk.eq_ignore_ascii_case(pkg));
         self.custom_audio.extend(before.custom_audio.into_iter().filter(|c| c.target_bnk.eq_ignore_ascii_case(pkg)));
+        refresh
     }
 }
 
@@ -452,9 +473,35 @@ impl AppPersistentState {
         }
     }
 
+    pub fn uses_workshop_map(&self, id: &str) -> bool {
+        std::iter::once(&self.active_studio).chain(self.parked.values().map(|p| &p.studio))
+            .any(|s| s.workshop_map_id.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(id)))
+    }
+
     pub fn forget_revision(&mut self, key: &str) {
         self.current_hashes.remove(key);
         self.revisions.remove(key);
+    }
+
+    // Both installations use the same Documents INIs. Never let a parked profile
+    // restore an older, now nonexistent backup or claim an outdated preset.
+    pub fn invalidate_shared_config(&mut self, key: &str) {
+        if !matches!(key, "tainput.ini" | "tasystemsettings.ini") { return; }
+        for profile in self.parked.values_mut() {
+            profile.preset = None;
+            profile.swaps.remove(key);
+            profile.history.retain(|entry| entry != key);
+            profile.revisions.remove(key);
+            profile.current.remove(key);
+        }
+    }
+
+    pub fn invalidate_preset(&mut self, name: &str) {
+        for preset in std::iter::once(&mut self.active_preset_name)
+            .chain(self.parked.values_mut().map(|p| &mut p.preset))
+        {
+            if preset.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(name)) { *preset = None; }
+        }
     }
 }
 
@@ -644,6 +691,7 @@ pub(crate) struct StudioStateDelta {
     pub(crate) sync_studio_widgets: bool,
     pub(crate) active_preset_name: Option<String>,
     pub(crate) pfp_preview_dirty: bool,
+    pub(crate) preset_report: Option<crate::preset_review::Report>,
 }
 
 pub(crate) struct AudioPreviewPlayer {
@@ -730,9 +778,18 @@ impl Drop for AudioPreviewPlayer {
     }
 }
 
+pub(crate) enum ReplayChange {
+    Renamed,
+    Exported(PathBuf),
+    Archived(ArchivedReplay),
+    Restored(PathBuf),
+}
+
 pub(crate) enum WorkerEvent {
+    PresetReview(u64, Box<crate::preset_review::ReviewEvent>),
     ReplayListReady(Vec<ReplaySummary>),
     ReplayBackupDone(Result<(usize, PathBuf), String>),
+    ReplayChangeDone(Result<ReplayChange, String>),
     HealthReady {
         gen: u64,
         report: CookedHealthReport,
@@ -788,11 +845,12 @@ pub(crate) enum WorkerEvent {
     },
     WorkshopDownloadProgress(WorkshopDownloadProgress),
     WorkshopDownloadDone(Result<(WorkshopMapEntry, Vec<String>), String>),
+    WorkshopDeleteDone(Result<String, String>),
     WorkshopTexturesDone(Result<(usize, usize, usize, Vec<String>), String>),
     WorkshopLoadDone {
         success: bool,
         message: String,
-        rec: Option<ActiveSwapRecord>,
+        rec: Option<Box<ActiveSwapRecord>>,
         missing_deps: Vec<String>,
         workshop_map_id: Option<String>,
         installed_extras: Vec<String>,
@@ -814,6 +872,7 @@ pub(crate) enum WorkerEvent {
     },
     EpicAccountOpDone(Result<String, String>),
     WorkerPanicked(String),
+    BackgroundFailed(BackgroundJob),
     OperationProgress {
         done: usize,
         total: usize,
@@ -824,7 +883,7 @@ pub(crate) enum WorkerEvent {
         message: String,
         swapped_pkgs: Vec<ActiveSwapRecord>,
         cleared_pkgs: Vec<String>,
-        studio_delta: Option<StudioStateDelta>,
+        studio_delta: Option<Box<StudioStateDelta>>,
     },
 }
 
@@ -1066,7 +1125,8 @@ pub(crate) fn filter_sort_workshop_indices(
         .filter(|(_, m)| {
             let dir_ok = !direct_only || m.direct_download;
             let src_ok = match source_filter {
-                1 => contains_case_insensitive_low(&m.source, "bakkes"),
+                1 => contains_case_insensitive_low(&m.source, "modify")
+                    || contains_case_insensitive_low(&m.source, "bakkes"),
                 2 => contains_case_insensitive_low(&m.source, "lethamyr"),
                 3 => contains_case_insensitive_low(&m.source, "steam"),
                 _ => true,
@@ -1144,13 +1204,18 @@ pub(crate) fn save_studio_png_file(filename: &str, img: &RgbaImage, max_dim: u32
     let digest = rl_swapper::upk_engine::sha256_bytes(&buf);
     let name = format!("{}-{filename}", &digest[..20]);
     let path = active_studio_dir().join(&name);
-    if !path.is_file() { atomic_write_bytes(&path, &buf).ok()?; }
+    if fs::read(&path).as_deref().ok() != Some(buf.as_slice()) {
+        atomic_write_bytes(&path, &buf).ok()?;
+    }
     Some(name)
 }
 
-pub(crate) fn load_studio_png_b64(filename: &str) -> Option<String> {
-    let bytes = fs::read(active_studio_dir().join(filename)).ok()?;
-    Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+pub(crate) fn load_studio_png_b64(filename: &str) -> Result<String, String> {
+    let bytes = fs::read(active_studio_dir().join(filename))
+        .map_err(|e| format!("Cannot read Active Studio image {filename} · {e}"))?;
+    image::load_from_memory(&bytes)
+        .map_err(|_| format!("Damaged Active Studio image {filename}. Replace it before continuing."))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 pub(crate) fn load_studio_png_rgba(filename: &str) -> Option<RgbaImage> {
@@ -1244,6 +1309,7 @@ pub(crate) fn preset_folder_key(name: &str) -> String {
 
 fn write_b64_png_to_path(b64: &str, dst: &Path) -> Option<()> {
     let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+    image::load_from_memory(&raw).ok()?;
     atomic_write_bytes(dst, &raw).ok()
 }
 
@@ -1255,103 +1321,148 @@ pub(crate) fn read_path_to_b64_png(p: &Path) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-/// Saves a preset into its own dedicated folder (`Downloads\RL Swapper\Presets\<Name>\`)
-/// with real `.png` texture files (`decal_skin.png`, `pfp.png`, `banner.png`, `ball_diffuse.png`)
-/// alongside `preset.json`.
+/// Save only to a new folder or a known preset. Never adopt an unrelated directory.
 pub(crate) fn save_preset_to_folder(pr: &LoadoutPreset) -> Option<PathBuf> {
     let dir = preset_folder_for_name(&pr.name);
-    if dir.join("preset.json").exists() {
-        let data = fs::read(dir.join("preset.json")).ok()?;
-        let existing: LoadoutPreset = serde_json::from_slice(&data).ok()?;
-        if !existing.name.eq_ignore_ascii_case(&pr.name) { return None; }
-    }
-    fs::create_dir_all(&dir).ok()?;
-
-    let remove_if = |fname: &str, cond: bool| {
-        if cond {
-            let _ = fs::remove_file(dir.join(fname));
-        }
+    let created = match fs::create_dir(&dir) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(_) => return None,
     };
+    let result = save_preset_in_folder(pr, &dir);
+    if created && result.is_none() { let _ = fs::remove_dir(&dir); }
+    result
+}
 
-    if let Some(ref dec) = pr.custom_decal {
-        if let Some(ref b64) = dec.skin_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("decal_skin.png"))?;
-        } else {
-            let _ = fs::remove_file(dir.join("decal_skin.png"));
+static PRESET_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn preset_images(pr: &LoadoutPreset) -> [(&'static str, Option<&str>); 11] {
+    [
+        ("decal_skin.png", pr.custom_decal.as_ref().and_then(|d| d.skin_png_b64.as_deref())),
+        ("decal_base.png", pr.custom_decal.as_ref().and_then(|d| d.diffuse_base_png_b64.as_deref())),
+        ("decal_mask.png", pr.custom_decal.as_ref().and_then(|d| d.mask_png_b64.as_deref())),
+        ("pfp.png", pr.custom_pfp.as_ref().map(|p| p.image_png_b64.as_str())),
+        ("banner.png", pr.custom_banner.as_ref().map(|b| b.image_png_b64.as_str())),
+        ("ball_diffuse.png", pr.custom_ball.as_ref().map(|b| b.diffuse_png_b64.as_str())),
+        ("ball_normal.png", pr.custom_ball.as_ref().and_then(|b| b.normal_png_b64.as_deref())),
+        ("ball_mask.png", pr.custom_ball.as_ref().and_then(|b| b.mask_png_b64.as_deref())),
+        ("flag.png", pr.custom_flag.as_ref().map(|f| f.image_png_b64.as_str())),
+        ("loading.png", pr.custom_loading.as_ref().map(|l| l.image_png_b64.as_str())),
+        ("sky.png", pr.custom_sky.as_ref().map(|s| s.image_png_b64.as_str())),
+    ]
+}
+
+/// Only files referenced by the previous preset belong to it. A user may
+/// also have drafts, notes or a different image with a standard file name.
+fn preset_files(pr: &LoadoutPreset) -> Vec<&'static str> {
+    let mut files: Vec<_> = preset_images(pr).into_iter()
+        .filter_map(|(name, data)| data.map(|_| name)).collect();
+    if pr.workshop_map_id.is_some() { files.push("workshop_preview.png"); }
+    files
+}
+
+fn existing_preset(dir: &Path) -> Option<LoadoutPreset> {
+    let p = dir.join("preset.json");
+    if !p.symlink_metadata().ok()?.is_file() { return None; }
+    serde_json::from_slice(&fs::read(p).ok()?).ok()
+}
+
+/// Stage every managed file first, then publish the metadata last. A failed
+/// rename rolls back earlier moves without touching the user's other files.
+pub(crate) fn save_preset_in_folder(pr: &LoadoutPreset, dir: &Path) -> Option<PathBuf> {
+    let _guard = PRESET_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !dir.symlink_metadata().ok()?.is_dir() { return None; }
+    let previous = if fs::read_dir(dir).ok()?.next().is_some() {
+        let old = existing_preset(dir)?;
+        if !old.name.eq_ignore_ascii_case(&pr.name) { return None; }
+        Some(old)
+    } else {
+        None
+    };
+    let staged = tempfile::Builder::new().prefix(".saving-").tempdir_in(dir).ok()?;
+    let next = staged.path();
+    let images = preset_images(pr);
+    for (name, data) in images {
+        if let Some(b64) = data { write_b64_png_to_path(b64, &next.join(name))?; }
+    }
+    if let Some(map) = pr.workshop_map_id.as_deref().and_then(find_library_map_by_id_or_slug) {
+        if let Some(thumb) = map.thumb_file_rel {
+            let path = get_workshop_library_dir().join(map.id).join(thumb);
+            if path.is_file() { fs::copy(path, next.join("workshop_preview.png")).ok()?; }
         }
-        if let Some(ref b64) = dec.diffuse_base_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("decal_base.png"))?;
-        } else {
-            let _ = fs::remove_file(dir.join("decal_base.png"));
-        }
-        if let Some(ref b64) = dec.mask_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("decal_mask.png"))?;
-        } else {
-            let _ = fs::remove_file(dir.join("decal_mask.png"));
-        }
-    } else {
-        remove_if("decal_skin.png", true);
-        remove_if("decal_base.png", true);
-        remove_if("decal_mask.png", true);
     }
-    if let Some(ref pfp) = pr.custom_pfp {
-        write_b64_png_to_path(&pfp.image_png_b64, &dir.join("pfp.png"))?;
-    } else {
-        remove_if("pfp.png", true);
+    let json = serde_json::to_vec_pretty(pr).ok()?;
+    atomic_write_bytes(&next.join("preset.json"), &json).ok()?;
+    commit_preset_files(dir, staged, previous.as_ref(), Some(pr))?;
+    Some(dir.to_path_buf())
+}
+
+/// Returns true if the user's other files kept the folder open.
+pub(crate) fn delete_preset_files(name: &str) -> Result<bool, String> {
+    let _guard = PRESET_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = preset_folder_for_name(name);
+    let meta = match dir.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        result => result.map_err(|e| e.to_string())?,
+    };
+    let previous = meta.is_dir().then(|| existing_preset(&dir)).flatten()
+        .filter(|pr| pr.name == name)
+        .ok_or("Preset folder changed or unreadable. Nothing deleted.")?;
+    let staged = tempfile::Builder::new().prefix(".deleting-").tempdir_in(&dir)
+        .map_err(|e| e.to_string())?;
+    commit_preset_files(&dir, staged, Some(&previous), None)
+        .ok_or("Could not remove the preset. Check the folder and file permissions.")?;
+    Ok(fs::remove_dir(&dir).is_err())
+}
+
+fn commit_preset_files(
+    dir: &Path, staged: tempfile::TempDir, previous: Option<&LoadoutPreset>, new: Option<&LoadoutPreset>,
+) -> Option<()> {
+    let next = staged.path();
+    let old = next.join("previous");
+    fs::create_dir(&old).ok()?;
+    let mut owned = previous.map(preset_files).unwrap_or_default();
+    let mut names = owned.clone();
+    if previous.is_some() { owned.push("preset.json"); }
+    for file in new.map(preset_files).unwrap_or_default() {
+        if !names.contains(&file) { names.push(file); }
     }
-    if let Some(ref ban) = pr.custom_banner {
-        write_b64_png_to_path(&ban.image_png_b64, &dir.join("banner.png"))?;
-    } else {
-        remove_if("banner.png", true);
-    }
-    if let Some(ref ball) = pr.custom_ball {
-        write_b64_png_to_path(&ball.diffuse_png_b64, &dir.join("ball_diffuse.png"))?;
-        if let Some(ref b64) = ball.normal_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("ball_normal.png"))?;
-        } else {
-            remove_if("ball_normal.png", true);
-        }
-        if let Some(ref b64) = ball.mask_png_b64 {
-            write_b64_png_to_path(b64, &dir.join("ball_mask.png"))?;
-        } else {
-            remove_if("ball_mask.png", true);
-        }
-    } else {
-        remove_if("ball_diffuse.png", true);
-        remove_if("ball_normal.png", true);
-        remove_if("ball_mask.png", true);
-    }
-    if let Some(ref fl) = pr.custom_flag {
-        write_b64_png_to_path(&fl.image_png_b64, &dir.join("flag.png"))?;
-    } else {
-        remove_if("flag.png", true);
-    }
-    if let Some(ref ld) = pr.custom_loading {
-        write_b64_png_to_path(&ld.image_png_b64, &dir.join("loading.png"))?;
-    } else {
-        remove_if("loading.png", true);
-    }
-    if let Some(ref sk) = pr.custom_sky {
-        write_b64_png_to_path(&sk.image_png_b64, &dir.join("sky.png"))?;
-    } else {
-        remove_if("sky.png", true);
-    }
-    if let Some(ref wid) = pr.workshop_map_id {
-        if let Some(entry) = find_library_map_by_id_or_slug(wid) {
-            if let Some(ref th) = entry.thumb_file_rel {
-                let src_th = get_workshop_library_dir().join(&entry.id).join(th);
-                if src_th.is_file() {
-                    let _ = fs::copy(&src_th, dir.join("workshop_preview.png"));
+    names.push("preset.json");
+    let mut moved = Vec::new();
+    let result = (|| -> std::io::Result<()> {
+        for name in names {
+            let dest = dir.join(name);
+            let backup = old.join(name);
+            let source = next.join(name);
+            let existing = match dest.symlink_metadata() {
+                Ok(meta) => Some(meta),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            if let Some(meta) = existing {
+                if !owned.contains(&name) || !meta.is_file() {
+                    return Err(std::io::Error::other(format!("Not a preset file: {name}")));
                 }
+                fs::rename(&dest, &backup)?;
+                moved.push((backup, dest.clone()));
+            }
+            if source.try_exists()? {
+                fs::rename(&source, &dest)?;
+                moved.push((dest, source));
             }
         }
-    } else {
-        remove_if("workshop_preview.png", true);
+        Ok(())
+    })();
+    if result.is_err() {
+        let mut recovered = true;
+        for (from, to) in moved.into_iter().rev() {
+            if fs::rename(from, to).is_err() { recovered = false; }
+        }
+        // On a second disk error keep the original bytes for manual recovery.
+        if !recovered { let _ = staged.keep(); }
+        return None;
     }
-
-    let json = serde_json::to_string_pretty(pr).ok()?;
-    atomic_write_bytes(&dir.join("preset.json"), json.as_bytes()).ok()?;
-    Some(dir)
+    Some(())
 }
 
 /// Loads a `LoadoutPreset` from `Downloads\RL Swapper\Presets\<Name>\`, automatically picking up

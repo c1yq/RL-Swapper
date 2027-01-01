@@ -320,6 +320,7 @@ fn test_exhaustive_live_cooked_matrix_all_12_slots_all_paints_all_studios() {
         .find(|(_, p)| p.eq_ignore_ascii_case("AvatarBorder_Default_SF.upk"))
         .unwrap();
     assert!(copy_if_present(&real_cooked, &sandbox, &def_border.1));
+    let original_border = fs::read(sandbox.join(&def_border.1)).unwrap();
     let comp = compose_pfp_with_border_preview(&sandbox, &def_border.1, Some(&sample_art)).unwrap();
     assert_eq!(comp.dimensions(), (120, 120));
     inject_custom_pfp(&sandbox, &def_border.1, &sample_art).unwrap();
@@ -330,7 +331,10 @@ fn test_exhaustive_live_cooked_matrix_all_12_slots_all_paints_all_studios() {
     assert!(h_pre.damaged_avatar_borders.iter().any(|nm| nm.eq_ignore_ascii_case(&def_border.1)));
     let (_, healed) = repair_cooked_health(&sandbox);
     assert!(healed >= 1 || repair_avatar_border_upk(&sandbox.join(&def_border.1)));
-    assert!(restore_single_package(&sandbox.join(&def_border.1)));
+    let repaired = sandbox.join(&def_border.1);
+    assert_eq!(fs::read(&repaired).unwrap(), original_border);
+    assert!(!rl_swapper::upk_engine::package_needs_restore(&repaired));
+    assert!(rl_swapper::upk_engine::restore_or_verify(&repaired));
 
     // Banner Studio + Name Bake
     let banners = list_player_banner_packages_with_catalog(&real_cooked, &catalog);

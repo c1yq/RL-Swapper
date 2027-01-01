@@ -1209,13 +1209,18 @@ pub fn decode_user_audio_file(path: &Path) -> Result<(DecodedPcmAudio, Option<Ve
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    decode_user_audio_bytes(bytes, &ext)
+}
+
+/// Validate or decode embedded preset audio without creating a library file.
+pub fn decode_user_audio_bytes(bytes: Vec<u8>, ext: &str) -> Result<(DecodedPcmAudio, Option<Vec<u8>>), String> {
     if ext == "wem" {
         let pcm = decode_wem_bytes_to_pcm(&bytes)?;
         let is_native_wwise_wem = inspect_wem_header_full(&bytes)
             .is_some_and(|(_, _, _, fmt_tag, bps)| fmt_tag == 0xFFFF || (fmt_tag == 0xFFFE && bps == 16));
         return Ok((pcm, is_native_wwise_wem.then_some(bytes)));
     }
-    let pcm = decode_symphonia_bytes(bytes, &ext)?;
+    let pcm = decode_symphonia_bytes(bytes, ext)?;
     Ok((pcm, None))
 }
 

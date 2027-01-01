@@ -527,7 +527,7 @@ pub(crate) enum IniEncoding {
 }
 
 impl IniEncoding {
-    fn encode(self, text: &str) -> Vec<u8> {
+    pub(crate) fn encode(self, text: &str) -> Vec<u8> {
         if matches!(self, Self::Latin1) && text.chars().any(|c| (c as u32) > 0xFF) {
             // UE3 upgrades ANSI INI files to UTF-16LE BOM when codepoints > U+00FF are introduced.
             return Self::Utf16Le.encode(text);
@@ -547,9 +547,6 @@ impl IniEncoding {
         bytes
     }
 
-    pub(crate) fn write(self, path: &Path, text: &str) -> Result<(), String> {
-        crate::upk_engine::atomic_write_bytes(path, &self.encode(text))
-    }
 }
 
 fn decode_ini(raw: &[u8]) -> (String, IniEncoding) {
@@ -584,6 +581,26 @@ pub(crate) fn read_ini_for_edit(path: &Path) -> Result<(String, IniEncoding), St
         return Err(format!("{} has incomplete or unsupported text encoding. No changes were made.", path.display()));
     }
     Ok((text, encoding))
+}
+
+/// Check the same lossless decoding requirement as the INI writers, without a write.
+pub fn validate_editable_ini(path: &Path) -> Result<(), String> {
+    read_ini_for_edit(path).map(|_| ())
+}
+
+pub(crate) fn scalar_value(value: &str) -> &str {
+    let value = value.split_once("//").map_or(value, |(v, _)| v);
+    value.split([';', '#']).next().unwrap_or_default().trim()
+}
+
+/// Read the same bytes we validate so a damaged file cannot turn into a default preset.
+pub fn graphics_preset_snapshot() -> Result<GraphicsIniSettings, String> {
+    let path = ta_system_settings_path().ok_or("Cannot locate TASystemSettings.ini.")?;
+    let (text, _) = read_ini_for_edit(&path)?;
+    if !has_ini_settings(&text, &["[SystemSettings]"]) {
+        return Err("TASystemSettings.ini has no settings under [SystemSettings]. Check the file before saving or reapplying.".into());
+    }
+    Ok(parse_graphics_settings_from_text(&text))
 }
 
 /// Preserve section boundaries even when the header has a trailing comment.
@@ -705,7 +722,7 @@ pub fn parse_graphics_settings_from_text(txt_raw: &str) -> GraphicsIniSettings {
         }
         if in_sec && !t.starts_with(';') && !t.starts_with('#') {
             if let Some((k, v)) = t.split_once('=') {
-                kv.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                kv.insert(k.trim().to_ascii_lowercase(), scalar_value(v).to_string());
             }
         }
     }
@@ -720,7 +737,7 @@ pub fn parse_graphics_settings_from_text(txt_raw: &str) -> GraphicsIniSettings {
             .and_then(|v| {
                 v.parse::<i32>()
                     .ok()
-                    .or_else(|| v.parse::<f32>().ok().map(|f| f.round() as i32))
+                    .or_else(|| v.parse::<f32>().ok().filter(|v| v.is_finite()).map(|f| f.round() as i32))
             })
             .unwrap_or(def)
     };
@@ -825,29 +842,6 @@ pub fn infer_graphics_preset_badge(cfg: &GraphicsIniSettings) -> Option<&'static
     infer_graphics_preset_id(cfg).map(|p| p.short_badge())
 }
 
-fn set_readonly(path: &Path, readonly: bool) -> Result<(), String> {
-    let mut perms = fs::metadata(path)
-        .map_err(|e| format!("Failed reading permissions: {e}"))?
-        .permissions();
-    perms.set_readonly(readonly);
-    fs::set_permissions(path, perms).map_err(|e| format!("Failed updating read-only flag: {e}"))
-}
-
-const INI_ABSENT_MARKER: &[u8] = b"; RLSWAPPER_ABSENT_ORIGINAL\r\n";
-
-fn backup_ini_if_needed(ini_path: &Path, bak: &Path) -> Result<(), String> {
-    if bak.is_file() {
-        return Ok(());
-    }
-    if ini_path.is_file() {
-        crate::upk_engine::atomic_copy_file(ini_path, bak)
-            .map_err(|e| format!("Failed creating TASystemSettings.ini backup: {e}"))?;
-    } else {
-        crate::upk_engine::atomic_write_bytes(bak, INI_ABSENT_MARKER)
-            .map_err(|e| format!("Failed creating TASystemSettings.ini backup marker: {e}"))?;
-    }
-    Ok(())
-}
 
 /// Backs up `TASystemSettings.ini` (first time only), patches `[SystemSettings]`,
 /// and sets the Read-Only attribute if `lock_readonly` is `true` so Rocket League does not
@@ -862,7 +856,8 @@ pub fn apply_graphics_ini_settings(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let bak = ta_system_settings_bak_path(&ini_path);
-    let (existing, encoding) = if ini_path.is_file() {
+    let present = ini_path.is_file();
+    let (existing, encoding) = if present {
         read_ini_for_edit(&ini_path).map_err(|e| {
             format!(
                 "Failed reading existing TASystemSettings.ini (aborted to avoid data loss): {e}"
@@ -873,19 +868,9 @@ pub fn apply_graphics_ini_settings(
     };
     let overrides = cfg.to_kv_overrides();
     let patched = patch_system_settings_ini_text(&existing, &overrides);
-    let created_bak = !bak.is_file();
-    backup_ini_if_needed(&ini_path, &bak)?;
-    let write_res = encoding.write(&ini_path, &patched)
-        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
-    if let Err(e) = write_res {
-        if created_bak {
-            let _ = fs::remove_file(&bak);
-        }
-        return Err(e);
-    }
-    if lock_readonly {
-        set_readonly(&ini_path, true)?;
-    }
+    let original = encoding.encode(&existing);
+    crate::ini_backup::apply(&ini_path, &bak, &encoding.encode(&patched), lock_readonly,
+        crate::ini_backup::Baseline::Patch(present.then_some(original.as_slice())))?;
     let ro_note = if lock_readonly { " [READ-ONLY LOCKED]" } else { "" };
     Ok(format!(
         "Applied '{}' to TASystemSettings.ini{} — restart Rocket League to apply.",
@@ -946,19 +931,7 @@ pub fn import_custom_graphics_ini(
         }
     }
     let bak = ta_system_settings_bak_path(&ini_path);
-    let created_bak = !bak.is_file();
-    backup_ini_if_needed(&ini_path, &bak)?;
-    let write_res = encoding.write(&ini_path, &final_txt)
-        .map_err(|e| format!("Failed writing TASystemSettings.ini: {e}"));
-    if let Err(e) = write_res {
-        if created_bak {
-            let _ = fs::remove_file(&bak);
-        }
-        return Err(e);
-    }
-    if lock_readonly {
-        set_readonly(&ini_path, true)?;
-    }
+    crate::ini_backup::apply(&ini_path, &bak, &encoding.encode(&final_txt), lock_readonly, crate::ini_backup::Baseline::Import)?;
     Ok(format!(
         "Imported '{}' into TASystemSettings.ini{}",
         src_ini.file_name().unwrap_or_default().to_string_lossy(),
@@ -1025,17 +998,9 @@ pub fn set_rl_borderless_mode() -> Result<String, String> {
         ("Borderless".to_string(), "True".to_string()),
     ];
     let patched = patch_system_settings_ini_text(&existing, &overrides);
-    let created_bak = !bak.is_file();
-    backup_ini_if_needed(&ini_path, &bak)?;
-    if let Err(e) = encoding.write(&ini_path, &patched) {
-        if created_bak {
-            let _ = fs::remove_file(&bak);
-        }
-        return Err(format!("Failed writing TASystemSettings.ini: {e}"));
-    }
-    if was_readonly {
-        set_readonly(&ini_path, true)?;
-    }
+    let baseline = encoding.encode(&existing);
+    crate::ini_backup::apply(&ini_path, &bak, &encoding.encode(&patched), was_readonly,
+        crate::ini_backup::Baseline::Patch(Some(&baseline)))?;
     Ok("Switched Rocket League to Borderless (Fullscreen=False, Borderless=True) — restart RL to apply.".into())
 }
 
@@ -1044,23 +1009,7 @@ pub fn restore_graphics_ini_backup() -> Result<String, String> {
     let ini_path =
         ta_system_settings_path().ok_or("Could not locate Rocket League Config folder")?;
     let bak = ta_system_settings_bak_path(&ini_path);
-    if !bak.is_file() {
-        return Err("No TASystemSettings.ini backup found yet.".into());
-    }
-    let was_absent = fs::read(&bak)
-        .map_err(|e| format!("Failed reading TASystemSettings.ini backup: {e}"))? == INI_ABSENT_MARKER;
-    if was_absent {
-        if ini_path.is_file() {
-            crate::upk_engine::remove_file_checked(&ini_path)
-                .map_err(|e| format!("Failed removing created TASystemSettings.ini: {e}"))?;
-        }
-    } else {
-        crate::upk_engine::atomic_copy_file(&bak, &ini_path)
-            .map_err(|e| format!("Failed restoring backup: {e}"))?;
-        set_readonly(&ini_path, false)?;
-    }
-    crate::upk_engine::remove_file_checked(&bak)
-        .map_err(|e| format!("Restored TASystemSettings.ini, but failed removing backup file: {e}"))?;
+    crate::ini_backup::restore(&ini_path, &bak)?;
     Ok("Restored original TASystemSettings.ini from backup (Read-Only cleared).".into())
 }
 

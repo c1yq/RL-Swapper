@@ -708,6 +708,8 @@ fn test_v4_complete_pipeline() {
     assert!(restore_single_package(&sandbox.join("GameInfo_Soccar_SF.upk")));
 
     // 5d. Pure Normal Map Swapping (Single + Override All Default-Size Maps without touching Labs)
+    let arenas = ["Stadium_P.upk", "Park_P.upk", "EuroStadium_Night_P.upk", "Labs_CirclePillars_P.upk"];
+    let before = arenas.map(|name| rl_swapper::upk_engine::sha256_file_meta(&sandbox.join(name)).unwrap().0);
     let single_map_msg = swap_standard_map(&sandbox, "Stadium_P.upk", "Park_P.upk", false)
         .expect("Single arena swap Stadium_P -> Park_P failed");
     println!("Single Map Swap verified: {}", single_map_msg);
@@ -723,7 +725,13 @@ fn test_v4_complete_pipeline() {
     assert!(unpack_upk_from_disk(&sandbox.join("Stadium_P.upk")).is_ok());
     assert!(unpack_upk_from_disk(&sandbox.join("Park_P.upk")).is_ok());
     assert!(unpack_upk_from_disk(&sandbox.join("EuroStadium_Night_P.upk")).is_ok());
-    assert!(reset_all_standard_maps(&sandbox) >= 3);
+    // One unchanged donor and one excluded Labs arena leave exactly two targets.
+    assert!(map_msg.contains("across 2 default-size arenas"), "{map_msg}");
+    assert!(!sandbox.join("Stadium_P.upk.bak").exists());
+    assert_eq!(reset_all_standard_maps(&sandbox), 2);
+    for (arena, digest) in arenas.into_iter().zip(before) {
+        assert_eq!(rl_swapper::upk_engine::sha256_file_meta(&sandbox.join(arena)).unwrap().0, digest, "{arena}");
+    }
 
     // 5e. Epic Workshop Map Support + Google Drive Confirm Form + BakkesPlugins Detail Resolution
     let sample_html = r#"<form id="download-form" action="https://drive.usercontent.google.com/download" method="get"><input type="submit" value="Download anyway"/><input type="hidden" name="id" value="1MjqsUtNXVb3lPA-7A8EXIWCkWWkCe4fw"><input type="hidden" name="export" value="download"><input type="hidden" name="confirm" value="t"><input type="hidden" name="uuid" value="81a9a23b"></form>"#;

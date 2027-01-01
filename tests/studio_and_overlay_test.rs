@@ -231,15 +231,22 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
     assert!(ls_inline);
     assert!(decode_texture2d_export(&ls_u, ls_tex_i, None).is_some());
 
-    // 3. Custom Antenna Flag: verify exact 10:7 (732x512) -> 512x1024 UV proportions (sleeve 0..190, flag 190..922, hem 922..1024)
+    // Verify native-resolution artwork against the actual, unmodified flag donor.
+    let (donor, _) = unpack_upk_from_disk(&cooked_sb.join("CountryFlag_Germany_SF.upk")).unwrap();
+    let diffuse = donor.exports.iter().position(|e|
+        donor.export_class_name(e) == "Texture2D" && donor.resolve_name(e.object_name).eq_ignore_ascii_case("Germany_D")
+    ).expect("Original German flag diffuse");
+    let (native_w, native_h, _, _) = inspect_texture2d_meta(&donor, diffuse).unwrap();
+    assert_eq!((native_w, native_h), (1024, 2048));
     let flag_img = RgbaImage::from_pixel(732, 512, Rgba([112, 243, 152, 255]));
     let composed_uv = compose_rl_flag_uv_texture(&flag_img);
-    assert_eq!(composed_uv.dimensions(), (512, 1024));
-    assert_eq!(composed_uv.get_pixel(256, 95).0, [41, 40, 41, 255], "Top pole sleeve y=0..190");
-    assert_eq!(composed_uv.get_pixel(256, 189).0, [41, 40, 41, 255], "Pole sleeve boundary y=189");
-    assert_eq!(composed_uv.get_pixel(256, 190).0, [112, 243, 152, 255], "Flag start y=190");
-    assert_eq!(composed_uv.get_pixel(256, 921).0, [112, 243, 152, 255], "Flag end y=921");
-    assert_eq!(composed_uv.get_pixel(256, 922).0, [41, 40, 41, 255], "Bottom hem y=922..1024");
+    assert_eq!(composed_uv.dimensions(), (1024, 2048));
+    for x in [0, 512, 1023] {
+        for y in 0..2048 {
+            let expected = if (379..1843).contains(&y) { [112, 243, 152, 255] } else { [41, 40, 41, 255] };
+            assert_eq!(composed_uv.get_pixel(x, y).0, expected, "Flag UV ({x}, {y})");
+        }
+    }
     inject_custom_antenna_flag(&cooked_sb, sample_ant, &flag_img).expect("Build Custom Antenna Flag");
     let ant_p = cooked_sb.join(&sample_ant.asset_package);
     verify_written_upk(&fs::read(&ant_p).unwrap(), &ant_p, Some(&sample_ant.asset_path))
@@ -254,7 +261,7 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
         })
         .expect("Flag diffuse Texture2D");
     let (fsx, fsy, _, f_inline) = inspect_texture2d_meta(&ant_u, flag_tex_i).expect("Flag meta");
-    assert_eq!((fsx, fsy), (512, 1024));
+    assert_eq!((fsx, fsy), (native_w, native_h));
     assert!(f_inline);
 
     // 4A. Custom Sky Path A (Direct Textured Sky: CHN_Stadium_P.upk)
@@ -295,9 +302,10 @@ fn live_upk_mesh_hud_loading_flag_sky_and_nopaint_in_isolated_sandbox() {
             })
             .expect("Park_Night_P must contain added Sky_D Texture2D export");
         let (ssx, ssy, _, s_inline) = inspect_texture2d_meta(&pk_u, sky_tex_i).expect("Sky_D meta");
-        assert_eq!((ssx, ssy), (1024, 512));
+        assert_eq!((ssx, ssy), (2048, 1024));
         assert!(s_inline);
-        assert!(decode_texture2d_export(&pk_u, sky_tex_i, None).is_some(), "Sky_D must decode cleanly");
+        let sky_decoded = decode_texture2d_export(&pk_u, sky_tex_i, None).expect("Sky_D must decode cleanly");
+        assert_eq!(sky_decoded.dimensions(), (ssx, ssy));
 
         // Verify SkySphere01 SMC Materials[0] now points to Sky_MIC!
         let mut rebound = false;

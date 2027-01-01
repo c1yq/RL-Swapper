@@ -222,27 +222,8 @@ pub(super) fn patch_single_ball_mode_pkg(
     Ok(true)
 }
 
-/// Injects `pack` into `GameInfo_Soccar_SF.upk` + `Mutators_SF.upk` (both loaded in Freeplay & Standard),
-/// and (when `include_mutator_balls == true`) across all other `GameInfo_*_SF.upk` & `Mutators_Balls_SF.upk`
-/// mode packages in parallel so custom balls work in every mode.
-pub fn inject_custom_ball_all_modes(
-    cooked_dir: &Path,
-    pack: &AlphaConsoleBallPack,
-    include_mutator_balls: bool,
-) -> Result<(String, Vec<String>), String> {
-    ensure_rl_closed_for_write(cooked_dir)?;
-    let batch_cache = EncodedTextureBatchCache::default();
-    let msg1 = inject_alphaconsole_ball_with_options(cooked_dir, pack, true, true, Some(&batch_cache))?;
-    let mut modified = vec!["GameInfo_Soccar_SF.upk".to_string()];
-
-    let dim = pack
-        .diffuse_img
-        .width()
-        .max(pack.diffuse_img.height())
-        .clamp(512, 2048)
-        .next_power_of_two()
-        .min(2048);
-
+/// Candidate companion files shared by the injector and the preset review.
+pub fn ball_extra_packages(cooked_dir: &Path, include_mutator_balls: bool) -> Vec<String> {
     let mut extra_pkgs: Vec<String> = Vec::new();
     // Always include Mutators_SF.upk because Rocket League loads it right after GameInfo_Soccar_SF.upk
     if cooked_dir.join("Mutators_SF.upk").is_file() {
@@ -270,6 +251,31 @@ pub fn inject_custom_ball_all_modes(
     }
     extra_pkgs.sort();
     extra_pkgs.dedup();
+    extra_pkgs
+}
+
+/// Injects `pack` into `GameInfo_Soccar_SF.upk` + `Mutators_SF.upk` (both loaded in Freeplay & Standard),
+/// and (when `include_mutator_balls == true`) across all other `GameInfo_*_SF.upk` & `Mutators_Balls_SF.upk`
+/// mode packages in parallel so custom balls work in every mode.
+pub fn inject_custom_ball_all_modes(
+    cooked_dir: &Path,
+    pack: &AlphaConsoleBallPack,
+    include_mutator_balls: bool,
+) -> Result<(String, Vec<String>), String> {
+    ensure_rl_closed_for_write(cooked_dir)?;
+    let batch_cache = EncodedTextureBatchCache::default();
+    let msg1 = inject_alphaconsole_ball_with_options(cooked_dir, pack, true, true, Some(&batch_cache))?;
+    let mut modified = vec!["GameInfo_Soccar_SF.upk".to_string()];
+
+    let dim = pack
+        .diffuse_img
+        .width()
+        .max(pack.diffuse_img.height())
+        .clamp(512, 2048)
+        .next_power_of_two()
+        .min(2048);
+
+    let extra_pkgs = ball_extra_packages(cooked_dir, include_mutator_balls);
 
     let patched_extra: Vec<String> = extra_pkgs
         .par_iter()

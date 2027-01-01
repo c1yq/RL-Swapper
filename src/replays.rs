@@ -19,6 +19,7 @@ pub struct ReplayGoal {
 #[derive(Debug, Clone)]
 pub struct ReplaySummary {
     pub path: PathBuf,
+    pub header_digest: String,
     pub filename: String,
     pub platform: String,
     pub size_bytes: u64,
@@ -461,6 +462,7 @@ pub fn parse_replay_header_bytes(
 
     Ok(ReplaySummary {
         path,
+        header_digest: crate::upk_engine::sha256_bytes(&bytes[..8 + header_size]),
         filename,
         platform: platform.to_string(),
         size_bytes,
@@ -529,6 +531,9 @@ pub fn list_all_replays() -> Vec<ReplaySummary> {
     out.sort_by(|a, b| b.modified_epoch.cmp(&a.modified_epoch).then_with(|| a.filename.cmp(&b.filename)));
     out
 }
+
+mod recovery;
+pub use recovery::{archive_replay, export_selected_replay, rename_selected_replay, ArchivedReplay};
 
 /// Renames a `.replay`'s in-game `ReplayName` property in place, updating header size and CRC-32 atomically.
 pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String> {
@@ -602,19 +607,31 @@ pub fn rename_replay_in_place(path: &Path, new_name: &str) -> Result<(), String>
         return Ok(());
     }
 
+    if sha256_file_meta(path)?.0 != crate::upk_engine::sha256_bytes(&bytes) {
+        return Err("Replay changed while renaming. Refresh and retry.".into());
+    }
     crate::upk_engine::atomic_write_bytes(path, &out)
 }
 
 pub fn export_replay_copy(src: &Path, dest: &Path) -> Result<(), String> {
+    export_checked(src, dest, || Ok(()))
+}
+
+fn export_checked(src: &Path, dest: &Path, verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let same = match (fs::canonicalize(src), fs::canonicalize(dest)) {
         (Ok(a), Ok(b)) => a == b,
         _ => src == dest,
     };
     if same {
-        return Ok(());
+        return Err("Choose a different filename or folder to export a copy.".into());
     }
-    crate::upk_engine::atomic_copy_file(src, dest).map_err(|e| format!("Failed exporting replay: {e}"))?;
-    Ok(())
+    let digest = sha256_file_meta(src)?.0;
+    crate::upk_engine::atomic_copy_checked(src, dest, |staged| {
+        if sha256_file_meta(staged)?.0 != digest || sha256_file_meta(src)?.0 != digest {
+            return Err("Replay changed during export. Refresh and retry.".into());
+        }
+        verify()
+    }).map_err(|e| format!("Failed exporting replay: {e}"))
 }
 
 /// Preserve the original filename on the first backup. Different bytes under the
@@ -687,7 +704,7 @@ fn backup_replay_dirs(sources: Vec<(String, PathBuf)>, dest_dir: PathBuf) -> Res
 mod tests {
     use super::*;
 
-    fn build_synthetic_replay(replay_name: Option<&str>) -> Vec<u8> {
+    pub(super) fn build_synthetic_replay(replay_name: Option<&str>) -> Vec<u8> {
         let mut hdr = Vec::new();
         hdr.extend_from_slice(&868u32.to_le_bytes());
         hdr.extend_from_slice(&34u32.to_le_bytes());

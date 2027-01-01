@@ -264,6 +264,13 @@ pub fn swap_standard_map(
         vec![target_upk_name]
     };
 
+    // The donor itself is only a target when restoring an earlier swap.
+    // Counting a pristine donor as a success hides failed or empty batches.
+    let targets: Vec<_> = targets.into_iter().filter(|name| {
+        let path = cooked_dir.join(name);
+        path.is_file() && (!name.eq_ignore_ascii_case(donor_upk_name)
+            || crate::upk_engine::package_needs_restore(&path))
+    }).collect();
     let applied: usize = targets
         .par_iter()
         .map(|&t_name| {
@@ -272,8 +279,7 @@ pub fn swap_standard_map(
                 return 0;
             }
             if t_name.eq_ignore_ascii_case(donor_upk_name) {
-                let _ = restore_single_package(&t_path);
-                return 1;
+                return usize::from(restore_single_package(&t_path));
             }
             let Ok(key_src) = pristine_source_path_for_swap(&t_path) else {
                 return 0;
@@ -294,12 +300,15 @@ pub fn swap_standard_map(
         })
         .sum();
 
-    clear_rl_texture_cache();
+    if applied > 0 { clear_rl_texture_cache(); }
     if applied == 0 {
         return Err(format!(
             "No arena package updated for {} -> {}",
             donor_upk_name, target_upk_name
         ));
+    }
+    if applied < targets.len() {
+        return Err(format!("Updated {applied} of {} arenas. Check Backups before retrying.", targets.len()));
     }
     if override_all_default_size {
         Ok(format!("Swapped {} across {} default-size arenas", donor_upk_name, applied))

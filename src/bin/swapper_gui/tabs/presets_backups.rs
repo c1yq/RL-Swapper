@@ -23,17 +23,30 @@ fn friendly_kind_label(kind: &str) -> &str {
 }
 
 impl RLSwapperGui {
-    fn save_current_preset(&mut self) {
+    fn save_current_preset(&mut self, replace: bool) {
         let name_trimmed = self.new_preset_name.trim().to_string();
-        if self.is_busy || name_trimmed.is_empty() {
+        if self.is_busy || name_trimmed.is_empty() || !self.has_active_loadout() {
             return;
         }
-        let preset = self.build_preset_from_active(&name_trimmed);
+        if !replace && preset_folder_for_name(&name_trimmed).exists() {
+            self.status_is_error = true;
+            self.status_text = "A folder with that name already exists. Choose another preset name.".into();
+            return;
+        }
+        let preset = match self.build_preset_from_active(&name_trimmed) {
+            Ok(pr) => pr,
+            Err(e) => {
+                self.status_is_error = true;
+                self.status_text = e;
+                return;
+            }
+        };
         if save_preset_to_folder(&preset).is_none() {
             self.status_is_error = true;
             self.status_text = format!("Could not save preset '{}'", preset.name);
             return;
         }
+        self.state.invalidate_preset(&preset.name);
         self.state.active_preset_name = Some(preset.name.clone());
         self.presets.retain(|p| {
             !p.name.eq_ignore_ascii_case(&preset.name)
@@ -80,41 +93,40 @@ impl RLSwapperGui {
 
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let mut enter_save_preset = false;
-            let can_save = !self.is_busy && !self.new_preset_name.trim().is_empty();
+            let mut save_request = None;
             ui.horizontal_wrapped(|ui| {
+                let enter = submitted_text_box(ui, &self.new_preset_name);
                 ui.allocate_ui(Vec2::new(220.0, CTA_H), |nui| {
                     minimal_text_box(nui, &mut self.new_preset_name, "Preset name...");
                 });
-                if can_save
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && ui.memory(|m| m.focused().is_some())
-                {
-                    enter_save_preset = true;
-                }
+                let name = self.new_preset_name.trim();
+                let exists = self.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name));
                 let save_tip = if self.is_busy {
                     Some("Waiting for the current task to finish")
+                } else if !self.has_active_loadout() {
+                    Some("Apply a change before saving a preset")
+                } else if name.is_empty() {
+                    Some("Enter a preset name")
                 } else {
-                    Some("Enter a name to save your current loadout")
+                    None
                 };
-                if primary_cta_btn(ui, can_save, "Save Preset", 108.0, save_tip) {
-                    enter_save_preset = true;
+                let can_save = ui.is_enabled() && save_tip.is_none();
+                if exists {
+                    if confirm_danger_button(ui, ("overwrite_preset", name, self.swaps_revision),
+                        can_save, "Replace Preset", "Confirm Replace", CTA_H, save_tip) {
+                        save_request = Some(true);
+                    }
+                } else if primary_cta_btn(ui, can_save, "Save Preset", 108.0, save_tip) || (enter && can_save) {
+                    save_request = Some(false);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
-                    rui.scope(|sui| {
-                        minimal_switch(sui, &mut self.preset_clean_apply, "Clean Apply");
-                    })
-                    .response
-                    .on_hover_text("Restore active swaps before applying a preset");
-                });
             });
-            if enter_save_preset {
-                self.save_current_preset();
+            if let Some(replace) = save_request {
+                self.save_current_preset(replace);
             }
             ui.add_space(10.0);
 
             let mut delete_idx = None;
-            let mut apply_pr: Option<LoadoutPreset> = None;
+            let mut review_name = None;
             let ah = ui.available_height().max(200.0);
             list_frame().show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -150,13 +162,16 @@ impl RLSwapperGui {
                                 .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        let iw = (ui.available_width() - 340.0).max(90.0);
+                                        let iw = (ui.available_width() - 395.0).max(90.0);
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(iw, 32.0),
                                             Layout::top_down(Align::LEFT),
                                             |iui| {
                                                 iui.spacing_mut().item_spacing.y = 2.0;
                                                 iui.horizontal(|top| {
+                                                    if is_active_pr {
+                                                        status_badge(top, "Active", MINT, true);
+                                                    }
                                                     top.add(
                                                         egui::Label::new(
                                                             RichText::new(&pr.name)
@@ -166,10 +181,7 @@ impl RLSwapperGui {
                                                         )
                                                         .truncate()
                                                         .selectable(false),
-                                                    );
-                                                    if is_active_pr {
-                                                        status_badge(top, "Active", MINT, true);
-                                                    }
+                                                    ).on_hover_text(&pr.name);
                                                 });
                                                 iui.add(
                                                     egui::Label::new(
@@ -279,17 +291,13 @@ impl RLSwapperGui {
                                                     .arg(pdir)
                                                     .spawn();
                                             }
-                                            let can_apply = !self.is_busy && !self.rl_running;
                                             if rui
-                                                .add_enabled(can_apply, pill_button("Apply", MINT))
-                                                .on_disabled_hover_text(if self.rl_running {
-                                                    "Close Rocket League before applying a preset"
-                                                } else {
-                                                    "Waiting for the current task to finish"
-                                                })
+                                                .add_enabled(!self.is_busy, pill_button("Review", MINT))
+                                                .on_hover_text("Compare with your current setup and choose what to apply")
+                                                .on_disabled_hover_text("Waiting for the current task to finish")
                                                 .clicked()
                                             {
-                                                apply_pr = Some(pr.clone());
+                                                review_name = Some(pr.name.clone());
                                             }
                                         });
                                     });
@@ -316,44 +324,37 @@ impl RLSwapperGui {
 
             if let Some(i) = delete_idx {
                 let name = &self.presets[i].name;
-                let folder = preset_folder_for_name(name);
-                if folder.exists() {
-                    if !load_preset_from_folder(&folder).is_some_and(|p| p.name == *name) {
-                        self.status_is_error = true;
-                        self.status_text =
-                            "Preset folder changed or unreadable. Nothing deleted.".into();
-                        return;
+                match delete_preset_files(name) {
+                    Ok(kept_folder) => {
+                        self.status_is_error = false;
+                        self.status_text = if kept_folder {
+                            format!("Deleted '{name}'. Kept the folder and other files.")
+                        } else {
+                            format!("Deleted '{name}'.")
+                        };
                     }
-                    if let Err(e) = fs::remove_dir_all(&folder) {
+                    Err(e) => {
                         self.status_is_error = true;
-                        self.status_text = format!("Could not delete preset: {e}");
+                        self.status_text = e;
                         return;
                     }
                 }
                 let removed = self.presets.remove(i);
-                if self
-                    .state
-                    .active_preset_name
-                    .as_deref()
-                    .map_or(false, |a| a.eq_ignore_ascii_case(&removed.name))
-                {
-                    self.state.active_preset_name = None;
-                    self.save_state();
-                }
+                self.state.invalidate_preset(&removed.name);
+                self.save_state();
                 self.save_presets();
             }
-            if let Some(pr_cl) = apply_pr {
-                let clean = self.preset_clean_apply;
-                self.apply_preset(pr_cl, clean);
+            if let Some(name) = review_name {
+                self.review_saved(name);
             }
         });
 
         if trigger_import {
-            if let Some(p) = rfd::FileDialog::new()
+            if let Some(paths) = rfd::FileDialog::new()
                 .add_filter("RL Swapper Loadout Pack", &["rlpack", "json"])
-                .pick_file()
+                .pick_files()
             {
-                self.import_preset_file(&p);
+                for path in paths { self.import_preset_file(&path); }
             }
         }
     }
@@ -407,6 +408,9 @@ impl RLSwapperGui {
                             sum.unrecoverable_contaminated[0]
                         ),
                     )
+                } else if !sum.unresolved.is_empty() {
+                    (false, format!("{} file(s) still need attention, including {}. Check permissions and retry.",
+                        sum.unresolved.len(), sum.unresolved[0]))
                 } else if parts.is_empty() {
                     (true, "All backups verified clean".into())
                 } else {
@@ -425,7 +429,7 @@ impl RLSwapperGui {
                     message,
                     swapped_pkgs: vec![],
                     cleared_pkgs,
-                    studio_delta: Some(sd),
+                    studio_delta: Some(Box::new(sd)),
                 });
             }
             Err(e) => {
@@ -441,23 +445,54 @@ impl RLSwapperGui {
     }
 
     // ── 9. Backups & Active Changes ──────────────────────────────────────────
-    pub(crate) fn render_active_health_tab(&mut self, ui: &mut egui::Ui) {
-        let has_issues = self.health_report.as_ref().is_some_and(|r| {
+    pub(crate) fn active_change_count(&self) -> usize {
+        let swaps = &self.state.active_swaps;
+        let mut count = swaps.len() + self.state.installed_workshop_extras.len();
+        count += self.health_bak_set.iter().filter(|pkg| !swaps.contains_key(*pkg)).count();
+        for (name, backed_up) in [("tainput.ini", self.inp_has_backup), ("tasystemsettings.ini", self.gfx_has_backup)] {
+            if backed_up && !swaps.contains_key(name) && !self.health_bak_set.contains(name) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    fn backup_issues(&self) -> bool {
+        self.health_report.as_ref().is_some_and(|r| {
             !r.contaminated_backups.is_empty()
                 || !r.externally_updated_files.is_empty()
                 || !r.damaged_avatar_borders.is_empty()
                 || !r.stale_vanilla_baks.is_empty()
                 || !r.missing_vault_backups.is_empty()
-        });
-        let disk_bak_count = self
-            .health_report
-            .as_ref()
-            .map(|r| r.bak_filenames.len())
-            .unwrap_or(0);
-        let has_modified = !self.state.active_swaps.is_empty()
-            || disk_bak_count > 0
-            || self.inp_has_backup
-            || self.gfx_has_backup;
+        })
+    }
+
+    pub(crate) fn empty_changes_message(&self) -> (&'static str, &'static str) {
+        match &self.health_report {
+            None => ("Checking backups", "Scanning this installation…"),
+            Some(rep) if rep.scan_error.is_some() => ("Scan incomplete", "See Library > Backups for details"),
+            Some(rep) if !rep.cooked_exists => ("Game folder unavailable", "Choose your Rocket League folder to check backups"),
+            Some(_) if self.backup_issues() => ("Issues detected", "See Library > Backups for details"),
+            Some(_) => ("No active changes", "No tracked swaps or settings backups found"),
+        }
+    }
+
+    pub(crate) fn workshop_backup_row(&self, ui: &mut egui::Ui) {
+        let files = &self.state.installed_workshop_extras;
+        if !files.is_empty() {
+            ui.horizontal(|ui| {
+                status_badge(ui, "Workshop", TEXT_SECONDARY, false);
+                ui.add(egui::Label::new(RichText::new(format!(
+                    "{} shared {}. Reset removes verified copies only.", files.len(), if files.len() == 1 { "file" } else { "files" }
+                )).font(font_sm()).color(TEXT_SECONDARY)).wrap())
+                    .on_hover_ui(|ui| { ui.label(files.join("\n")); });
+            });
+        }
+    }
+
+    pub(crate) fn render_active_health_tab(&mut self, ui: &mut egui::Ui) {
+        let has_issues = self.backup_issues();
+        let has_modified = self.active_change_count() > 0;
 
         ui.horizontal(|ui| {
             ui.label(
@@ -468,7 +503,7 @@ impl RLSwapperGui {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |rui| {
                 let can_fix = !self.is_busy && !self.rl_running && !self.rl_restarting;
-                let can_reapply = !self.is_busy && !self.rl_running && self.has_active_loadout();
+                let can_reapply = can_fix && self.has_active_loadout();
                 let rl_or_busy_tip = if self.rl_running {
                     "Close Rocket League first"
                 } else {
@@ -512,14 +547,14 @@ impl RLSwapperGui {
                 }
 
                 let restore_tip = if !has_modified {
-                    Some("All game files are already original")
+                    Some("No changes available to restore")
                 } else {
                     Some(rl_or_busy_tip)
                 };
                 if confirm_danger_button(
                     rui,
                     "backups_restore_all",
-                    !self.is_busy && !self.rl_running && has_modified,
+                    can_fix && has_modified,
                     "Restore All",
                     "Confirm Restore",
                     CTA_H,
@@ -529,13 +564,18 @@ impl RLSwapperGui {
                 }
 
                 if rui
-                    .add_enabled(!self.is_busy, header_button("Clear Cache", TEXT_SECONDARY))
+                    .add_enabled(can_fix, header_button("Clear Cache", TEXT_SECONDARY))
+                    .on_disabled_hover_text(rl_or_busy_tip)
                     .clicked()
                 {
-                    clear_rl_texture_cache();
+                    let result = rl_swapper::upk_engine::clear_rl_texture_cache_checked();
+                    self.status_is_error = result.is_err();
+                    self.status_text = match result {
+                        Ok(0) => "Game texture cache is already empty".into(),
+                        Ok(count) => format!("Cleared {count} game texture cache file(s)"),
+                        Err(error) => error,
+                    };
                     self.refresh_health_report();
-                    self.status_is_error = false;
-                    self.status_text = "Cleared game texture cache".into();
                 }
             });
         });
@@ -544,8 +584,13 @@ impl RLSwapperGui {
         surface_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             if let Some(ref rep) = self.health_report {
+                if let Some(error) = &rep.scan_error {
+                    ui.add(egui::Label::new(RichText::new(format!("Backup scan incomplete · {error}"))
+                        .font(font_sm()).color(CORAL)).wrap());
+                    ui.add_space(6.0);
+                }
                 ui.horizontal_wrapped(|ui| {
-                    meta_col(ui, "Backups", &rep.total_bak_files.to_string(), TEXT_PRIMARY);
+                    meta_col(ui, "Game File Backups", &rep.total_bak_files.to_string(), TEXT_PRIMARY);
                     ui.add_space(20.0);
                     let cache = format!(
                         "{} {} ({:.1} MB)",
@@ -562,7 +607,7 @@ impl RLSwapperGui {
                         ui.add_space(20.0);
                         meta_col(
                             ui,
-                            "Missing Copies",
+                            "Missing or Damaged",
                             &rep.missing_vault_backups.len().to_string(),
                             LEMON,
                         );
@@ -677,7 +722,7 @@ impl RLSwapperGui {
 
             let mut restore_key: Option<(String, String)> = None;
             let ah = ui.available_height().max(200.0);
-            let is_busy = self.is_busy;
+            let is_busy = self.is_busy || self.rl_restarting;
             let rl_running = self.rl_running;
             let render_backup_row = |ui: &mut egui::Ui,
                                      badge: &str,
@@ -728,19 +773,11 @@ impl RLSwapperGui {
                             .as_ref()
                             .map(|r| r.bak_filenames.as_slice())
                             .unwrap_or(&[]);
-                        let extra_ini_bak = (self.inp_has_backup
-                            && !self.state.active_swaps.contains_key("tainput.ini"))
-                            || (self.gfx_has_backup
-                                && !self.state.active_swaps.contains_key("tasystemsettings.ini"));
-                        if self.state.active_swaps.is_empty() && disk_baks.is_empty() && !extra_ini_bak
-                        {
-                            paint_empty_preview(
-                                ui,
-                                Vec2::new(ui.available_width(), (ah - 24.0).max(160.0)),
-                                "All Files Original",
-                                "No modified game files detected",
-                            );
+                        if !has_modified {
+                            let (title, message) = self.empty_changes_message();
+                            paint_empty_preview(ui, Vec2::new(ui.available_width(), (ah - 24.0).max(160.0)), title, message);
                         }
+                        self.workshop_backup_row(ui);
                         let mut sorted_swaps: Vec<&ActiveSwapRecord> =
                             self.state.active_swaps.values().collect();
                         sorted_swaps.sort_by(|a, b| {
@@ -754,7 +791,7 @@ impl RLSwapperGui {
                                 && (!rl_running
                                     || matches!(
                                         rec.kind.as_str(),
-                                        "CONTROLS" | "GRAPHICS" | "WORKSHOP"
+                                        "CONTROLS" | "GRAPHICS"
                                     ));
                             let tip = if rl_running {
                                 "Close Rocket League to restore this file"

@@ -4,6 +4,10 @@ target/
 *.pdb
 *.manifest
 
+# Local Python caches
+__pycache__/
+*.pyc
+
 # Swapper runtime backups & logs
 backups/
 *.bak

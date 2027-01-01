@@ -442,10 +442,11 @@ pub(crate) fn confirm_danger_button(
     disabled_tip: Option<&str>,
 ) -> bool {
     let cid = ui.make_persistent_id(("rl_confirm_danger", id_salt));
-    let mut armed = ui.data(|d| d.get_temp::<bool>(cid).unwrap_or(false));
-    if !enabled {
-        armed = false;
-    }
+    // A hidden row or closed dialog must never reopen with a live confirmation.
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut armed = enabled && ui.is_enabled()
+        && !ui.input(|i| i.key_pressed(egui::Key::Escape))
+        && ui.data(|d| d.get_temp::<u64>(cid)) == Some(pass);
     let mut confirmed = false;
     if armed {
         ui.horizontal(|hui| {
@@ -475,7 +476,11 @@ pub(crate) fn confirm_danger_button(
             armed = true;
         }
     }
-    ui.data_mut(|d| d.insert_temp(cid, armed));
+    if armed {
+        ui.data_mut(|d| d.insert_temp(cid, pass.wrapping_add(1)));
+    } else {
+        ui.data_mut(|d| d.remove::<u64>(cid));
+    }
     confirmed
 }
 
@@ -546,11 +551,15 @@ pub(crate) fn paint_modal_scrim(ctx: &egui::Context, id_salt: &str) -> bool {
 
 pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> bool {
     let mut toggled = false;
+    let mut label_font = font_sm();
     let label_w = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font_sm(), TEXT_PRIMARY)
+        .layout_no_wrap(label.to_string(), label_font.clone(), TEXT_PRIMARY)
         .size()
         .x;
+    if label_w + 20.0 > ui.available_width() {
+        label_font = font_xs();
+    }
     let w = (14.0 + 6.0 + label_w + 4.0).min(ui.available_width().max(48.0));
     // Explicit bounded size + Left-to-Right layout ensures checkboxes ALWAYS stay left of
     // their label inside RTL toolbars AND never stretch vertically inside top-down columns.
@@ -581,7 +590,7 @@ pub(crate) fn minimal_switch(ui: &mut egui::Ui, checked: &mut bool, label: &str)
         let lr = ui.add(
             egui::Label::new(
                 RichText::new(label)
-                    .font(font_sm())
+                    .font(label_font)
                     .color(if *checked { TEXT_PRIMARY } else { TEXT_SECONDARY }),
             )
             .truncate()
@@ -619,10 +628,14 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
         .show(ui, |ui| {
             ui.set_width((avail - 18.0).max(70.0));
             ui.horizontal(|ui| {
-                let clear_w = if buf.is_empty() { 0.0 } else { 20.0 };
-                let tw = (ui.available_width() - clear_w).max(40.0);
+                // Reserve the clear button even on the first frame of typing.
+                // TextEdit's desired width excludes its internal margins.
+                let margin = egui::Margin::symmetric(4.0, 2.0);
+                let clear_w = 18.0 + ui.spacing().item_spacing.x;
+                let tw = (ui.available_width() - clear_w - margin.sum().x).max(40.0);
                 let te = egui::TextEdit::singleline(buf)
                     .id(te_id)
+                    .margin(margin)
                     .hint_text(RichText::new(hint).font(font_sm()).color(TEXT_MUTED))
                     .font(font_md())
                     .frame(false)
@@ -648,6 +661,8 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
                     }
                     if cresp.clicked() {
                         buf.clear();
+                        tr.request_focus();
+                        now_focus = true;
                         changed = true;
                     }
                 }
@@ -658,10 +673,20 @@ pub(crate) fn search_line(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bo
     changed
 }
 
+fn minimal_text_id(buf: &String) -> egui::Id {
+    egui::Id::new(("rl_textbox_te", buf as *const String as usize))
+}
+
+/// Check before showing the single-line editor, since Enter releases focus.
+pub(crate) fn submitted_text_box(ui: &egui::Ui, buf: &String) -> bool {
+    ui.is_enabled() && ui.memory(|m| m.has_focus(minimal_text_id(buf)))
+        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
 pub(crate) fn minimal_text_box(ui: &mut egui::Ui, buf: &mut String, hint: &str) -> bool {
     let mut changed = false;
     let avail = ui.available_width().max(90.0);
-    let te_id = egui::Id::new(("rl_textbox_te", buf as *const String as usize));
+    let te_id = minimal_text_id(buf);
     let fid = te_id.with("focus");
     let focused = ui.data(|d| d.get_temp::<bool>(fid).unwrap_or(false));
     let mut now_focus = false;
@@ -841,15 +866,7 @@ pub(crate) fn paint_swatch_row(ui: &mut egui::Ui, selected: bool, label: &str, r
 }
 
 pub(crate) fn paint_empty_preview(ui: &mut egui::Ui, size: Vec2, title: &str, subtitle: &str) {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let c = rect.center();
-        let ty = if subtitle.is_empty() { c.y } else { c.y - 9.0 };
-        ui.painter().text(egui::pos2(c.x, ty), egui::Align2::CENTER_CENTER, title, font_md(), TEXT_SECONDARY);
-        if !subtitle.is_empty() {
-            ui.painter().text(egui::pos2(c.x, c.y + 10.0), egui::Align2::CENTER_CENTER, subtitle, font_xs(), TEXT_MUTED);
-        }
-    }
+    paint_empty_with_action(ui, size, title, subtitle, None);
 }
 
 /// Interactive empty state centered inside `size` with an optional primary recovery button.
@@ -860,22 +877,35 @@ pub(crate) fn paint_empty_with_action(
     subtitle: &str,
     action_label: Option<&str>,
 ) -> bool {
-    let mut clicked = false;
-    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Center), |eui| {
-        let block_h = if action_label.is_some() { 76.0 } else { 40.0 };
-        eui.add_space(((size.y - block_h) * 0.5).max(8.0));
-        eui.label(RichText::new(title).font(font_md()).color(TEXT_SECONDARY));
-        if !subtitle.is_empty() {
-            eui.add_space(2.0);
-            eui.label(RichText::new(subtitle).font(font_xs()).color(TEXT_MUTED));
-        }
-        if let Some(act) = action_label {
-            eui.add_space(8.0);
-            if eui.add(pill_button(act, TEXT_PRIMARY)).clicked() {
-                clicked = true;
-            }
-        }
-    });
-    clicked
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let centered = |text: &str, font, color| {
+        let mut job = egui::text::LayoutJob::simple(
+            text.to_owned(), font, color, (rect.width() - 12.0).max(1.0),
+        );
+        job.halign = Align::Center;
+        painter.layout_job(job)
+    };
+    let heading = centered(title, font_md(), TEXT_SECONDARY);
+    let detail = (!subtitle.is_empty()).then(|| centered(subtitle, font_xs(), TEXT_MUTED));
+    let button_h = if action_label.is_some() { CTRL_H + 10.0 } else { 0.0 };
+    let text_h = heading.size().y + detail.as_ref().map_or(0.0, |g| g.size().y + 6.0);
+    let mut pos = rect.center_top() + egui::vec2(0.0, ((size.y - text_h - button_h) * 0.5).max(0.0));
+    let next_y = pos.y + heading.size().y + 6.0;
+    painter.galley(pos, heading, TEXT_SECONDARY);
+    if let Some(detail) = detail {
+        pos.y = next_y;
+        painter.galley(pos, detail, TEXT_MUTED);
+    }
+    let Some(label) = action_label else { return false };
+    let mut area = rect;
+    area.min.y = (rect.center().y + (text_h - button_h) * 0.5 + 10.0)
+        .min(rect.bottom() - CTRL_H).max(rect.top());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Center)));
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    child.add(pill_button(label, TEXT_PRIMARY)).clicked()
 }
 
